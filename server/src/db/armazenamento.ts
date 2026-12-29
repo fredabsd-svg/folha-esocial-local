@@ -222,6 +222,75 @@ const MIGRACOES: string[] = [
   CREATE INDEX IF NOT EXISTS idx_relatorios_emp_id ON relatorios_gerados(emp_chave, id DESC);
   CREATE INDEX IF NOT EXISTS idx_solicitacoes_emp_id ON solicitacoes(emp_chave, id DESC);
   `,
+  // 4: automação local (workflows de assunção, radar proativo, briefings diários, cotas eSocial e consumo SERPRO)
+  `
+  CREATE TABLE IF NOT EXISTS workflow_execucoes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tipo TEXT NOT NULL,
+    emp_chave TEXT NOT NULL,
+    status TEXT NOT NULL,
+    etapa_atual TEXT,
+    progresso INTEGER NOT NULL DEFAULT 0,
+    etapas_json TEXT NOT NULL,
+    resultado_json TEXT,
+    iniciado_em TEXT NOT NULL,
+    concluido_em TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS radar_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    emp_chave TEXT NOT NULL,
+    importacao_id INTEGER,
+    criado_em TEXT NOT NULL,
+    resumo_json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ix_radar_snap_emp ON radar_snapshots(emp_chave, id DESC);
+
+  CREATE TABLE IF NOT EXISTS radar_alertas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    emp_chave TEXT NOT NULL,
+    importacao_id INTEGER,
+    tipo TEXT NOT NULL,
+    severidade TEXT NOT NULL,
+    titulo TEXT NOT NULL,
+    detalhe TEXT NOT NULL,
+    competencia TEXT,
+    cpf TEXT,
+    evento_id TEXT,
+    prazo_em TEXT,
+    delta_json TEXT,
+    relatorio_id INTEGER,
+    rota_acao TEXT,
+    status TEXT NOT NULL DEFAULT 'novo',
+    dedup_chave TEXT UNIQUE,
+    criado_em TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ix_radar_alertas_feed ON radar_alertas(status, severidade, criado_em DESC);
+
+  CREATE TABLE IF NOT EXISTS briefings_diarios (
+    data_ref TEXT PRIMARY KEY,
+    conteudo_json TEXT NOT NULL,
+    usou_ia INTEGER NOT NULL DEFAULT 0,
+    gerado_em TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS ws_cota_diaria (
+    emp_chave TEXT NOT NULL,
+    data_brt TEXT NOT NULL,
+    usadas INTEGER NOT NULL DEFAULT 0,
+    atualizado_em TEXT NOT NULL,
+    PRIMARY KEY (emp_chave, data_brt)
+  );
+
+  CREATE TABLE IF NOT EXISTS serpro_consumo (
+    mes_ref TEXT NOT NULL,
+    servico TEXT NOT NULL,
+    quantidade INTEGER NOT NULL DEFAULT 0,
+    custo_estimado REAL NOT NULL DEFAULT 0,
+    atualizado_em TEXT NOT NULL,
+    PRIMARY KEY (mes_ref, servico)
+  );
+  `,
 ];
 
 export class Armazenamento {

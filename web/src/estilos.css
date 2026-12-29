@@ -2337,6 +2337,463 @@ pre.xml {
 }
 
 /* =====================================================================
+   Central de Automação & Guias (Fases 1, 2 e 3) — Claro + Escuro AA
+   ===================================================================== */
+
+/* Lista de arquivos no drop universal */
+.arquivos-pill-lista {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--e2);
+}
+.arquivo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--cor-superficie-2);
+  border: 1px solid var(--cor-borda-suave);
+  font-size: var(--t-legenda);
+  max-width: 100%;
+}
+.arquivo-pill-nome {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+.arquivo-pill-rm {
+  border: 0;
+  background: transparent;
+  color: var(--cor-texto-3);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 50%;
+}
+.arquivo-pill-rm:hover {
+  color: var(--cor-erro);
+  background: var(--cor-erro-fundo);
+}
+
+.automacao-opcoes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--e4);
+}
+
+/* Barra de progresso + Stepper 6 Etapas */
+.progresso-barra {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--cor-superficie-3);
+  overflow: hidden;
+}
+.progresso-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--cor-primaria);
+  transition: width 260ms ease;
+}
+.progresso-fill.ok { background: var(--cor-sucesso); }
+.progresso-fill.alerta { background: var(--cor-alerta); }
+.progresso-fill.erro { background: var(--cor-erro); }
+
+.stepper-6 {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--e3);
+}
+.stepper-etapa {
+  padding: var(--e3);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  background: var(--cor-superficie-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.stepper-etapa.ok {
+  border-color: var(--cor-sucesso-borda);
+  background: var(--cor-sucesso-fundo);
+}
+.stepper-etapa.alerta {
+  border-color: var(--cor-alerta-borda);
+  background: var(--cor-alerta-fundo);
+}
+.stepper-etapa.erro {
+  border-color: var(--cor-erro-borda);
+  background: var(--cor-erro-fundo);
+}
+.stepper-etapa.info {
+  border-color: var(--cor-info-borda);
+  background: var(--cor-info-fundo);
+}
+.stepper-topo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.stepper-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--cor-superficie-3);
+  color: var(--cor-texto-2);
+}
+.stepper-num.ok { background: var(--cor-sucesso); color: #ffffff; }
+.stepper-num.alerta { background: var(--cor-alerta); color: #ffffff; }
+.stepper-num.erro { background: var(--cor-erro); color: #ffffff; }
+.stepper-num.info { background: var(--cor-info); color: #ffffff; }
+.stepper-titulo {
+  flex: 1;
+  font-size: var(--t-pequeno);
+  min-width: 0;
+}
+.stepper-detalhe {
+  margin: 0;
+  font-size: var(--t-legenda);
+  color: var(--cor-texto-2);
+}
+
+/* Mensagem de cobrança e Síntese IA */
+.mensagem-cobranca-box {
+  padding: var(--e4);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  background: var(--cor-superficie-2);
+}
+.mensagem-cobranca-texto {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--fonte);
+  font-size: var(--t-pequeno);
+  line-height: 1.55;
+  color: var(--cor-texto);
+  max-height: 260px;
+  overflow: auto;
+}
+.sintese-ia-box {
+  padding: var(--e4);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-info-borda);
+  background: var(--cor-info-fundo);
+  color: var(--cor-texto);
+}
+.sintese-ia-texto p:last-child { margin-bottom: 0; }
+
+/* Régua de Cobertura de 35 Dias */
+.regua-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--e3);
+}
+.regua-bloco {
+  padding: var(--e3);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  background: var(--cor-superficie-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.regua-bloco.coberto {
+  border-color: var(--cor-sucesso-borda);
+  background: var(--cor-sucesso-fundo);
+}
+.regua-bloco.pendente {
+  border-color: var(--cor-alerta-borda);
+  background: var(--cor-alerta-fundo);
+}
+.regua-datas {
+  font-size: var(--t-legenda);
+  color: var(--cor-texto-2);
+}
+
+/* Prova Real Δ */
+.prova-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--e3);
+}
+.prova-card {
+  padding: var(--e4);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  background: var(--cor-superficie-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--e3);
+}
+.prova-delta {
+  font-weight: 700;
+  font-size: var(--t-pequeno);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.prova-delta.ok {
+  color: var(--cor-sucesso-texto);
+  background: var(--cor-sucesso-fundo);
+  border-color: var(--cor-sucesso-borda);
+}
+.prova-delta.alerta {
+  color: var(--cor-alerta-texto);
+  background: var(--cor-alerta-fundo);
+  border-color: var(--cor-alerta-borda);
+}
+.prova-delta.erro {
+  color: var(--cor-erro-texto);
+  background: var(--cor-erro-fundo);
+  border-color: var(--cor-erro-borda);
+}
+.prova-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px var(--e3);
+  font-size: var(--t-pequeno);
+}
+.prova-dl dt { color: var(--cor-texto-2); }
+.prova-dl dd { margin: 0; font-weight: 600; text-align: right; }
+
+/* Semáforo Espelho de Guias */
+.semaforo-banner {
+  padding: var(--e4) var(--e5);
+  border-radius: var(--raio-g);
+  border: 1px solid var(--cor-borda);
+  display: flex;
+  flex-direction: column;
+  gap: var(--e3);
+}
+.semaforo-pronta {
+  background: var(--cor-sucesso-fundo);
+  border-color: var(--cor-sucesso-borda);
+}
+.semaforo-atencao {
+  background: var(--cor-alerta-fundo);
+  border-color: var(--cor-alerta-borda);
+}
+.semaforo-bloqueada {
+  background: var(--cor-erro-fundo);
+  border-color: var(--cor-erro-borda);
+}
+.semaforo-topo {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--e4);
+  flex-wrap: wrap;
+}
+.semaforo-sinal {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 4px;
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.08);
+}
+.semaforo-pronta .semaforo-sinal { background: var(--cor-sucesso); }
+.semaforo-atencao .semaforo-sinal { background: var(--cor-alerta); }
+.semaforo-bloqueada .semaforo-sinal { background: var(--cor-erro); }
+.semaforo-legal {
+  margin: 0;
+  padding-top: var(--e2);
+  border-top: 1px dashed var(--cor-borda);
+  font-size: var(--t-legenda);
+  color: var(--cor-texto-2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guia-destaque-total {
+  padding: var(--e3) var(--e4);
+  border-radius: var(--raio);
+  background: var(--cor-primaria-suave);
+  border: 1px solid var(--cor-primaria-borda);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.guia-destaque-total strong {
+  font-size: var(--t-destaque);
+  color: var(--cor-primaria);
+}
+.guia-sub {
+  padding: var(--e2) var(--e3);
+  border-radius: var(--raio);
+  background: var(--cor-superficie-2);
+  border: 1px solid var(--cor-borda-suave);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Radar Proativo & Briefing */
+.briefing-resumo {
+  padding: var(--e3) var(--e4);
+  border-radius: var(--raio);
+  background: var(--cor-superficie-2);
+  border: 1px solid var(--cor-borda-suave);
+  font-size: var(--t-pequeno);
+}
+.briefing-resumo p:last-child { margin-bottom: 0; }
+.briefing-destaques {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--t-pequeno);
+  color: var(--cor-texto-2);
+}
+
+.radar-filtros {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--e3);
+}
+.radar-lista {
+  display: flex;
+  flex-direction: column;
+  gap: var(--e3);
+}
+.radar-item {
+  padding: var(--e3) var(--e4);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  border-left: 4px solid var(--cor-info);
+  background: var(--cor-superficie-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--e2);
+}
+.radar-item.critico { border-left-color: var(--cor-erro); }
+.radar-item.prazo { border-left-color: var(--cor-alerta); }
+.radar-item.alteracao { border-left-color: var(--cor-primaria); }
+.radar-item.info { border-left-color: var(--cor-texto-3); }
+.radar-item.resolvido { opacity: 0.72; }
+.radar-item-topo {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--e3);
+  flex-wrap: wrap;
+}
+.radar-item-detalhe {
+  margin: 0;
+  font-size: var(--t-pequeno);
+  color: var(--cor-texto-2);
+}
+.radar-item-rodape {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--e3);
+  flex-wrap: wrap;
+  padding-top: var(--e2);
+  border-top: 1px dashed var(--cor-borda-suave);
+}
+
+/* Medidor de Cota A1 (QuotaGuard) & Consumo SERPRO */
+.medidor-box {
+  padding: var(--e3) var(--e4);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  background: var(--cor-superficie-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.medidor-topo {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--e2);
+}
+.medidor-trilha {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--cor-superficie-3);
+  overflow: hidden;
+}
+.medidor-barra {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 240ms ease;
+}
+.medidor-barra.ok { background: var(--cor-sucesso); }
+.medidor-barra.alerta { background: var(--cor-alerta); }
+.medidor-barra.erro { background: var(--cor-erro); }
+
+/* Switches Watcher & Conectores */
+.switch-grupo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--e3);
+}
+.switch-linha {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--e3);
+  cursor: pointer;
+}
+.switch-input {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  accent-color: var(--cor-primaria);
+  flex-shrink: 0;
+}
+
+.conector-acoes-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--e2);
+}
+.conector-resultado {
+  padding: var(--e3) var(--e4);
+  border-radius: var(--raio);
+  border: 1px solid var(--cor-borda-suave);
+  background: var(--cor-superficie-2);
+}
+.json-preview {
+  margin: 0;
+  padding: var(--e3);
+  border-radius: var(--raio);
+  background: var(--xml-bg);
+  color: var(--xml-texto);
+  font-family: var(--fonte-mono);
+  font-size: var(--t-legenda);
+  line-height: 1.45;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* =====================================================================
    Responsividade (1366x768, <= 1100px, <= 860px)
    ===================================================================== */
 @media (max-width: 1366px) {
@@ -2347,7 +2804,8 @@ pre.xml {
 }
 
 @media (max-width: 1100px) {
-  .grade-4, .triagem-kpis, .presets-grid, .cert-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grade-4, .triagem-kpis, .presets-grid, .cert-meta, .regua-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stepper-6, .conector-acoes-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .campos.c4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .relatorios-layout { grid-template-columns: 1fr; }
   .relatorios-rail { position: static; max-height: none; }
@@ -2382,7 +2840,8 @@ pre.xml {
   .topo .selo-local span { display: none; }
 
   .grade-2, .grade-3, .grade-4, .triagem-kpis, .campos.c2, .campos.c3, .campos.c4,
-  .presets-grid, .cert-meta, .modos-grid, .etapa-sync-item {
+  .presets-grid, .cert-meta, .modos-grid, .etapa-sync-item,
+  .stepper-6, .regua-grid, .prova-grid, .conector-acoes-grid {
     grid-template-columns: 1fr;
   }
   .raiox-banner-acoes { align-items: stretch; max-width: none; width: 100%; }

@@ -1,0 +1,572 @@
+/**
+ * Espelho Unificado de Guias (DCTFWeb / FGTS Digital) e Prazos Legais.
+ *
+ * Consolida os eventos de fechamento (S-1299/S-1298) e totalizadores oficiais
+ * do governo (S-5011, S-5012, S-5013), cruza com o recálculo determinístico da
+ * folha (`montarFolha`) e calcula os prazos legais de recolhimento e pagamento
+ * (DCTFWeb, FGTS Digital, rescisões CLT art. 477 §6º e férias CLT art. 145).
+ *
+ * Ferramenta estritamente de conferência local: não transmite declarações nem
+ * substitui os portais oficiais da Receita Federal / MTE.
+ */
+import { arred, diasEntre, fmtMoeda, somar, somarDias } from '../calculo/regras.js';
+import type { Tabelas } from '../calculo/tabelas.js';
+import type { Armazenamento } from '../db/armazenamento.js';
+import { descreverCr, MTV_DESLIG } from '../esocial/catalogo.js';
+import { desc, txt } from '../xml/arvore.js';
+import { cadastro } from './cadastros.js';
+import { Dados, num, str } from './dados.js';
+import { dtBr, montarFolha } from './folha.js';
+
+export interface ItemReceitaGuia {
+  codigo: string;
+  descricao: string;
+  grupo: 'segurados' | 'patronal' | 'gilrat' | 'terceiros' | 'irrf' | 'outros';
+  valor: number;
+  suspenso: number;
+}
+
+export interface PrazoLegalGuia {
+  tipo: 'dctfweb' | 'fgts_digital' | 'rescisao' | 'ferias';
+  titulo: string;
+  dataLimite: string;
+  diasRestantes: number;
+  vencido: boolean;
+  detalhe: string;
+}
+
+export interface EspelhoGuias {
+  empresa: string;
+  competencia: string;
+  prontidao: 'pronta' | 'atencao' | 'bloqueada';
+  motivoProntidao: string;
+  fechadaS1299: boolean;
+  reabertaS1298: boolean;
+  dctfweb: {
+    disponivel: boolean;
+    totalInssS5011: number;
+    totalSeguradosS5011: number;
+    totalPatronalS5011: number;
+    totalTerceirosS5011: number;
+    totalIrrfS5012: number;
+    totalEsperadoDarf: number;
+    somaS5001: number;
+    somaInssCalc: number;
+    somaS5002: number;
+    somaIrrfRetido: number;
+    itensInss: ItemReceitaGuia[];
+    itensIrrf: ItemReceitaGuia[];
+    vencimento: string;
+  };
+  fgtsDigital: {
+    disponivel: boolean;
+    totalS5013: number;
+    baseS5013: number;
+    somaS5003: number;
+    somaFgtsCalc: number;
+    desligamentosComMulta: number;
+    vencimento: string;
+  };
+  prazos: PrazoLegalGuia[];
+  avisos: string[];
+  avisoLegal: string;
+}
+
+const AVISO_LEGAL_PADRAO =
+  'Espelho exclusivamente de conferência prévia, gerado localmente a partir dos XMLs do eSocial importados. ' +
+  'Não transmite declarações, não emite DARF/GFD e não substitui a conferência, retificação ou transmissão ' +
+  'nos portais oficiais da DCTFWeb (e-CAC/Receita Federal) e do FGTS Digital (MTE).';
+
+const CR_FALLBACK: Record<string, string> = {
+  '108201': 'CP Segurados — Empregados / Avulsos',
+  '108221': 'CP Segurados — Empregados / Avulsos (13º salário)',
+  '109901': 'CP Segurados — Contribuintes Individuais (11%)',
+  '109902': 'CP Segurados — Contribuintes Individuais (20%)',
+  '113801': 'CP Patronal — Empregados / Avulsos',
+  '113821': 'CP Patronal — Empregados / Avulsos (13º salário)',
+  '114101': 'CP Patronal — Adicional aposentadoria especial (GILRAT)',
+  '117001': 'Terceiros — Salário-Educação',
+  '117601': 'Terceiros — INCRA',
+  '118101': 'Terceiros — SENAI',
+  '118401': 'Terceiros — SESI',
+  '119101': 'Terceiros — SESC',
+  '119601': 'Terceiros — SENAC',
+  '120001': 'Terceiros — SEBRAE',
+  '121301': 'Terceiros — SENAR',
+  '121801': 'Terceiros — SESCOOP',
+  '122101': 'Terceiros — SEST',
+  '122501': 'Terceiros — SENAT',
+  '164601': 'CP Patronal — GILRAT / SAT',
+  '164621': 'CP Patronal — GILRAT / SAT (13º salário)',
+  '056107': 'IRRF — Rendimento do Trabalho Assalariado (Mensal)',
+  '056108': 'IRRF — Rendimento do Trabalho Assalariado (13º / Doméstico)',
+  '056109': 'IRRF — Trabalho Assalariado (Rescisão)',
+  '056110': 'IRRF — Trabalho Assalariado (Férias)',
+  '058806': 'IRRF — Rendimento do Trabalho Sem Vínculo Empregatício',
+  '188901': 'IRRF — Rendimentos Recebidos Acumuladamente (RRA)',
+  '356201': 'IRRF — Participação nos Lucros ou Resultados (PLR)',
+};
+
+/** Motivos de desligamento (Tabela 19) que geram multa indenizatória do FGTS (40% ou 20%). */
+const MOTIVOS_MULTA_FGTS = new Set(['02', '03', '05', '33']);
+
+function descreverCrSeguro(codigo: string): string {
+  const limpo = codigo.trim();
+  if (!limpo) return 'Código não informado';
+  const cat = descreverCr(limpo);
+  if (cat && cat !== limpo) return cat;
+  return CR_FALLBACK[limpo] ? `${limpo} - ${CR_FALLBACK[limpo]}` : limpo;
+}
+
+function classificarGrupoInss(tpCR: string): ItemReceitaGuia['grupo'] {
+  const c = tpCR.trim();
+  if (/^(1082|1099)/.test(c)) return 'segurados';
+  if (/^(1646|1141)/.test(c)) return 'gilrat';
+  if (/^(1138|1139|1140|1144|1148|1150)/.test(c)) return 'patronal';
+  if (/^(1170|1176|1181|1184|1191|1196|1200|1205|1209|1213|1218|1221|1225|1230)/.test(c)) return 'terceiros';
+  return 'outros';
+}
+
+function hojeBrasiliaIso(): string {
+  return new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Calcula a data útil anterior para um dia-alvo (ex.: dia 20 do mês seguinte),
+ * antecipando sábado e domingo para sexta-feira.
+ * `mes` é 1-based (1 = janeiro .. 12 = dezembro).
+ */
+export function calcularDataUtilAnterior(ano: number, mes: number, dia: number): string {
+  const anoNorm = Math.trunc(ano);
+  const mesNorm = Math.max(1, Math.min(12, Math.trunc(mes)));
+  const ultDia = new Date(Date.UTC(anoNorm, mesNorm, 0)).getUTCDate();
+  const diaNorm = Math.max(1, Math.min(ultDia, Math.trunc(dia)));
+  const dt = new Date(Date.UTC(anoNorm, mesNorm - 1, diaNorm));
+  const dow = dt.getUTCDay();
+  if (dow === 6) dt.setUTCDate(dt.getUTCDate() - 1); // sábado → sexta
+  else if (dow === 0) dt.setUTCDate(dt.getUTCDate() - 2); // domingo → sexta
+  return dt.toISOString().slice(0, 10);
+}
+
+function vencimentosDaCompetencia(competencia: string): { dctfweb: string; fgtsDigital: string } {
+  const mMensal = /^(\d{4})-(\d{2})$/.exec(competencia.trim());
+  if (mMensal) {
+    const ano = Number(mMensal[1]);
+    const mes = Number(mMensal[2]);
+    const anoSeg = mes === 12 ? ano + 1 : ano;
+    const mesSeg = mes === 12 ? 1 : mes + 1;
+    const dia20 = calcularDataUtilAnterior(anoSeg, mesSeg, 20);
+    return { dctfweb: dia20, fgtsDigital: dia20 };
+  }
+  const mAnual = /^(\d{4})$/.exec(competencia.trim());
+  if (mAnual) {
+    const ano = Number(mAnual[1]);
+    return {
+      dctfweb: calcularDataUtilAnterior(ano, 12, 20),
+      fgtsDigital: calcularDataUtilAnterior(ano + 1, 1, 20),
+    };
+  }
+  const hoje = hojeBrasiliaIso();
+  const [a, m] = hoje.split('-').map(Number);
+  const anoSeg = m === 12 ? a + 1 : a;
+  const mesSeg = m === 12 ? 1 : m + 1;
+  const dia20 = calcularDataUtilAnterior(anoSeg, mesSeg, 20);
+  return { dctfweb: dia20, fgtsDigital: dia20 };
+}
+
+function agregarItens(
+  brutos: Array<{ codigo: string; grupo: ItemReceitaGuia['grupo']; valor: number; suspenso: number }>,
+): ItemReceitaGuia[] {
+  const mapa = new Map<string, { codigo: string; grupo: ItemReceitaGuia['grupo']; valores: number[]; suspensos: number[] }>();
+  for (const it of brutos) {
+    const cod = it.codigo.trim() || 'SEM_CR';
+    const k = `${cod}|${it.grupo}`;
+    let acc = mapa.get(k);
+    if (!acc) {
+      acc = { codigo: cod, grupo: it.grupo, valores: [], suspensos: [] };
+      mapa.set(k, acc);
+    }
+    if (Number.isFinite(it.valor)) acc.valores.push(it.valor);
+    if (Number.isFinite(it.suspenso) && it.suspenso > 0) acc.suspensos.push(it.suspenso);
+  }
+  return [...mapa.values()]
+    .map((a) => ({
+      codigo: a.codigo,
+      descricao: descreverCrSeguro(a.codigo),
+      grupo: a.grupo,
+      valor: somar(a.valores),
+      suspenso: somar(a.suspensos),
+    }))
+    .sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR', { numeric: true }));
+}
+
+function numSeguro(s?: string | null): number {
+  if (s === undefined || s === null || s === '') return 0;
+  const n = Number(String(s).replace(',', '.'));
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function calcularEspelhoGuias(
+  arm: Armazenamento,
+  empChave: string,
+  competencia: string,
+  tab: Tabelas,
+): EspelhoGuias {
+  const comp = competencia.trim();
+  const eh13 = /^\d{4}$/.test(comp);
+  const indApuracao = eh13 ? '2' : '1';
+  const d = new Dados(arm.db, empChave);
+  const hoje = hojeBrasiliaIso();
+  const vencs = vencimentosDaCompetencia(comp);
+
+  // 1) Fechamento (S-1299) e Reabertura (S-1298)
+  const evsFech = d.doPeriodo('S-1299', comp, indApuracao);
+  const evsReab = d.doPeriodo('S-1298', comp, indApuracao);
+  const ultimoFech = [...evsFech, ...evsReab].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
+  const fechadaS1299 = ultimoFech?.tipo === 'S-1299';
+  const reabertaS1298 = ultimoFech?.tipo === 'S-1298';
+
+  // 2) Folha determinística (cruzamento com S-5001, S-5002, S-5003 e recálculos)
+  const listaFolha = montarFolha(d, tab, comp, indApuracao);
+  const somaS5001 = somar(listaFolha.map((t) => num(t.bases.cpCalcESocial)));
+  const somaInssCalc = somar(listaFolha.map((t) => num(t.bases.inssCalc)));
+  const somaS5002 = somar(
+    listaFolha.flatMap((t) =>
+      eh13
+        ? [num(t.bases.irrf13S5002 ?? t.bases.irrfS5002)]
+        : [num(t.bases.irrfS5002), num(t.bases.irrf13S5002)],
+    ),
+  );
+  const somaIrrfRetido = somar(
+    listaFolha.flatMap((t) =>
+      eh13
+        ? [num(t.bases.irrf_13_retido)]
+        : [num(t.bases.irrf_mensal_retido), num(t.bases.irrf_ferias_retido), num(t.bases.irrf_13_retido)],
+    ),
+  );
+  const somaS5003 = somar(listaFolha.map((t) => num(t.bases.fgtsDepXml)));
+  const somaFgtsCalc = somar(listaFolha.map((t) => num(t.bases.fgtsCalc)));
+
+  // 3) S-5011 (INSS Consolidado — base DCTFWeb)
+  const s5011 = d.doPeriodo('S-5011', comp, indApuracao);
+  const brutosInss: Array<{ codigo: string; grupo: ItemReceitaGuia['grupo']; valor: number; suspenso: number }> = [];
+  for (const ev of s5011) {
+    for (const cr of desc(ev.raiz, 'infoCRContrib')) {
+      const tpCR = txt(cr, 'tpCR') ?? '';
+      const vrCR = numSeguro(txt(cr, 'vrCR'));
+      const vrSusp = numSeguro(txt(cr, 'vrCRSusp'));
+      brutosInss.push({
+        codigo: tpCR,
+        grupo: classificarGrupoInss(tpCR),
+        valor: vrCR,
+        suspenso: vrSusp,
+      });
+    }
+  }
+  const itensInss = agregarItens(brutosInss);
+  const totalInssS5011 = somar(itensInss.map((i) => i.valor));
+  const totalSuspensoInss = somar(itensInss.map((i) => i.suspenso));
+  const totalSeguradosS5011 = somar(itensInss.filter((i) => i.grupo === 'segurados').map((i) => i.valor));
+  const totalPatronalS5011 = somar(
+    itensInss.filter((i) => i.grupo === 'patronal' || i.grupo === 'gilrat').map((i) => i.valor),
+  );
+  const totalTerceirosS5011 = somar(itensInss.filter((i) => i.grupo === 'terceiros').map((i) => i.valor));
+
+  // 4) S-5012 (IRRF Consolidado — base DCTFWeb)
+  const s5012 = d.doPeriodo('S-5012', comp);
+  const brutosIrrf: Array<{ codigo: string; grupo: ItemReceitaGuia['grupo']; valor: number; suspenso: number }> = [];
+  for (const ev of s5012) {
+    for (const cr of desc(ev.raiz, 'infoCRContrib')) {
+      brutosIrrf.push({
+        codigo: txt(cr, 'tpCR') ?? '',
+        grupo: 'irrf',
+        valor: numSeguro(txt(cr, 'vrCR')),
+        suspenso: numSeguro(txt(cr, 'vrCRSusp')),
+      });
+    }
+    for (const cr of desc(ev.raiz, 'infoCRMen')) {
+      brutosIrrf.push({
+        codigo: txt(cr, 'CRMen') ?? '',
+        grupo: 'irrf',
+        valor: numSeguro(txt(cr, 'vrCRMen')),
+        suspenso: 0,
+      });
+    }
+    for (const cr of desc(ev.raiz, 'infoCRDia')) {
+      brutosIrrf.push({
+        codigo: txt(cr, 'CRDia') ?? '',
+        grupo: 'irrf',
+        valor: numSeguro(txt(cr, 'vrCRDia')),
+        suspenso: 0,
+      });
+    }
+  }
+  const itensIrrf = agregarItens(brutosIrrf);
+  const totalIrrfS5012 = somar(itensIrrf.map((i) => i.valor));
+  const totalSuspensoIrrf = somar(itensIrrf.map((i) => i.suspenso));
+
+  const dctfwebDisponivel = s5011.length > 0 || s5012.length > 0;
+  const totalEsperadoDarf = Math.max(
+    0,
+    arred(somar([totalInssS5011, -totalSuspensoInss, totalIrrfS5012, -totalSuspensoIrrf])),
+  );
+
+  // 5) S-5013 (FGTS Consolidado — base FGTS Digital)
+  const s5013 = d.doPeriodo('S-5013', comp);
+  const bases5013: number[] = [];
+  const dps5013: number[] = [];
+  const vrBaseFgts5013: number[] = [];
+  for (const ev of s5013) {
+    for (const grupoBase of desc(ev.raiz, 'infoBaseFGTS')) {
+      for (const item of desc(grupoBase, 'basePerApur')) {
+        const baseStr = txt(item, 'baseFGTS') ?? txt(item, 'remFGTS');
+        const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
+        if (baseStr !== undefined) bases5013.push(numSeguro(baseStr));
+        if (vrStr !== undefined) vrBaseFgts5013.push(numSeguro(vrStr));
+      }
+    }
+    for (const grupoDps of desc(ev.raiz, 'infoDpsFGTS')) {
+      for (const item of desc(grupoDps, 'dpsPerApur')) {
+        const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
+        if (vrStr !== undefined) dps5013.push(numSeguro(vrStr));
+      }
+    }
+  }
+  const baseS5013 = bases5013.length ? somar(bases5013) : 0;
+  const totalS5013 = dps5013.length ? somar(dps5013) : vrBaseFgts5013.length ? somar(vrBaseFgts5013) : 0;
+  const fgtsDisponivel = s5013.length > 0;
+
+  // 6) Desligamentos (S-2299) com multa FGTS + prazos rescisão (CLT art. 477 §6º) e férias (S-2230 mot. 15)
+  const prazos: PrazoLegalGuia[] = [];
+  const avisos: string[] = [];
+
+  const diasDctf = diasEntre(hoje, vencs.dctfweb);
+  prazos.push({
+    tipo: 'dctfweb',
+    titulo: `Vencimento DCTFWeb (${comp})`,
+    dataLimite: vencs.dctfweb,
+    diasRestantes: diasDctf,
+    vencido: diasDctf < 0,
+    detalhe: dctfwebDisponivel
+      ? `DARF esperado: R$ ${fmtMoeda(totalEsperadoDarf)} (INSS S-5011 R$ ${fmtMoeda(totalInssS5011)} + IRRF S-5012 R$ ${fmtMoeda(totalIrrfS5012)}).`
+      : 'S-5011/S-5012 ainda não importados para esta competência.',
+  });
+
+  const diasFgts = diasEntre(hoje, vencs.fgtsDigital);
+  prazos.push({
+    tipo: 'fgts_digital',
+    titulo: `Vencimento FGTS Digital (${comp})`,
+    dataLimite: vencs.fgtsDigital,
+    diasRestantes: diasFgts,
+    vencido: diasFgts < 0,
+    detalhe: fgtsDisponivel
+      ? `FGTS consolidado (S-5013): R$ ${fmtMoeda(totalS5013)} sobre base de R$ ${fmtMoeda(baseS5013)}.`
+      : `S-5013 não importado (Σ S-5003: R$ ${fmtMoeda(somaS5003)} · FGTS recalculado: R$ ${fmtMoeda(somaFgtsCalc)}).`,
+  });
+
+  const prefixoComp = eh13 ? `${comp}-` : comp;
+  let desligamentosComMulta = 0;
+  for (const ev of d.todos('S-2299')) {
+    const dtDeslig = txt(ev.raiz, 'infoDeslig/dtDeslig') ?? ev.dataRef;
+    if (!dtDeslig || !/^\d{4}-\d{2}-\d{2}/.test(dtDeslig)) continue;
+    const dataIso = dtDeslig.slice(0, 10);
+    if (!dataIso.startsWith(prefixoComp)) continue;
+
+    const mtv = txt(ev.raiz, 'infoDeslig/mtvDeslig') ?? '';
+    const temMulta = MOTIVOS_MULTA_FGTS.has(mtv);
+    if (temMulta) desligamentosComMulta++;
+
+    const dataLimite = somarDias(dataIso, 10);
+    const diasRestantes = diasEntre(hoje, dataLimite);
+    const nomeTrab = ev.cpf ? str(cadastro(d, ev.cpf, dataIso).nome) : undefined;
+    const ident = nomeTrab || (ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId);
+    const descMotivo = MTV_DESLIG[mtv] ? `${mtv} - ${MTV_DESLIG[mtv]}` : mtv || 'não informado';
+    const pctMulta = mtv === '05' || mtv === '33' ? '20%' : '40%';
+
+    prazos.push({
+      tipo: 'rescisao',
+      titulo: `Pagamento rescisório — ${ident}`,
+      dataLimite,
+      diasRestantes,
+      vencido: diasRestantes < 0,
+      detalhe:
+        `Desligamento em ${dtBr(dataIso)} (prazo CLT art. 477 §6º: +10 dias). Motivo: ${descMotivo}.` +
+        (temMulta ? ` Gera guia rescisória com multa FGTS (${pctMulta}) no FGTS Digital.` : ''),
+    });
+  }
+
+  for (const ev of d.todos('S-2230')) {
+    const codMot = txt(ev.raiz, 'infoAfastamento/iniAfastamento/codMotAfast');
+    const dtIni = txt(ev.raiz, 'infoAfastamento/iniAfastamento/dtIniAfast');
+    if (codMot !== '15' || !dtIni || !/^\d{4}-\d{2}-\d{2}/.test(dtIni)) continue;
+    const dataIso = dtIni.slice(0, 10);
+    const dataLimite = somarDias(dataIso, -2);
+    if (!dataIso.startsWith(prefixoComp) && !dataLimite.startsWith(prefixoComp)) continue;
+
+    const diasRestantes = diasEntre(hoje, dataLimite);
+    const nomeTrab = ev.cpf ? str(cadastro(d, ev.cpf, dataIso).nome) : undefined;
+    const ident = nomeTrab || (ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId);
+
+    prazos.push({
+      tipo: 'ferias',
+      titulo: `Pagamento de férias — ${ident}`,
+      dataLimite,
+      diasRestantes,
+      vencido: diasRestantes < 0,
+      detalhe: `Início do gozo em ${dtBr(dataIso)} (prazo CLT art. 145: pagamento até 2 dias antes — ${dtBr(dataLimite)}).`,
+    });
+  }
+
+  prazos.sort((a, b) => a.dataLimite.localeCompare(b.dataLimite));
+
+  // 7) Avisos e cruzamentos determinísticos
+  let temDivergenciaCritica = false;
+  const tol = Math.max(tab.tolerancia ?? 0.02, 0.05);
+
+  if (reabertaS1298) {
+    avisos.push('A competência está REABERTA (S-1298 posterior ao último S-1299). Feche novamente com S-1299 antes de transmitir guias.');
+  } else if (!fechadaS1299) {
+    avisos.push('Evento de fechamento S-1299 não localizado para esta competência.');
+  }
+
+  if (!s5011.length) avisos.push('Totalizador S-5011 (INSS consolidado) não importado.');
+  if (!s5012.length) avisos.push('Totalizador S-5012 (IRRF consolidado) não importado.');
+  if (!s5013.length) avisos.push('Totalizador S-5013 (FGTS consolidado) não importado.');
+
+  if (totalSuspensoInss > 0 || totalSuspensoIrrf > 0) {
+    avisos.push(
+      `Há valores com exigibilidade suspensa nos totalizadores (INSS: R$ ${fmtMoeda(totalSuspensoInss)} · IRRF: R$ ${fmtMoeda(totalSuspensoIrrf)}), deduzidos do total esperado do DARF.`,
+    );
+  }
+
+  if (s5011.length > 0 && somaS5001 > 0) {
+    const difSeg = arred(totalSeguradosS5011 - somaS5001);
+    if (Math.abs(difSeg) > tol) {
+      temDivergenciaCritica = true;
+      avisos.push(
+        `Diferença de R$ ${fmtMoeda(difSeg)} entre a parcela de segurados no S-5011 (R$ ${fmtMoeda(totalSeguradosS5011)}) e Σ S-5001 (R$ ${fmtMoeda(somaS5001)}).`,
+      );
+    }
+  }
+
+  if (somaS5001 > 0 && somaInssCalc > 0) {
+    const difInssCalc = arred(somaS5001 - somaInssCalc);
+    if (Math.abs(difInssCalc) > tol) {
+      avisos.push(
+        `Diferença de R$ ${fmtMoeda(difInssCalc)} entre Σ S-5001 (R$ ${fmtMoeda(somaS5001)}) e Σ INSS recalculado [CALC] (R$ ${fmtMoeda(somaInssCalc)}).`,
+      );
+    }
+  }
+
+  if (s5012.length > 0 && somaS5002 > 0) {
+    const difIrrf = arred(totalIrrfS5012 - somaS5002);
+    if (Math.abs(difIrrf) > tol) {
+      avisos.push(
+        `Diferença de R$ ${fmtMoeda(difIrrf)} entre S-5012 (R$ ${fmtMoeda(totalIrrfS5012)}) e Σ S-5002 (R$ ${fmtMoeda(somaS5002)}). Lembre-se de que o IRRF segue regime de caixa (S-1210).`,
+      );
+    }
+  }
+
+  if (s5013.length > 0 && somaS5003 > 0) {
+    const difFgts = arred(totalS5013 - somaS5003);
+    if (Math.abs(difFgts) > tol) {
+      temDivergenciaCritica = true;
+      avisos.push(
+        `Diferença de R$ ${fmtMoeda(difFgts)} entre S-5013 (R$ ${fmtMoeda(totalS5013)}) e Σ S-5003 (R$ ${fmtMoeda(somaS5003)}).`,
+      );
+    }
+  }
+
+  if (somaS5003 > 0 && somaFgtsCalc > 0) {
+    const difFgtsCalc = arred(somaS5003 - somaFgtsCalc);
+    if (Math.abs(difFgtsCalc) > tol) {
+      avisos.push(
+        `Diferença de R$ ${fmtMoeda(difFgtsCalc)} entre Σ S-5003 (R$ ${fmtMoeda(somaS5003)}) e Σ FGTS recalculado [CALC] (R$ ${fmtMoeda(somaFgtsCalc)}).`,
+      );
+    }
+  }
+
+  if (desligamentosComMulta > 0) {
+    avisos.push(
+      `${desligamentosComMulta} desligamento(s) S-2299 com motivo gerador de multa rescisória FGTS (40%/20%) — conferir geração de guia rescisória no FGTS Digital.`,
+    );
+  }
+
+  const qtdDivergenciasFolha = listaFolha.reduce(
+    (acc, t) => acc + t.conferencias.filter((c) => c.status === 'divergente').length,
+    0,
+  );
+  if (qtdDivergenciasFolha > 0) {
+    avisos.push(`${qtdDivergenciasFolha} conferência(s) com status DIVERGENTE na folha da competência.`);
+  }
+
+  // 8) Prontidão geral
+  let prontidao: EspelhoGuias['prontidao'];
+  let motivoProntidao: string;
+
+  if (reabertaS1298) {
+    prontidao = 'bloqueada';
+    motivoProntidao = 'Competência reaberta (S-1298) sem novo fechamento S-1299.';
+  } else if (!fechadaS1299) {
+    prontidao = 'bloqueada';
+    motivoProntidao = 'Competência sem evento de fechamento S-1299 nos arquivos importados.';
+  } else if (!dctfwebDisponivel && !fgtsDisponivel) {
+    prontidao = 'bloqueada';
+    motivoProntidao = 'Fechamento S-1299 presente, mas nenhum totalizador consolidado (S-5011/S-5012/S-5013) foi importado.';
+  } else if (
+    temDivergenciaCritica ||
+    qtdDivergenciasFolha > 0 ||
+    !s5011.length ||
+    !s5013.length ||
+    desligamentosComMulta > 0
+  ) {
+    prontidao = 'atencao';
+    const razoes: string[] = [];
+    if (temDivergenciaCritica) razoes.push('diferença entre totalizadores consolidados e individuais');
+    if (qtdDivergenciasFolha > 0) razoes.push(`${qtdDivergenciasFolha} divergência(s) na folha`);
+    if (!s5011.length) razoes.push('S-5011 ausente');
+    if (!s5013.length) razoes.push('S-5013 ausente');
+    if (desligamentosComMulta > 0) razoes.push(`${desligamentosComMulta} rescisão(ões) com multa FGTS`);
+    motivoProntidao = `Requer conferência antes da emissão: ${razoes.join('; ')}.`;
+  } else {
+    prontidao = 'pronta';
+    motivoProntidao = 'Competência fechada (S-1299) com totalizadores S-5011/S-5013 conferidos contra a folha.';
+  }
+
+  return {
+    empresa: empChave,
+    competencia: comp,
+    prontidao,
+    motivoProntidao,
+    fechadaS1299,
+    reabertaS1298,
+    dctfweb: {
+      disponivel: dctfwebDisponivel,
+      totalInssS5011,
+      totalSeguradosS5011,
+      totalPatronalS5011,
+      totalTerceirosS5011,
+      totalIrrfS5012,
+      totalEsperadoDarf,
+      somaS5001,
+      somaInssCalc,
+      somaS5002,
+      somaIrrfRetido,
+      itensInss,
+      itensIrrf,
+      vencimento: vencs.dctfweb,
+    },
+    fgtsDigital: {
+      disponivel: fgtsDisponivel,
+      totalS5013,
+      baseS5013,
+      somaS5003,
+      somaFgtsCalc,
+      desligamentosComMulta,
+      vencimento: vencs.fgtsDigital,
+    },
+    prazos,
+    avisos,
+    avisoLegal: AVISO_LEGAL_PADRAO,
+  };
+}

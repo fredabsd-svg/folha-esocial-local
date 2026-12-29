@@ -8,9 +8,12 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { criarApp, criarEstado } from './app.js';
+import { executarRadarDiff } from './automacao/radar-diff.js';
+import { WatcherRealtime } from './automacao/watcher-realtime.js';
 import { carregarConfig } from './config.js';
 import { importarArquivo } from './importacao/importador.js';
 import { comLockArquivoPasta, lerArquivoDaPasta, lerConfigPasta, listarPasta } from './servicos/pasta.js';
+import { tabelasEfetivas } from './servicos/relatorios.js';
 import { log } from './util/log.js';
 import { validarPendentes } from './xsd/validador.js';
 
@@ -28,6 +31,27 @@ function abrirNavegador(url: string) {
 async function principal() {
   const cfg = carregarConfig();
   const estado = await criarEstado(cfg);
+  estado.watcher = new WatcherRealtime({
+    arm: estado.arm,
+    cfg,
+    aoImportar: async (resumo) => {
+      try {
+        await validarPendentes(estado.arm);
+      } catch (e) {
+        log.aviso('Validação XSD pós-watcher não concluída', { erro: (e as Error).message.slice(0, 80) });
+      }
+      const tab = tabelasEfetivas(estado.arm);
+      for (const empChave of resumo.empregadores) {
+        try {
+          executarRadarDiff(estado.arm, empChave, resumo.importacaoId, tab);
+        } catch (e) {
+          log.aviso('Radar Diff pós-watcher não concluído', { erro: (e as Error).message.slice(0, 80) });
+        }
+      }
+    },
+  });
+  await estado.watcher.iniciar();
+
   const app = await criarApp(estado);
   await app.listen({ host: cfg.host, port: cfg.porta });
   const url = `http://127.0.0.1:${cfg.porta}`;
@@ -68,6 +92,11 @@ async function principal() {
     if (encerrando) return;
     encerrando = true;
     clearInterval(timerPasta);
+    try {
+      estado.watcher?.parar();
+    } catch {
+      /* watcher já parado */
+    }
     try {
       await app.close();
     } catch {

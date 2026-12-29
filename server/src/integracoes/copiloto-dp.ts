@@ -7,6 +7,8 @@
  * - O Copiloto usa ferramentas determinísticas com mascaramento LGPD opcional (CPFs e nomes).
  */
 import type { Tabelas } from '../calculo/tabelas.js';
+import { calcularProvaReal, type ResultadoProvaReal } from '../automacao/prova-real.js';
+import { listarFeedRadar } from '../automacao/radar-diff.js';
 import type { Armazenamento } from '../db/armazenamento.js';
 import {
   afastamentos,
@@ -17,7 +19,8 @@ import {
   vinculos,
 } from '../dominio/cadastros.js';
 import { Dados, num, str } from '../dominio/dados.js';
-import { montarFolha } from '../dominio/folha.js';
+import { fmt, montarFolha } from '../dominio/folha.js';
+import { calcularEspelhoGuias } from '../dominio/guias.js';
 import { NAT_RUBR } from '../esocial/catalogo.js';
 import {
   coberturaEmpresa,
@@ -771,9 +774,177 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
   };
 }
 
+// ------------------------------------------------------------------ 3b. Rascunho Determinístico de Cobrança ao Cliente / Contador Anterior
+
+export interface RascunhoCobrancaCliente {
+  empresa: string;
+  nomeEmpresa: string | null;
+  competencia: string | null;
+  canal: 'whatsapp' | 'email';
+  destinatario: 'cliente' | 'contador_anterior';
+  assunto: string;
+  mensagem: string;
+  totalPendencias: number;
+  itensCobrados: Array<{
+    categoria: string;
+    prioridade: 'alta' | 'media';
+    descricao: string;
+    origem: '[XML]' | '[CALC]' | '[AUSENTE]';
+  }>;
+}
+
+export function montarRascunhoCobrancaCliente(
+  arm: Armazenamento,
+  empChave: string,
+  tab: Tabelas,
+  opcoes: {
+    competencia?: string;
+    canal?: 'whatsapp' | 'email';
+    destinatario?: 'cliente' | 'contador_anterior';
+  } = {},
+): RascunhoCobrancaCliente {
+  const canal = opcoes.canal === 'email' ? 'email' : 'whatsapp';
+  const destinatario = opcoes.destinatario === 'contador_anterior' ? 'contador_anterior' : 'cliente';
+  const raioX = construirRaioXEmpresa(arm, empChave, tab);
+  const compRef = opcoes.competencia?.trim() || raioX.competencias[0]?.competencia || null;
+  const provaReal: ResultadoProvaReal | null = compRef ? calcularProvaReal(arm, empChave, compRef, tab) : null;
+  const pendCad = pendenciasCadastro(arm.db, empChave);
+
+  const itensCobrados: RascunhoCobrancaCliente['itensCobrados'] = [];
+
+  if (!raioX.empresa.classificacaoTributaria) {
+    itensCobrados.push({
+      categoria: 'Cadastro S-1000',
+      prioridade: 'alta',
+      descricao: 'Evento S-1000 (Informações do Empregador) ausente na base [AUSENTE].',
+      origem: '[AUSENTE]',
+    });
+  }
+  if (raioX.empresa.qtdEstabelecimentos === 0 || raioX.empresa.qtdLotacoes === 0) {
+    itensCobrados.push({
+      categoria: 'Tabelas Estruturais',
+      prioridade: 'media',
+      descricao: `Tabelas incompletas: ${raioX.empresa.qtdEstabelecimentos} S-1005 e ${raioX.empresa.qtdLotacoes} S-1020 ativos [AUSENTE].`,
+      origem: '[AUSENTE]',
+    });
+  }
+  if (raioX.forcaTrabalho.semS2200 > 0) {
+    itensCobrados.push({
+      categoria: 'Vínculos S-2200 / S-2300',
+      prioridade: 'alta',
+      descricao: `${raioX.forcaTrabalho.semS2200} trabalhador(es) com folha importada sem evento de admissão/vínculo (S-2200/S-2300) [AUSENTE].`,
+      origem: '[AUSENTE]',
+    });
+  }
+  if (raioX.rubricas.semS1010.length > 0) {
+    itensCobrados.push({
+      categoria: 'Tabela de Rubricas S-1010',
+      prioridade: 'alta',
+      descricao: `${raioX.rubricas.semS1010.length} rubrica(s) utilizada(s) em folha sem evento S-1010 importado (${raioX.rubricas.semS1010.slice(0, 8).join(', ')}) [AUSENTE].`,
+      origem: '[AUSENTE]',
+    });
+  }
+  const errosS1010 = raioX.rubricas.alertas.filter((a) => a.severidade === 'erro');
+  if (errosS1010.length > 0) {
+    itensCobrados.push({
+      categoria: 'Incidências S-1010',
+      prioridade: 'alta',
+      descricao: `${errosS1010.length} rubrica(s) com alerta crítico de incidência tributária no S-1010 (${errosS1010.slice(0, 5).map((e) => e.codRubr).join(', ')}) [XML].`,
+      origem: '[XML]',
+    });
+  }
+
+  const compsSemFech = raioX.competencias.filter((c) => !c.fechada);
+  if (compsSemFech.length > 0) {
+    itensCobrados.push({
+      categoria: 'Fechamento S-1299',
+      prioridade: 'alta',
+      descricao: `${compsSemFech.length} competência(s) sem fechamento S-1299 importado (${compsSemFech.slice(0, 4).map((c) => c.competencia).join(', ')}) [AUSENTE].`,
+      origem: '[AUSENTE]',
+    });
+  }
+
+  if (provaReal && provaReal.status !== 'reconciliado') {
+    const partesDelta: string[] = [];
+    if (provaReal.inss.delta !== null && Math.abs(provaReal.inss.delta) > 0.05) {
+      partesDelta.push(`Δ INSS R$ ${fmt(provaReal.inss.delta)}`);
+    }
+    if (provaReal.fgts.delta !== null && Math.abs(provaReal.fgts.delta) > 0.05) {
+      partesDelta.push(`Δ FGTS R$ ${fmt(provaReal.fgts.delta)}`);
+    }
+    if (provaReal.irrf.delta !== null && Math.abs(provaReal.irrf.delta) > 0.05) {
+      partesDelta.push(`Δ IRRF R$ ${fmt(provaReal.irrf.delta)}`);
+    }
+    itensCobrados.push({
+      categoria: `Prova Real (${compRef})`,
+      prioridade: 'alta',
+      descricao: `${provaReal.diagnostico}${partesDelta.length ? ` [${partesDelta.join(' · ')}]` : ''} [CALC].`,
+      origem: '[CALC]',
+    });
+  }
+
+  if (pendCad.trabalhadores.length > 0 || pendCad.rubricas.length > 0) {
+    itensCobrados.push({
+      categoria: 'Complementos Cadastrais',
+      prioridade: 'media',
+      descricao: `${pendCad.trabalhadores.length} trabalhador(es) sem dados cadastrais completos e ${pendCad.rubricas.length} rubrica(s) sem descrição [AUSENTE].`,
+      origem: '[AUSENTE]',
+    });
+  }
+
+  const nomeEmp = raioX.empresa.nome || empChave;
+  const saudacao =
+    destinatario === 'contador_anterior'
+      ? 'Olá! Estamos concluindo a transição/recebimento de folha no eSocial'
+      : 'Olá! Estamos concluindo a conferência da folha e dos arquivos do eSocial';
+  const assunto = `Pendências de documentos eSocial — ${nomeEmp}${compRef ? ` (${compRef})` : ''}`;
+
+  const linhasMsg: string[] = [];
+  if (canal === 'email') {
+    linhasMsg.push(`Assunto: ${assunto}`, '');
+  }
+  linhasMsg.push(`${saudacao} da empresa ${nomeEmp}${compRef ? ` (referência ${compRef})` : ''}.`);
+
+  if (itensCobrados.length === 0) {
+    linhasMsg.push(
+      '',
+      'Boa notícia: não identificamos pendências documentais nem divergências na Prova Real com os XMLs atualmente importados.',
+    );
+  } else {
+    linhasMsg.push('', 'Para fecharmos a conferência sem riscos de divergência em DCTFWeb/FGTS Digital, precisamos dos itens abaixo:');
+    itensCobrados.forEach((it, idx) => {
+      const marca = canal === 'whatsapp' ? `*${idx + 1}. ${it.categoria}:*` : `${idx + 1}. ${it.categoria}:`;
+      linhasMsg.push(`${marca} ${it.descricao}`);
+    });
+    if (destinatario === 'contador_anterior') {
+      linhasMsg.push(
+        '',
+        'Se possível, pode enviar o pacote ZIP completo do eSocial (XMLs + recibos) ou o CSV de trabalhadores do FGTS Digital? Muito obrigado!',
+      );
+    } else {
+      linhasMsg.push(
+        '',
+        'Assim que recebermos esses arquivos/confirmações, concluímos a auditoria e liberamos o espelho das guias. Obrigado!',
+      );
+    }
+  }
+
+  return {
+    empresa: empChave,
+    nomeEmpresa: raioX.empresa.nome,
+    competencia: compRef,
+    canal,
+    destinatario,
+    assunto,
+    mensagem: linhasMsg.join('\n'),
+    totalPendencias: itensCobrados.length,
+    itensCobrados,
+  };
+}
+
 // ------------------------------------------------------------------ 4. Chat Agêntico do Copiloto DP
 
-const FERRAMENTAS_COPILOTO: FerramentaIa[] = [
+export const FERRAMENTAS_COPILOTO: FerramentaIa[] = [
   {
     nome: 'obter_raio_x_empresa',
     descricao:
@@ -902,6 +1073,85 @@ const FERRAMENTAS_COPILOTO: FerramentaIa[] = [
     parametros: {
       type: 'object',
       properties: {},
+      required: [],
+    },
+  },
+  {
+    nome: 'consultar_espelho_guias',
+    descricao:
+      'Calcula deterministicamente o Espelho Unificado de Guias da competência: DCTFWeb (S-5011 INSS + S-5012 IRRF), FGTS Digital (S-5013), prontidão de fechamento (S-1299/S-1298) e vencimentos legais do dia 20, rescisões e férias.',
+    parametros: {
+      type: 'object',
+      properties: {
+        competencia: {
+          type: 'string',
+          description: 'Competência no formato AAAA-MM (ou AAAA para 13º). Se omitida, usa a competência ativa.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    nome: 'consultar_prova_real',
+    descricao:
+      'Executa a Prova Real Matemática Δ confrontando Σ S-5001/S-5002/S-5003 individuais contra S-5011/S-5012/S-5013 consolidados, provando se a folha está 100% coberta ou se faltam trabalhadores CLT ou sócios/TSVE.',
+    parametros: {
+      type: 'object',
+      properties: {
+        competencia: {
+          type: 'string',
+          description: 'Competência no formato AAAA-MM (ou AAAA para 13º). Se omitida, usa a competência ativa.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    nome: 'consultar_radar_carteira',
+    descricao:
+      'Consulta o feed do Radar Proativo (Diff semântico) trazendo alertas de retificações com alteração de valor, reaberturas órfãs S-1298, prazos de 10 dias de rescisão, prazos de férias e alterações em S-1010/guias.',
+    parametros: {
+      type: 'object',
+      properties: {
+        dias: {
+          type: 'integer',
+          description: 'Janela em dias (ex.: 30). Opcional.',
+        },
+        severidade: {
+          type: 'string',
+          enum: ['critico', 'prazo', 'alteracao', 'info'],
+          description: 'Filtro opcional de severidade dos alertas do Radar.',
+        },
+        apenasEmpresaAtual: {
+          type: 'boolean',
+          description: 'Se true (padrão), filtra pela empresa atual; se false, lista alertas da carteira toda.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    nome: 'preparar_cobranca_cliente',
+    descricao:
+      'Gera rascunho pronto e factual de WhatsApp ou E-mail listando apenas as lacunas reais detectadas no Raio-X, Prova Real, Auditoria S-1010 e pendências cadastrais para cobrar o cliente ou contador anterior sem inventar nada.',
+    parametros: {
+      type: 'object',
+      properties: {
+        competencia: {
+          type: 'string',
+          description: 'Competência AAAA-MM de referência (opcional; usa a ativa).',
+        },
+        canal: {
+          type: 'string',
+          enum: ['whatsapp', 'email'],
+          description: 'Formato do rascunho: "whatsapp" (padrão) ou "email".',
+        },
+        destinatario: {
+          type: 'string',
+          enum: ['cliente', 'contador_anterior'],
+          description: 'Destinatário da cobrança: "cliente" (padrão) ou "contador_anterior".',
+        },
+      },
       required: [],
     },
   },
@@ -1216,6 +1466,65 @@ export async function conversarComCopiloto(
           aud.semS1010.length > 0 ? '#/complementos' : '#/eventos',
         );
         resultadoBruto = aud;
+        break;
+      }
+
+      case 'consultar_espelho_guias': {
+        const comp = resolverComp(args.competencia);
+        const espelho = calcularEspelhoGuias(arm, empresa, comp, tab);
+        registrarAcao(`Espelho de Guias (${comp})`, '#/relatorios/resumo/previa');
+        resultadoBruto = espelho;
+        break;
+      }
+
+      case 'consultar_prova_real': {
+        const comp = resolverComp(args.competencia);
+        const prova = calcularProvaReal(arm, empresa, comp, tab);
+        if (prova.status !== 'reconciliado') {
+          registrarAcao('Obter XMLs Faltantes (eSocial)', '#/obter');
+        }
+        registrarAcao('Revisar Pendências e Divergências', '#/pendencias');
+        resultadoBruto = prova;
+        break;
+      }
+
+      case 'consultar_radar_carteira': {
+        const dias =
+          typeof args.dias === 'number' && Number.isFinite(args.dias) && args.dias > 0
+            ? Math.min(3650, Math.round(args.dias))
+            : undefined;
+        const severidade =
+          typeof args.severidade === 'string' && args.severidade.trim() ? args.severidade.trim() : undefined;
+        const apenasEmpresa = args.apenasEmpresaAtual !== false;
+        const feed = listarFeedRadar(arm, {
+          ...(apenasEmpresa ? { empresa } : {}),
+          ...(dias !== undefined ? { dias } : {}),
+          ...(severidade ? { severidade } : {}),
+        });
+        registrarAcao('Abrir Painel e Radar da Carteira', '#/painel');
+        resultadoBruto = {
+          escopo: apenasEmpresa ? empresa : 'carteira_completa',
+          totalNovos: feed.totalNovos,
+          criticos: feed.criticos,
+          prazos: feed.prazos,
+          itens: feed.itens.slice(0, 60),
+        };
+        break;
+      }
+
+      case 'preparar_cobranca_cliente': {
+        const comp =
+          typeof args.competencia === 'string' && args.competencia.trim() ? args.competencia.trim() : compPadrao;
+        const canal = args.canal === 'email' ? 'email' : 'whatsapp';
+        const destinatario = args.destinatario === 'contador_anterior' ? 'contador_anterior' : 'cliente';
+        const rascunho = montarRascunhoCobrancaCliente(arm, empresa, tab, {
+          competencia: comp,
+          canal,
+          destinatario,
+        });
+        registrarAcao('Obter XMLs (eSocial)', '#/obter');
+        registrarAcao('Revisar Pendências', '#/pendencias');
+        resultadoBruto = rascunho;
         break;
       }
 

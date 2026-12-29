@@ -32,8 +32,17 @@ import {
 } from '../icones';
 
 type AbaObter = 'a1' | 'monitor' | 'portal';
-type ModoSync = 'empresa_nova' | 'tabelas' | 'periodo' | 'trabalhador';
+type ModoSync = 'empresa_nova' | 'tabelas' | 'periodo' | 'trabalhador' | 'recibos';
 type AmbienteEsocial = 'producao' | 'restrita';
+
+interface CotaEsocial {
+  dataBrt: string;
+  usadas: number;
+  limiteDefensivo: number;
+  limiteOficial: number;
+  restantes: number;
+  janelaFechamento: boolean;
+}
 
 interface CertificadoInfo {
   configurado: boolean;
@@ -143,6 +152,11 @@ const MODOS_SYNC: Array<{ id: ModoSync; titulo: string; descricao: string }> = [
     id: 'trabalhador',
     titulo: 'Histórico por Trabalhador (CPF)',
     descricao: 'Consulta direcionada de admissão, alterações, afastamentos e desligamento por CPF.',
+  },
+  {
+    id: 'recibos',
+    titulo: 'Baixar em lote por Números de Recibo (até 50/chamada)',
+    descricao: 'Baixa diretamente os XMLs a partir de uma lista de números de recibo do eSocial.',
   },
 ];
 
@@ -257,11 +271,20 @@ function AbaConexaoDiretaA1() {
   const [dtIni, setDtIni] = useState('');
   const [dtFim, setDtFim] = useState('');
   const [cpfTrab, setCpfTrab] = useState('');
+  const [cpfsExtrasTexto, setCpfsExtrasTexto] = useState('');
+  const [recibosTexto, setRecibosTexto] = useState('');
   const [sincronizando, setSincronizando] = useState(false);
   const [erroSync, setErroSync] = useState('');
   const [resultadoSync, setResultadoSync] = useState<RespSincronizacao | null>(null);
 
   useEffect(() => setEmp((atual) => atual || empSel), [empSel]);
+
+  const cotaReq = useCarregar(
+    () =>
+      api.get<CotaEsocial>(`/api/integracoes/esocial/cota${qs({ empresa: emp || undefined })}`),
+    [emp],
+  );
+  const cota = cotaReq.dados;
 
   const cert = certReq.dados;
   const mostrarFormCert = !cert?.configurado || substituindo;
@@ -329,12 +352,29 @@ function AbaConexaoDiretaA1() {
   };
 
   const cpfLimpo = cpfTrab.replace(/\D/g, '');
+  const cpfsExtrasLista = useMemo(() => {
+    const tokens = cpfsExtrasTexto
+      .split(/[\n,;]+/)
+      .map((s) => s.replace(/\D/g, ''))
+      .filter((s) => s.length === 11);
+    return Array.from(new Set(tokens));
+  }, [cpfsExtrasTexto]);
+
+  const recibosLista = useMemo(() => {
+    const tokens = recibosTexto
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return Array.from(new Set(tokens));
+  }, [recibosTexto]);
+
   const podeSincronizar =
     !!cert?.configurado &&
     !cert.vencido &&
     !!emp &&
     !sincronizando &&
-    (modo !== 'trabalhador' || cpfLimpo.length === 11);
+    (modo !== 'trabalhador' || cpfLimpo.length === 11) &&
+    (modo !== 'recibos' || (recibosLista.length > 0 && recibosLista.length <= 50));
 
   const sincronizar = async () => {
     setErroSync('');
@@ -357,9 +397,16 @@ function AbaConexaoDiretaA1() {
       if (modo === 'trabalhador') {
         payload.cpfTrab = cpfLimpo;
       }
+      if (modo === 'recibos') {
+        payload.recibos = recibosLista;
+      }
+      if (modo !== 'tabelas' && modo !== 'recibos' && cpfsExtrasLista.length > 0) {
+        payload.cpfsExtras = cpfsExtrasLista;
+      }
 
       const r = await api.post<RespSincronizacao>('/api/integracoes/esocial/sincronizar', payload);
       setResultadoSync(r);
+      cotaReq.recarregar();
       if (r.novosImportados > 0) {
         dadosAlterados();
       }
@@ -553,7 +600,73 @@ function AbaConexaoDiretaA1() {
               Consulta e importa eventos oficiais direto do ambiente do eSocial para o banco local, sem duplicar o que você já tem.
             </span>
           </div>
+          <button
+            type="button"
+            className="botao pequeno"
+            onClick={() => ir('automacao/empresa-nova')}
+          >
+            <IconeRadar size={14} />
+            <span>Central de Automação</span>
+          </button>
         </div>
+
+        {/* Medidor QuotaGuard A1 + Calendar Guard */}
+        {cota && (
+          <div className="medidor-box">
+            <div className="medidor-topo">
+              <div className="linha" style={{ gap: 8 }}>
+                <strong>Cota Diária Oficial (QuotaGuard A1 · {cota.dataBrt})</strong>
+                <Etiqueta
+                  classe={
+                    cota.restantes <= 0
+                      ? 'erro'
+                      : cota.usadas / Math.max(1, cota.limiteDefensivo) >= 0.75
+                        ? 'alerta'
+                        : 'ok'
+                  }
+                >
+                  {cota.usadas} / {cota.limiteDefensivo} usadas
+                </Etiqueta>
+              </div>
+              <span className="pequeno num">
+                Restantes hoje: <strong>{cota.restantes}</strong> · Teto oficial:{' '}
+                <strong>{cota.limiteOficial}/dia</strong>
+              </span>
+            </div>
+            <div className="medidor-trilha" aria-hidden="true">
+              <div
+                className={`medidor-barra ${
+                  cota.restantes <= 0
+                    ? 'erro'
+                    : cota.usadas / Math.max(1, cota.limiteDefensivo) >= 0.75
+                      ? 'alerta'
+                      : 'ok'
+                }`}
+                style={{
+                  width: `${Math.min(100, Math.round((cota.usadas / Math.max(1, cota.limiteDefensivo)) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {cota?.janelaFechamento && (
+          <Aviso
+            tipo="alerta"
+            titulo="Janela de fechamento eSocial (dias 1 a 7 — cdResposta 403)"
+            acao={
+              <button
+                type="button"
+                className="botao primario pequeno"
+                onClick={() => ir('automacao/empresa-nova')}
+              >
+                Abrir Central de Automação (Watcher & Empresa Nova)
+              </button>
+            }
+          >
+            Nos dias 1 a 7 de cada mês o webservice do eSocial restringe downloads em massa (<code>cdResposta 403</code>). Prefira o download por <strong>Números de Recibo</strong> abaixo ou use o <strong>Watcher em Tempo Real + Régua de 35 Dias</strong> na Central de Automação.
+          </Aviso>
+        )}
 
         <Aviso tipo="info" titulo="Fatiamento automático de 30 dias e Procuração Eletrônica e-CAC">
           Consultas maiores são fatiadas automaticamente em janelas de até 30 dias para respeitar o limite do Webservice do eSocial. Quando o Certificado A1 pertencer ao escritório contábil, é obrigatório possuir <strong>Procuração Eletrônica vigente no e-CAC</strong> autorizando o eSocial para a empresa selecionada.
@@ -656,6 +769,42 @@ function AbaConexaoDiretaA1() {
               <input id="sync-dt-fim" type="date" value={dtFim} onChange={(e) => setDtFim(e.target.value)} />
             </Campo>
           </div>
+        )}
+
+        {modo === 'recibos' && (
+          <Campo
+            rotulo="Números de Recibo (até 50 por chamada)"
+            id="sync-recibos"
+            ajuda={`${recibosLista.length} recibo(s) identificado(s)${recibosLista.length > 50 ? ' — limite máximo de 50 por chamada!' : ' · 1 por linha ou separados por vírgula.'}`}
+          >
+            <textarea
+              id="sync-recibos"
+              rows={4}
+              placeholder="1.2.202604.0000000000000000001&#10;1.2.202604.0000000000000000002"
+              value={recibosTexto}
+              onChange={(e) => setRecibosTexto(e.target.value)}
+            />
+          </Campo>
+        )}
+
+        {modo !== 'tabelas' && modo !== 'recibos' && (
+          <Campo
+            rotulo="CPFs extras (opcional — 1 por linha ou separados por vírgula)"
+            id="sync-cpfs-extras"
+            ajuda={
+              cpfsExtrasLista.length > 0
+                ? `${cpfsExtrasLista.length} CPF(s) extra(s) válido(s) será(ão) incluído(s) na sincronização.`
+                : 'Informe CPFs adicionais de sócios, autônomos ou demitidos para consultar junto com a empresa.'
+            }
+          >
+            <textarea
+              id="sync-cpfs-extras"
+              rows={2}
+              placeholder="000.000.000-00, 111.111.111-11"
+              value={cpfsExtrasTexto}
+              onChange={(e) => setCpfsExtrasTexto(e.target.value)}
+            />
+          </Campo>
         )}
 
         {!cert?.configurado && (

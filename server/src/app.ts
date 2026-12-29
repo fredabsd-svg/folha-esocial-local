@@ -10,6 +10,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
+import type { WatcherRealtime } from './automacao/watcher-realtime.js';
 import type { Config } from './config.js';
 import { Armazenamento } from './db/armazenamento.js';
 import { reprocessarRubricasDosRecibos } from './importacao/importador.js';
@@ -19,8 +20,11 @@ import { log } from './util/log.js';
 export interface Estado {
   cfg: Config;
   arm: Armazenamento;
+  watcher?: WatcherRealtime;
   reabrir(): Promise<void>;
 }
+
+export type EstadoApp = Estado;
 
 export async function criarEstado(cfg: Config): Promise<Estado> {
   const estado: Estado = {
@@ -78,7 +82,8 @@ export async function criarApp(estado: Estado): Promise<FastifyInstance> {
         return reply.code(403).send({ erro: 'Origem não permitida.' });
       }
       const ehSaude = (req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/saude';
-      if (!ehSaude && req.headers['x-folha-local'] !== '1') {
+      const ehStreamSse = req.method === 'GET' && pathname === '/api/automacao/stream';
+      if (!ehSaude && !ehStreamSse && req.headers['x-folha-local'] !== '1') {
         return reply.code(403).send({ erro: 'Requisição sem o cabeçalho de segurança da aplicação.' });
       }
     }

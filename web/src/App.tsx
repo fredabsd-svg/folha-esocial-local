@@ -20,6 +20,7 @@ import {
   IconeMenu,
   IconeNuvemDownload,
   IconePainel,
+  IconeRadar,
   IconeRelatorio,
   IconeSol,
   IconeSparkles,
@@ -29,6 +30,9 @@ import {
 } from './icones';
 import { Painel } from './paginas/Painel';
 
+const CentralAutomacao = lazy(() =>
+  import('./paginas/CentralAutomacao').then((m) => ({ default: m.CentralAutomacao })),
+);
 const ObterXmls = lazy(() => import('./paginas/ObterXmls').then((m) => ({ default: m.ObterXmls })));
 const Copiloto = lazy(() => import('./paginas/Copiloto').then((m) => ({ default: m.Copiloto })));
 const Importacoes = lazy(() => import('./paginas/Importacoes').then((m) => ({ default: m.Importacoes })));
@@ -49,6 +53,7 @@ interface ItemMenu {
 
 const MENU: ItemMenu[] = [
   { id: 'painel', rotulo: 'Painel', icone: IconePainel },
+  { id: 'automacao', rotulo: 'Central de Automação', icone: IconeRadar },
   { grupo: 'Dados', id: 'obter', rotulo: 'Obter XMLs (eSocial)', icone: IconeNuvemDownload },
   { id: 'importacoes', rotulo: 'Importações', icone: IconeUpload },
   { id: 'eventos', rotulo: 'Eventos', icone: IconeCodigo },
@@ -73,6 +78,10 @@ export function App() {
   const [rota, navegar] = useRota();
   const [menuAberto, setMenuAberto] = useState(false);
   const [colapsado, setColapsado] = useState(lerColapsado);
+  const [radarBadge, setRadarBadge] = useState<{ totalNovos: number; criticos: number }>({
+    totalNovos: 0,
+    criticos: 0,
+  });
   const {
     empresa,
     setEmpresa,
@@ -89,9 +98,119 @@ export function App() {
     buscaAberta,
     abrirBusca,
     fecharBusca,
+    dadosAlterados,
+    recarregarEmpresas,
+    notificar,
+    versaoDados,
   } = useApp();
 
   const pagina = rota[0] ?? 'painel';
+
+  // Carrega contagem inicial de alertas do Radar para o badge da Sidebar
+  useEffect(() => {
+    let vivo = true;
+    api
+      .get<{ totalNovos?: number; criticos?: number }>('/api/radar/feed?status=novo')
+      .then((d) => {
+        if (vivo) {
+          setRadarBadge({
+            totalNovos: d.totalNovos ?? 0,
+            criticos: d.criticos ?? 0,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      vivo = false;
+    };
+  }, [versaoDados]);
+
+  // Listener SSE em tempo real (/api/automacao/stream) com cleanup no unmount
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    let ativo = true;
+    const es = new EventSource('/api/automacao/stream');
+
+    const parseData = (ev: MessageEvent): Record<string, unknown> => {
+      try {
+        return JSON.parse(String(ev.data ?? '{}')) as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    };
+
+    const atualizarRadarRemoto = () => {
+      api
+        .get<{ totalNovos?: number; criticos?: number }>('/api/radar/feed?status=novo')
+        .then((d) => {
+          if (ativo) {
+            setRadarBadge({
+              totalNovos: d.totalNovos ?? 0,
+              criticos: d.criticos ?? 0,
+            });
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    const onImportacaoAuto = (ev: MessageEvent) => {
+      const dados = parseData(ev);
+      dadosAlterados();
+      recarregarEmpresas().catch(() => undefined);
+      const arquivo = typeof dados.arquivo === 'string' ? dados.arquivo : '';
+      const novos = typeof dados.novos === 'number' ? dados.novos : typeof dados.eventosNovos === 'number' ? dados.eventosNovos : null;
+      const msg = arquivo
+        ? `Watcher importou automaticamente “${arquivo}”${novos !== null ? ` (${novos} evento(s) novo(s))` : ''}.`
+        : 'Watcher importou novos arquivos automaticamente.';
+      notificar(msg, 'sucesso');
+      window.dispatchEvent(new CustomEvent('folha:sse', { detail: { tipo: 'importacao_auto', dados } }));
+    };
+
+    const onCpfsDescobertos = (ev: MessageEvent) => {
+      const dados = parseData(ev);
+      const qtd = typeof dados.quantidade === 'number' ? dados.quantidade : Array.isArray(dados.cpfs) ? dados.cpfs.length : null;
+      notificar(
+        qtd ? `Descobertos ${qtd} CPF(s) em arquivos monitorados.` : 'Novos CPFs descobertos em segundo plano.',
+        'info',
+      );
+      window.dispatchEvent(new CustomEvent('folha:sse', { detail: { tipo: 'cpfs_descobertos', dados } }));
+    };
+
+    const onRadarAtualizado = (ev: MessageEvent) => {
+      const dados = parseData(ev);
+      if (typeof dados.totalNovos === 'number') {
+        setRadarBadge({
+          totalNovos: dados.totalNovos,
+          criticos: typeof dados.criticos === 'number' ? dados.criticos : 0,
+        });
+      } else {
+        atualizarRadarRemoto();
+      }
+      if (typeof dados.titulo === 'string' && dados.titulo) {
+        notificar(`Radar: ${dados.titulo}`, dados.severidade === 'critico' ? 'erro' : 'alerta');
+      }
+      window.dispatchEvent(new CustomEvent('folha:sse', { detail: { tipo: 'radar_atualizado', dados } }));
+    };
+
+    const onWorkflowProgresso = (ev: MessageEvent) => {
+      const dados = parseData(ev);
+      window.dispatchEvent(new CustomEvent('folha:workflow_progresso', { detail: dados }));
+    };
+
+    es.addEventListener('importacao_auto', onImportacaoAuto as EventListener);
+    es.addEventListener('cpfs_descobertos', onCpfsDescobertos as EventListener);
+    es.addEventListener('radar_atualizado', onRadarAtualizado as EventListener);
+    es.addEventListener('workflow_progresso', onWorkflowProgresso as EventListener);
+
+    return () => {
+      ativo = false;
+      es.removeEventListener('importacao_auto', onImportacaoAuto as EventListener);
+      es.removeEventListener('cpfs_descobertos', onCpfsDescobertos as EventListener);
+      es.removeEventListener('radar_atualizado', onRadarAtualizado as EventListener);
+      es.removeEventListener('workflow_progresso', onWorkflowProgresso as EventListener);
+      es.close();
+    };
+  }, [dadosAlterados, recarregarEmpresas, notificar]);
 
   const alternarColapso = () => {
     setColapsado((c) => {
@@ -124,6 +243,9 @@ export function App() {
   const compsAnuais = useMemo(() => competencias.filter((c) => /^\d{4}$/.test(c)), [competencias]);
 
   const badgeDe = (id: string): { n: number; classe: string } | null => {
+    if (id === 'automacao' && radarBadge.totalNovos > 0) {
+      return { n: radarBadge.totalNovos, classe: radarBadge.criticos > 0 ? 'erro' : 'alerta' };
+    }
     if (id === 'pendencias') {
       const total = badges.divergencias > 0 ? badges.divergencias : badges.pendencias;
       if (total > 0) return { n: total, classe: badges.divergencias > 0 ? 'erro' : 'alerta' };
@@ -136,6 +258,8 @@ export function App() {
 
   const conteudo = (() => {
     switch (pagina) {
+      case 'automacao':
+        return <CentralAutomacao abaInicial={rota[1]} />;
       case 'obter':
         return <ObterXmls abaInicial={rota[1]} />;
       case 'copiloto':
@@ -551,6 +675,50 @@ function PaletaComandos({
     }
 
     lista.push(
+      {
+        id: 'acao:empresa-nova',
+        grupo: 'Ações rápidas',
+        titulo: 'Recebi uma Empresa Nova (Agente)',
+        subtitulo: 'Agente 6 etapas: ingestão universal, CPFs, Prova Real Δ, Espelho e Kit ZIP',
+        busca: 'recebi empresa nova agente assuncao 6 etapas drop universal regua 35 dias',
+        executar: () => {
+          ir('automacao/empresa-nova');
+          fecharBusca();
+        },
+      },
+      {
+        id: 'acao:radar-briefing',
+        grupo: 'Ações rápidas',
+        titulo: 'Radar Proativo & Briefing',
+        subtitulo: 'Briefing diário da carteira, prazos legais e feed de alertas',
+        busca: 'radar proativo briefing diario alertas prazos carteira',
+        executar: () => {
+          ir('automacao/radar');
+          fecharBusca();
+        },
+      },
+      {
+        id: 'acao:espelho-guias',
+        grupo: 'Ações rápidas',
+        titulo: 'Espelho de Guias (DCTFWeb / FGTS)',
+        subtitulo: 'Prova Real Δ INSS/FGTS/IRRF, códigos tpCR e semáforo de prontidão',
+        busca: 'espelho guias dctfweb fgts digital prova real delta s-5011 s-5012 s-5013 darf',
+        executar: () => {
+          ir('automacao/guias');
+          fecharBusca();
+        },
+      },
+      {
+        id: 'acao:conectores-serpro',
+        grupo: 'Ações rápidas',
+        titulo: 'SERPRO Integra Contador & Watcher',
+        subtitulo: 'Watcher Downloads Windows, SERPRO BYOK DPAPI e Dataprev eConsignado',
+        busca: 'serpro integra contador watcher downloads dataprev econsignado 9253 conectores',
+        executar: () => {
+          ir('automacao/conectores');
+          fecharBusca();
+        },
+      },
       {
         id: 'acao:copiloto',
         grupo: 'Ações rápidas',

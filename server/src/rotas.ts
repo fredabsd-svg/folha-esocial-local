@@ -3,7 +3,28 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { TABELAS_PADRAO, type ConjuntoTabelas, validarConjunto } from './calculo/tabelas.js';
 import type { Marca } from './compartilhado/tipos.js';
 import type { Estado } from './app.js';
+import {
+  executarAssuncaoEmpresa,
+  listarExecucoesWorkflow,
+  obterExecucaoWorkflow,
+} from './automacao/agente-assuncao.js';
+import { extrairCpfsEmLote } from './automacao/extrator-cpfs.js';
+import { calcularProvaReal } from './automacao/prova-real.js';
+import {
+  atualizarStatusAlerta,
+  executarRadarDiff,
+  gerarBriefingDiario,
+  listarFeedRadar,
+} from './automacao/radar-diff.js';
+import {
+  assinarSse,
+  calcularRegua35Dias,
+  descobrirPastaDownloads,
+  obterConfigWatcher,
+  salvarConfigWatcher,
+} from './automacao/watcher-realtime.js';
 import { EMPRESA_SINTETICA, gerarEventosSinteticos, gerarZipSintetico } from './demo/sinteticos.js';
+import { calcularEspelhoGuias } from './dominio/guias.js';
 import { CATALOGO_PUBLICO } from './esocial/catalogo.js';
 import { chaveEmpregador } from './esocial/extrair.js';
 import { resolverSituacoes } from './esocial/resolver.js';
@@ -21,8 +42,35 @@ import {
   type TipoProvedorIa,
 } from './integracoes/cofre.js';
 import { auditarRubricasS1010, construirRaioXEmpresa, conversarComCopiloto } from './integracoes/copiloto-dp.js';
-import { monitorEnviosEsocial, sincronizarEmpresaEsocial } from './integracoes/esocial-ws.js';
+import {
+  conferirConsignadosComFolha,
+  consultarConsignadosDataprev,
+  obterConfigDataprevPublica,
+  removerConfigDataprev,
+  salvarConfigDataprev,
+  verificarJanelaConsignado,
+  type ParcelaConsignadoEntrada,
+} from './integracoes/dataprev-consignado.js';
+import {
+  monitorEnviosEsocial,
+  obterStatusCotaEsocial,
+  sincronizarEmpresaEsocial,
+} from './integracoes/esocial-ws.js';
 import { PRESETS_IA, testarConexaoIa, validarUrlProvedor } from './integracoes/ia-provedores.js';
+import {
+  consultarCaixaPostalSerpro,
+  consultarDctfWebSerpro,
+  consultarPagamentosSerpro,
+  consultarProcuracoesSerpro,
+  consultarSituacaoFiscalSerpro,
+  emitirDarfDctfWebSerpro,
+  obterConfigSerproPublica,
+  obterConsumoSerpro,
+  removerConfigSerpro,
+  salvarConfigSerpro,
+  testarConexaoSerpro,
+  type AmbienteSerpro,
+} from './integracoes/serpro-integra.js';
 import { ErroParametro } from './relatorios/base.js';
 import { definicoes } from './relatorios/registro.js';
 import { excluirTudo, gerarBackup, restaurarBackup, tamanhoDados, validarSenhaBackup } from './servicos/backup.js';
@@ -103,9 +151,43 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   const db = () => estado.arm.db;
   const cfg = estado.cfg;
 
-  const aposImportar = () => {
+  const aposImportar = (empresasAfetadas?: Array<{ empChave: string; importacaoId?: number | null }>) => {
     setImmediate(() => {
+      try {
+        if (!arm().db.open) return;
+      } catch {
+        return;
+      }
       validarPendentes(arm()).catch((e) => log.aviso('Validação XSD não concluída', { erro: (e as Error).message.slice(0, 80) }));
+      try {
+        const alvos: Array<{ empChave: string; importacaoId: number | null }> = [];
+        const vistos = new Set<string>();
+        if (empresasAfetadas && empresasAfetadas.length > 0) {
+          for (const item of empresasAfetadas) {
+            if (!item.empChave || vistos.has(item.empChave)) continue;
+            vistos.add(item.empChave);
+            alvos.push({ empChave: item.empChave, importacaoId: item.importacaoId ?? null });
+          }
+        } else {
+          const rows = db().prepare('SELECT chave FROM empresas').all() as Array<{ chave: string }>;
+          for (const r of rows) {
+            if (r.chave && !vistos.has(r.chave)) {
+              vistos.add(r.chave);
+              alvos.push({ empChave: r.chave, importacaoId: null });
+            }
+          }
+        }
+        const tab = tabelasEfetivas(arm());
+        for (const alvo of alvos) {
+          try {
+            executarRadarDiff(arm(), alvo.empChave, alvo.importacaoId, tab);
+          } catch (e) {
+            log.aviso('Radar Diff não concluído', { erro: (e as Error).message.slice(0, 80) });
+          }
+        }
+      } catch (e) {
+        log.aviso('Hook pós-importação do Radar não concluído', { erro: (e as Error).message.slice(0, 80) });
+      }
     });
   };
 
@@ -236,7 +318,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     for (const a of arquivos) {
       resultados.push(await importarArquivo(arm(), cfg, { nomeArquivo: a.nome, dados: a.dados, origem: 'upload', solicitacaoId }));
     }
-    aposImportar();
+    aposImportar(resultados.flatMap((r) => r.empregadores.map((empChave) => ({ empChave, importacaoId: r.importacaoId }))));
     return resultados;
   });
 
@@ -279,7 +361,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       `UPDATE empresas SET razao_social = coalesce(razao_social, ?), documento_completo = coalesce(documento_completo, ?),
          observacoes = coalesce(observacoes, 'Dados fictícios para demonstração'), atualizado_em = ? WHERE chave = ?`,
     ).run(EMPRESA_SINTETICA.razaoSocial, EMPRESA_SINTETICA.cnpj, agora(), chave);
-    aposImportar();
+    aposImportar([{ empChave: chave, importacaoId: r.importacaoId }]);
     return { resumo: r, empresa: chave, cenario: gerarEventosSinteticos().descricao };
   });
 
@@ -612,7 +694,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       if (!exec.executado) throw new ErroHttp(409, `Arquivo "${nome}" já está em importação.`);
       resultados.push(exec.resultado);
     }
-    aposImportar();
+    aposImportar(resultados.flatMap((r) => r.empregadores.map((empChave) => ({ empChave, importacaoId: r.importacaoId }))));
     return resultados;
   });
 
@@ -837,9 +919,10 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       modoRaw !== 'empresa_nova' &&
       modoRaw !== 'tabelas' &&
       modoRaw !== 'periodo' &&
-      modoRaw !== 'trabalhador'
+      modoRaw !== 'trabalhador' &&
+      modoRaw !== 'recibos'
     ) {
-      throw new ErroHttp(400, 'Modo inválido (use empresa_nova, tabelas, periodo ou trabalhador).');
+      throw new ErroHttp(400, 'Modo inválido (use empresa_nova, tabelas, periodo, trabalhador ou recibos).');
     }
     const modo = modoRaw;
     const perIni = compValida(texto(b.perIni, 10));
@@ -851,6 +934,33 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if (cpfTrab && !/^\d{11}$/.test(cpfTrab)) {
       throw new ErroHttp(400, 'CPF do trabalhador inválido (informe 11 dígitos).');
     }
+    let cpfsExtras: string[] | undefined;
+    if (b.cpfsExtras !== undefined) {
+      if (!Array.isArray(b.cpfsExtras)) {
+        throw new ErroHttp(400, 'O campo cpfsExtras deve ser uma lista de CPFs.');
+      }
+      cpfsExtras = b.cpfsExtras
+        .filter((c): c is string => typeof c === 'string')
+        .map((c) => c.replace(/\D/g, ''))
+        .filter((c) => /^\d{11}$/.test(c))
+        .slice(0, 500);
+    }
+    let recibos: string[] | undefined;
+    if (b.recibos !== undefined) {
+      if (!Array.isArray(b.recibos)) {
+        throw new ErroHttp(400, 'O campo recibos deve ser uma lista de números de recibo.');
+      }
+      recibos = b.recibos
+        .filter((r): r is string => typeof r === 'string')
+        .map((r) => r.trim().slice(0, 80))
+        .filter((r) => r.length > 0)
+        .slice(0, 500);
+    }
+    if (modo === 'recibos' && (!recibos || recibos.length === 0)) {
+      throw new ErroHttp(400, 'Informe ao menos um número de recibo em "recibos" para o modo recibos.');
+    }
+    const ignorarJanelaFechamento =
+      b.ignorarJanelaFechamento === undefined ? undefined : Boolean(b.ignorarJanelaFechamento);
     let tipos: string[] | undefined;
     if (b.tipos !== undefined) {
       if (!Array.isArray(b.tipos)) throw new ErroHttp(400, 'O campo tipos deve ser uma lista de códigos de eventos (ex.: S-1200).');
@@ -871,16 +981,24 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         dtIni,
         dtFim,
         cpfTrab,
+        cpfsExtras,
+        recibos,
         tipos,
+        ignorarJanelaFechamento,
       });
       if (resultado.novosImportados > 0) {
-        aposImportar();
+        aposImportar([{ empChave: empresa, importacaoId: resultado.importacaoId ?? null }]);
       }
       return resultado;
     } catch (e) {
       if (e instanceof ErroHttp) throw e;
       throw new ErroHttp(400, (e as Error).message || 'Não foi possível sincronizar com o webservice do eSocial.');
     }
+  });
+
+  app.get('/api/integracoes/esocial/cota', async (req) => {
+    const q = req.query as Q;
+    return obterStatusCotaEsocial(arm(), empresaValida(q.empresa));
   });
 
   app.get('/api/integracoes/esocial/monitor', async (req) => {
@@ -1055,6 +1173,501 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     } catch (e) {
       if (e instanceof ErroHttp) throw e;
       throw new ErroHttp(400, (e as Error).message || 'Não foi possível concluir a conversa com o Copiloto.');
+    }
+  });
+
+  // ---------------------------------------------------------------- automação: SSE & Fase 1
+  const inteiroOpcional = (v: string | undefined, min: number, max: number, padrao: number, rotulo: string): number => {
+    if (v === undefined || v === '') return padrao;
+    const s = v.trim();
+    if (!/^\d+$/.test(s)) throw new ErroHttp(400, `Parâmetro ${rotulo} inválido.`);
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n < min || n > max) {
+      throw new ErroHttp(400, `Parâmetro ${rotulo} deve estar entre ${min} e ${max}.`);
+    }
+    return n;
+  };
+
+  app.get('/api/automacao/stream', async (req, reply) => {
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    reply.raw.flushHeaders?.();
+    reply.raw.write(': conectado\n\n');
+
+    const cancelar = assinarSse((ev) => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
+      try {
+        const tipoSeguro = String(ev.tipo || 'mensagem').replace(/[\r\n]+/g, '');
+        reply.raw.write(`event: ${tipoSeguro}\ndata: ${JSON.stringify(ev)}\n\n`);
+      } catch {
+        /* cliente SSE desconectado */
+      }
+    });
+
+    const heartbeat = setInterval(() => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
+      try {
+        reply.raw.write(': ping\n\n');
+      } catch {
+        /* cliente SSE desconectado */
+      }
+    }, 25_000);
+    heartbeat.unref?.();
+
+    const limpar = () => {
+      clearInterval(heartbeat);
+      cancelar();
+    };
+    req.raw.on('close', limpar);
+    req.raw.on('error', limpar);
+  });
+
+  app.get('/api/automacao/watcher', async () => ({
+    config: obterConfigWatcher(arm()),
+    pastaDownloadsDetectada: await descobrirPastaDownloads(),
+    status: estado.watcher?.status() ?? null,
+  }));
+
+  app.put('/api/automacao/watcher', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      const config = salvarConfigWatcher(arm(), {
+        ...(b.ativo !== undefined ? { ativo: Boolean(b.ativo) } : {}),
+        ...(b.monitorarDownloads !== undefined ? { monitorarDownloads: Boolean(b.monitorarDownloads) } : {}),
+        ...(b.notificarWindows !== undefined ? { notificarWindows: Boolean(b.notificarWindows) } : {}),
+        ...(b.pastaExtra !== undefined ? { pastaExtra: typeof b.pastaExtra === 'string' ? b.pastaExtra : '' } : {}),
+      });
+      if (estado.watcher) {
+        await estado.watcher.reconfigurar();
+      }
+      arm().auditar(
+        'watcher_realtime_configurado',
+        `ativo=${config.ativo} downloads=${config.monitorarDownloads} toast=${config.notificarWindows}`,
+      );
+      return {
+        config,
+        pastaDownloadsDetectada: await descobrirPastaDownloads(),
+        status: estado.watcher?.status() ?? null,
+      };
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Configuração do watcher inválida.');
+    }
+  });
+
+  app.post('/api/automacao/extrair-cpfs', async (req) => {
+    const { arquivos } = await lerArquivos(req);
+    if (!arquivos.length) throw new ErroHttp(400, 'Nenhum arquivo enviado.');
+    return extrairCpfsEmLote(arquivos);
+  });
+
+  app.get('/api/automacao/regua-35d', async (req) => {
+    const q = req.query as Q;
+    const empresa = empresaValida(q.empresa);
+    const meses = inteiroOpcional(q.meses, 1, 60, 12, 'meses');
+    return calcularRegua35Dias(arm(), empresa, meses);
+  });
+
+  app.get('/api/automacao/prova-real', async (req) => {
+    const q = req.query as Q;
+    const empresa = empresaValida(q.empresa);
+    const competencia = compValida(q.competencia);
+    if (!competencia) throw new ErroHttp(400, 'Informe a competência (AAAA-MM ou AAAA).');
+    return calcularProvaReal(arm(), empresa, competencia, tabelasEfetivas(arm()));
+  });
+
+  // ---------------------------------------------------------------- automação: Fase 2 (Guias, Radar, Briefing, Agente Assunção)
+  app.get('/api/guias/espelho', async (req) => {
+    const q = req.query as Q;
+    const empresa = empresaValida(q.empresa);
+    const competencia = compValida(q.competencia);
+    if (!competencia) throw new ErroHttp(400, 'Informe a competência (AAAA-MM ou AAAA).');
+    return calcularEspelhoGuias(arm(), empresa, competencia, tabelasEfetivas(arm()));
+  });
+
+  app.get('/api/radar/feed', async (req) => {
+    const q = req.query as Q;
+    const empresa = q.empresa ? empresaValida(q.empresa) : undefined;
+    const status = texto(q.status, 30);
+    if (status && !['novo', 'visto', 'resolvido', 'silenciado', 'todos'].includes(status)) {
+      throw new ErroHttp(400, 'Status de alerta inválido.');
+    }
+    const severidade = texto(q.severidade, 30);
+    if (severidade && !['critico', 'prazo', 'alteracao', 'info', 'todas'].includes(severidade)) {
+      throw new ErroHttp(400, 'Severidade de alerta inválida.');
+    }
+    const dias = q.dias ? inteiroOpcional(q.dias, 1, 3650, 90, 'dias') : undefined;
+    const limite = q.limite ? inteiroOpcional(q.limite, 1, 500, 100, 'limite') : undefined;
+    return listarFeedRadar(arm(), { empresa, status, severidade, dias, limite });
+  });
+
+  app.post('/api/radar/executar', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const empresa = empresaValida(texto(b.empresa, 20));
+    return executarRadarDiff(arm(), empresa, null, tabelasEfetivas(arm()));
+  });
+
+  app.patch('/api/radar/alertas/:id', async (req) => {
+    const id = idValido((req.params as Q).id);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const status = texto(b.status, 30);
+    if (status !== 'novo' && status !== 'visto' && status !== 'resolvido' && status !== 'silenciado') {
+      throw new ErroHttp(400, 'Status inválido (use novo, visto, resolvido ou silenciado).');
+    }
+    const ok = atualizarStatusAlerta(arm(), id, status);
+    if (!ok) throw new ErroHttp(404, 'Alerta não encontrado.');
+    return { ok: true, id, status };
+  });
+
+  app.get('/api/radar/briefing', async (req) => {
+    const q = req.query as Q;
+    const usarIa = q.usarIa === '1' || q.usarIa === 'true';
+    return gerarBriefingDiario(arm(), tabelasEfetivas(arm()), { forcar: false, usarIa });
+  });
+
+  app.post('/api/radar/briefing', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    return gerarBriefingDiario(arm(), tabelasEfetivas(arm()), {
+      forcar: Boolean(b.forcar),
+      usarIa: Boolean(b.usarIa),
+    });
+  });
+
+  const parseCpfsManuais = (raw: unknown): string[] => {
+    if (Array.isArray(raw)) {
+      return raw.map((c) => String(c ?? '').replace(/\D/g, '')).filter((c) => c.length === 11).slice(0, 1000);
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const s = raw.trim();
+      if (s.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(s) as unknown;
+          if (Array.isArray(parsed)) return parseCpfsManuais(parsed);
+        } catch {
+          /* segue para split de texto */
+        }
+      }
+      return s
+        .split(/[\s,;|]+/)
+        .map((c) => c.replace(/\D/g, ''))
+        .filter((c) => c.length === 11)
+        .slice(0, 1000);
+    }
+    return [];
+  };
+
+  app.post('/api/automacao/assuncao', async (req) => {
+    let empresa = '';
+    let razaoSocial: string | undefined;
+    let documento: string | undefined;
+    let arquivos: Array<{ nome: string; dados: Buffer }> | undefined;
+    let cpfsManuais: string[] = [];
+    let sincronizarA1 = false;
+    let ambiente: 'producao' | 'restrita' = 'producao';
+    let gerarResumoIa = false;
+
+    const normalizarAmb = (ambRaw?: string): 'producao' | 'restrita' => {
+      if (!ambRaw || ambRaw === 'producao' || ambRaw === '1') return 'producao';
+      if (ambRaw === 'restrita' || ambRaw === 'producao_restrita' || ambRaw === '2') return 'restrita';
+      throw new ErroHttp(400, 'Ambiente inválido (use producao ou restrita).');
+    };
+
+    if (req.isMultipart()) {
+      const lido = await lerArquivos(req);
+      arquivos = lido.arquivos;
+      const c = lido.campos;
+      empresa = texto(c.empresa, 30) ?? '';
+      razaoSocial = texto(c.razaoSocial, 200);
+      documento = texto(c.documento, 30);
+      cpfsManuais = parseCpfsManuais(c.cpfsManuais);
+      sincronizarA1 = c.sincronizarA1 === 'true' || c.sincronizarA1 === '1';
+      ambiente = normalizarAmb(texto(c.ambiente, 30));
+      gerarResumoIa = c.gerarResumoIa === 'true' || c.gerarResumoIa === '1';
+    } else {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      empresa = texto(b.empresa, 30) ?? '';
+      razaoSocial = texto(b.razaoSocial, 200);
+      documento = texto(b.documento, 30);
+      cpfsManuais = parseCpfsManuais(b.cpfsManuais);
+      sincronizarA1 = Boolean(b.sincronizarA1);
+      ambiente = normalizarAmb(texto(b.ambiente, 30));
+      gerarResumoIa = Boolean(b.gerarResumoIa);
+    }
+
+    if (!empresa && !documento) {
+      throw new ErroHttp(400, 'Informe a empresa ou o CNPJ/CPF para iniciar a assunção.');
+    }
+
+    try {
+      const exec = await executarAssuncaoEmpresa(arm(), tabelasEfetivas(arm()), {
+        empresa: empresa || documento || '',
+        razaoSocial,
+        documento,
+        arquivos,
+        cpfsManuais,
+        sincronizarA1,
+        ambiente,
+        gerarResumoIa,
+      });
+      aposImportar([{ empChave: exec.emp_chave, importacaoId: null }]);
+      return exec;
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Não foi possível executar a assunção da empresa.');
+    }
+  });
+
+  app.get('/api/automacao/execucoes', async (req) => {
+    const q = req.query as Q;
+    const empresa = q.empresa ? empresaValida(q.empresa) : undefined;
+    const limite = inteiroOpcional(q.limite, 1, 200, 20, 'limite');
+    return listarExecucoesWorkflow(arm(), empresa, limite);
+  });
+
+  app.get('/api/automacao/execucoes/:id', async (req) => {
+    const id = idValido((req.params as Q).id);
+    const exec = obterExecucaoWorkflow(arm(), id);
+    if (!exec) throw new ErroHttp(404, 'Execução de workflow não encontrada.');
+    return exec;
+  });
+
+  // ---------------------------------------------------------------- integrações: Fase 3 (SERPRO Integra Contador & Dataprev eConsignado)
+  const docSerproValido = (v: unknown): string => {
+    const dig = (texto(v, 30) ?? '').replace(/\D/g, '');
+    if (dig.length !== 14 && dig.length !== 11) {
+      throw new ErroHttp(400, 'Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido.');
+    }
+    return dig;
+  };
+
+  const anoValido = (v: unknown): string => {
+    const s = String(v ?? '').replace(/\D/g, '');
+    if (!/^\d{4}$/.test(s)) throw new ErroHttp(400, 'Ano inválido (use AAAA).');
+    return s;
+  };
+
+  const mesValido = (v: unknown): string => {
+    const s = String(v ?? '').replace(/\D/g, '');
+    const n = Number(s);
+    if (!s || !Number.isInteger(n) || n < 1 || n > 12) {
+      throw new ErroHttp(400, 'Mês inválido (use 01 a 12).');
+    }
+    return String(n).padStart(2, '0');
+  };
+
+  const numOpcional = (v: unknown, rotulo: string): number | undefined => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw new ErroHttp(400, `${rotulo} inválido.`);
+    return n;
+  };
+
+  app.get('/api/integracoes/serpro/config', async () => ({
+    config: await obterConfigSerproPublica(arm()),
+    consumo: obterConsumoSerpro(arm()),
+  }));
+
+  app.put('/api/integracoes/serpro/config', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    let ambiente: AmbienteSerpro | undefined;
+    if (b.ambiente !== undefined) {
+      const a = texto(b.ambiente, 20);
+      if (a !== 'producao' && a !== 'trial') {
+        throw new ErroHttp(400, 'Ambiente SERPRO inválido (use producao ou trial).');
+      }
+      ambiente = a;
+    }
+    try {
+      const pub = await salvarConfigSerpro(arm(), {
+        ...(ambiente !== undefined ? { ambiente } : {}),
+        ...(typeof b.consumerKey === 'string' ? { consumerKey: b.consumerKey } : {}),
+        ...(typeof b.consumerSecret === 'string' ? { consumerSecret: b.consumerSecret } : {}),
+        ...(typeof b.contratanteCnpj === 'string' ? { contratanteCnpj: b.contratanteCnpj } : {}),
+        ...(b.tetoMensalRequisicoes !== undefined
+          ? { tetoMensalRequisicoes: numOpcional(b.tetoMensalRequisicoes, 'Teto mensal de requisições') }
+          : {}),
+        ...(b.custoMedioConsulta !== undefined
+          ? { custoMedioConsulta: numOpcional(b.custoMedioConsulta, 'Custo médio de consulta') }
+          : {}),
+        ...(b.custoMedioGuia !== undefined
+          ? { custoMedioGuia: numOpcional(b.custoMedioGuia, 'Custo médio de guia') }
+          : {}),
+        ...(b.manterSegredos !== undefined ? { manterSegredos: Boolean(b.manterSegredos) } : {}),
+      });
+      arm().auditar('serpro_config_atualizada', `ambiente=${pub.ambiente} teto=${pub.tetoMensalRequisicoes}`);
+      return pub;
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Configuração SERPRO inválida.');
+    }
+  });
+
+  app.delete('/api/integracoes/serpro/config', async () => {
+    await removerConfigSerpro(arm());
+    arm().auditar('serpro_config_removida');
+    return { ok: true };
+  });
+
+  app.post('/api/integracoes/serpro/testar', async () => testarConexaoSerpro(arm()));
+
+  app.post('/api/integracoes/serpro/procuracoes', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cnpj = docSerproValido(b.cnpj);
+    try {
+      return await consultarProcuracoesSerpro(arm(), cnpj);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao consultar procurações no SERPRO.');
+    }
+  });
+
+  app.post('/api/integracoes/serpro/dctfweb', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cnpj = docSerproValido(b.cnpj);
+    const ano = anoValido(b.ano);
+    const mes = mesValido(b.mes);
+    try {
+      return await consultarDctfWebSerpro(arm(), cnpj, ano, mes);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao consultar DCTFWeb no SERPRO.');
+    }
+  });
+
+  app.post('/api/integracoes/serpro/darf', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cnpj = docSerproValido(b.cnpj);
+    const ano = anoValido(b.ano);
+    const mes = mesValido(b.mes);
+    try {
+      return await emitirDarfDctfWebSerpro(arm(), cnpj, ano, mes, tabelasEfetivas(arm()));
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao emitir DARF DCTFWeb no SERPRO.');
+    }
+  });
+
+  app.post('/api/integracoes/serpro/sitfis', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cnpj = docSerproValido(b.cnpj);
+    try {
+      return await consultarSituacaoFiscalSerpro(arm(), cnpj);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao consultar Situação Fiscal no SERPRO.');
+    }
+  });
+
+  app.post('/api/integracoes/serpro/caixa-postal', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cnpj = docSerproValido(b.cnpj);
+    try {
+      return await consultarCaixaPostalSerpro(arm(), cnpj);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao consultar Caixa Postal no SERPRO.');
+    }
+  });
+
+  app.post('/api/integracoes/serpro/pagamentos', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cnpj = docSerproValido(b.cnpj);
+    const dataInicial = dataIsoOpcional(b.dataInicial, 'Data inicial');
+    const dataFinal = dataIsoOpcional(b.dataFinal, 'Data final');
+    if (!dataInicial || !dataFinal) {
+      throw new ErroHttp(400, 'Informe dataInicial e dataFinal no formato AAAA-MM-DD.');
+    }
+    try {
+      return await consultarPagamentosSerpro(arm(), cnpj, dataInicial, dataFinal);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao consultar pagamentos no SERPRO.');
+    }
+  });
+
+  app.get('/api/integracoes/dataprev/config', async () => ({
+    config: await obterConfigDataprevPublica(arm()),
+    janela: verificarJanelaConsignado(),
+  }));
+
+  app.put('/api/integracoes/dataprev/config', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      const pub = await salvarConfigDataprev(arm(), {
+        ...(typeof b.baseUrl === 'string' ? { baseUrl: b.baseUrl } : {}),
+        ...(typeof b.clientId === 'string' ? { clientId: b.clientId } : {}),
+        ...(typeof b.clientSecret === 'string' ? { clientSecret: b.clientSecret } : {}),
+        ...(typeof b.cnpjProcurador === 'string' ? { cnpjProcurador: b.cnpjProcurador } : {}),
+        ...(b.manterSegredos !== undefined ? { manterSegredos: Boolean(b.manterSegredos) } : {}),
+      });
+      arm().auditar('dataprev_config_atualizada');
+      return pub;
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Configuração Dataprev inválida.');
+    }
+  });
+
+  app.delete('/api/integracoes/dataprev/config', async () => {
+    await removerConfigDataprev(arm());
+    arm().auditar('dataprev_config_removida');
+    return { ok: true };
+  });
+
+  app.post('/api/integracoes/dataprev/conferir', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const empresa = empresaValida(texto(b.empresa, 20));
+    const competencia = compValida(texto(b.competencia, 10));
+    if (!competencia) throw new ErroHttp(400, 'Informe a competência (AAAA-MM).');
+
+    if (b.parcelas !== undefined) {
+      if (!Array.isArray(b.parcelas)) {
+        throw new ErroHttp(400, 'O campo parcelas deve ser uma lista de parcelas do eConsignado.');
+      }
+      const parcelas: ParcelaConsignadoEntrada[] = [];
+      for (const item of b.parcelas.slice(0, 5000)) {
+        if (!item || typeof item !== 'object') continue;
+        const o = item as Record<string, unknown>;
+        const cpf = String(o.cpf ?? '').replace(/\D/g, '');
+        const valorNum =
+          typeof o.valorParcela === 'number'
+            ? o.valorParcela
+            : Number(String(o.valorParcela ?? '').replace(',', '.'));
+        if (cpf.length !== 11 || !Number.isFinite(valorNum) || valorNum < 0) {
+          throw new ErroHttp(400, 'Cada parcela deve informar cpf (11 dígitos) e valorParcela numérico não negativo.');
+        }
+        parcelas.push({
+          cpf,
+          ...(texto(o.contrato, 80) ? { contrato: texto(o.contrato, 80) } : {}),
+          ...(texto(o.instituicao, 120) ? { instituicao: texto(o.instituicao, 120) } : {}),
+          valorParcela: valorNum,
+        });
+      }
+      const conferencia = conferirConsignadosComFolha(arm(), empresa, competencia, parcelas);
+      const janela = verificarJanelaConsignado();
+      return {
+        ok: true,
+        modo: 'offline',
+        empresa,
+        competencia,
+        janela,
+        parcelas,
+        conferencia,
+        detalhe: `${parcelas.length} parcela(s) conferida(s) offline contra a rubrica 9253 (${conferencia.totais.ok} ok, ${conferencia.totais.faltandoDesconto} faltando desconto, ${conferencia.totais.divergentes} divergente(s)).`,
+      };
+    }
+
+    try {
+      return await consultarConsignadosDataprev(arm(), empresa, competencia);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao consultar consignados na Dataprev.');
     }
   });
 }
