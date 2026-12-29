@@ -20,7 +20,7 @@ import {
   montarXmlConsultaTrabalhador,
   montarXmlDownloadPorId,
 } from '../src/integracoes/esocial-ws.js';
-import { PRESETS_IA, validarUrlProvedor } from '../src/integracoes/ia-provedores.js';
+import { PRESETS_IA, testarConexaoIa, validarUrlProvedor } from '../src/integracoes/ia-provedores.js';
 
 describe('Assinatura Digital XMLDSig (eSocial)', () => {
   it('assina e verifica XML de consulta com RSA-SHA256 e rejeita qualquer adulteração', () => {
@@ -178,5 +178,45 @@ describe('Conector Universal de IA & Máscara LGPD', () => {
     expect(texto).toContain('Trabalhador #1');
     expect(texto).toContain('4500.5');
     expect(texto).toContain('10,00');
+  });
+
+  it('reenvia automaticamente sem temperature quando o modelo retorna 400 deprecated (ex.: Anthropic/OpenAI reasoning)', async () => {
+    const fetchOrig = globalThis.fetch;
+    const payloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      payloads.push(body);
+      if ('temperature' in body) {
+        return new Response(
+          JSON.stringify({ error: { message: '`temperature` is deprecated for this model.' } }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ content: [{ type: 'text', text: 'OK' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await testarConexaoIa({
+        presetId: 'anthropic',
+        provedor: 'anthropic',
+        baseUrl: 'https://api.anthropic.com/v1',
+        modelo: 'claude-opus-4-7',
+        chaveApi: 'sk-ant-teste-123456',
+        mascararPii: true,
+        temperatura: 0.2,
+        maxTokens: 256,
+        atualizadoEm: '2026-12-29T00:00:00Z',
+      });
+      expect(res.ok).toBe(true);
+      expect(res.resposta).toBe('OK');
+      expect(payloads.length).toBe(2);
+      expect('temperature' in payloads[0]).toBe(true);
+      expect('temperature' in payloads[1]).toBe(false);
+    } finally {
+      globalThis.fetch = fetchOrig;
+    }
   });
 });

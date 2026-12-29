@@ -338,6 +338,18 @@ function erroIndicaSemSuporteTools(status: number, textoErro: string): boolean {
     /(not support|unsupported|does not support|unknown|invalid|unrecognized|não suport|cannot use)/i.test(textoErro);
 }
 
+function erroIndicaSemSuporteTemperatura(status: number, textoErro: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  return /\btemperature\b/i.test(textoErro) &&
+    /(deprecated|unsupported|not support|does not support|invalid|not allowed|only the default|cannot be|não suport)/i.test(textoErro);
+}
+
+function erroIndicaMaxCompletionTokens(status: number, textoErro: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  return /\bmax_tokens\b/i.test(textoErro) &&
+    /(max_completion_tokens|unsupported|deprecated|not support|does not support)/i.test(textoErro);
+}
+
 // ------------------------------------------------------------------ OpenAI-compatible
 
 interface OpenAiToolCall {
@@ -408,36 +420,53 @@ async function chatOpenAiCompat(
     headers['X-Title'] = 'Folha eSocial Local';
   }
 
+  let usarTemperatura = true;
+  let usarMaxCompletionTokens = false;
+
   const chamar = async (incluirTools: boolean): Promise<{ ok: true; data: OpenAiResponse } | { ok: false; status: number; erro: string }> => {
-    const body: Record<string, unknown> = {
-      model: cfg.modelo,
-      messages: historico,
-      temperature: clampTemp(cfg.temperatura, 2),
-      max_tokens: clampMaxTokens(cfg.maxTokens),
-    };
-    if (incluirTools && toolsPayload.length > 0) {
-      body.tools = toolsPayload;
-      body.tool_choice = 'auto';
-    }
+    for (let tentativa = 0; tentativa < 3; tentativa++) {
+      const body: Record<string, unknown> = {
+        model: cfg.modelo,
+        messages: historico,
+      };
+      if (usarTemperatura) body.temperature = clampTemp(cfg.temperatura, 2);
+      if (usarMaxCompletionTokens) body.max_completion_tokens = clampMaxTokens(cfg.maxTokens);
+      else body.max_tokens = clampMaxTokens(cfg.maxTokens);
 
-    let resp: Response;
-    try {
-      resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch (e) {
-      throw erroDeFetch(e, cfg.chaveApi);
-    }
+      if (incluirTools && toolsPayload.length > 0) {
+        body.tools = toolsPayload;
+        body.tool_choice = 'auto';
+      }
 
-    if (!resp.ok) {
-      return { ok: false, status: resp.status, erro: await lerErroHttp(resp, cfg.chaveApi) };
-    }
+      let resp: Response;
+      try {
+        resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (e) {
+        throw erroDeFetch(e, cfg.chaveApi);
+      }
 
-    const data = (await resp.json()) as OpenAiResponse;
-    return { ok: true, data };
+      if (!resp.ok) {
+        const erro = await lerErroHttp(resp, cfg.chaveApi);
+        if (usarTemperatura && erroIndicaSemSuporteTemperatura(resp.status, erro)) {
+          usarTemperatura = false;
+          continue;
+        }
+        if (!usarMaxCompletionTokens && erroIndicaMaxCompletionTokens(resp.status, erro)) {
+          usarMaxCompletionTokens = true;
+          continue;
+        }
+        return { ok: false, status: resp.status, erro };
+      }
+
+      const data = (await resp.json()) as OpenAiResponse;
+      return { ok: true, data };
+    }
+    return { ok: false, status: 400, erro: 'Falha ao negociar parâmetros compatíveis com o modelo de IA.' };
   };
 
   let suportaTools = toolsPayload.length > 0;
@@ -616,35 +645,47 @@ async function chatGemini(
     'x-goog-api-key': cfg.chaveApi.trim(),
   };
 
+  let usarTemperatura = true;
+
   const chamar = async (incluirTools: boolean): Promise<GeminiResponse> => {
-    const body: Record<string, unknown> = {
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents,
-      generationConfig: {
-        temperature: clampTemp(cfg.temperatura, 2),
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      const generationConfig: Record<string, unknown> = {
         maxOutputTokens: clampMaxTokens(cfg.maxTokens),
-      },
-    };
-    if (incluirTools && functionDeclarations.length > 0) {
-      body.tools = [{ functionDeclarations }];
-    }
+      };
+      if (usarTemperatura) generationConfig.temperature = clampTemp(cfg.temperatura, 2);
 
-    let resp: Response;
-    try {
-      resp = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch (e) {
-      throw erroDeFetch(e, cfg.chaveApi);
-    }
+      const body: Record<string, unknown> = {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig,
+      };
+      if (incluirTools && functionDeclarations.length > 0) {
+        body.tools = [{ functionDeclarations }];
+      }
 
-    if (!resp.ok) {
-      throw new Error(await lerErroHttp(resp, cfg.chaveApi));
+      let resp: Response;
+      try {
+        resp = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (e) {
+        throw erroDeFetch(e, cfg.chaveApi);
+      }
+
+      if (!resp.ok) {
+        const erro = await lerErroHttp(resp, cfg.chaveApi);
+        if (usarTemperatura && erroIndicaSemSuporteTemperatura(resp.status, erro)) {
+          usarTemperatura = false;
+          continue;
+        }
+        throw new Error(erro);
+      }
+      return (await resp.json()) as GeminiResponse;
     }
-    return (await resp.json()) as GeminiResponse;
+    throw new Error('Falha ao negociar parâmetros compatíveis com o modelo Gemini.');
   };
 
   for (let rodada = 0; rodada < maxRodadas; rodada++) {
@@ -763,34 +804,44 @@ async function chatAnthropic(
     'anthropic-version': '2023-06-01',
   };
 
+  let usarTemperatura = true;
+
   const chamar = async (incluirTools: boolean): Promise<AnthropicResponse> => {
-    const body: Record<string, unknown> = {
-      model: cfg.modelo,
-      max_tokens: clampMaxTokens(cfg.maxTokens),
-      temperature: clampTemp(cfg.temperatura, 1),
-      system: systemPrompt,
-      messages,
-    };
-    if (incluirTools && toolsPayload.length > 0) {
-      body.tools = toolsPayload;
-    }
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      const body: Record<string, unknown> = {
+        model: cfg.modelo,
+        max_tokens: clampMaxTokens(cfg.maxTokens),
+        system: systemPrompt,
+        messages,
+      };
+      if (usarTemperatura) body.temperature = clampTemp(cfg.temperatura, 1);
+      if (incluirTools && toolsPayload.length > 0) {
+        body.tools = toolsPayload;
+      }
 
-    let resp: Response;
-    try {
-      resp = await fetch(`${baseUrl}/messages`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch (e) {
-      throw erroDeFetch(e, cfg.chaveApi);
-    }
+      let resp: Response;
+      try {
+        resp = await fetch(`${baseUrl}/messages`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (e) {
+        throw erroDeFetch(e, cfg.chaveApi);
+      }
 
-    if (!resp.ok) {
-      throw new Error(await lerErroHttp(resp, cfg.chaveApi));
+      if (!resp.ok) {
+        const erro = await lerErroHttp(resp, cfg.chaveApi);
+        if (usarTemperatura && erroIndicaSemSuporteTemperatura(resp.status, erro)) {
+          usarTemperatura = false;
+          continue;
+        }
+        throw new Error(erro);
+      }
+      return (await resp.json()) as AnthropicResponse;
     }
-    return (await resp.json()) as AnthropicResponse;
+    throw new Error('Falha ao negociar parâmetros compatíveis com o modelo Anthropic.');
   };
 
   for (let rodada = 0; rodada < maxRodadas; rodada++) {
