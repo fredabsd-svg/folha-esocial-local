@@ -34,22 +34,105 @@ export function validarSenhaBackup(senha: unknown): string {
   return senha;
 }
 
+const MAX_BACKUP_DESCOMPACTADO = 512 * 1024 * 1024;
+
+function validarLogoDataUrl(logo: unknown): string | undefined {
+  if (typeof logo !== 'string') return undefined;
+  const s = logo.trim();
+  if (!s || s.length > 700_000) return undefined;
+  const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(s);
+  if (!m) return undefined;
+  const buf = Buffer.from(m[2], 'base64');
+  const ehPng =
+    m[1] === 'png' &&
+    buf.length >= 8 &&
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  const ehJpeg = m[1] === 'jpeg' && buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  return ehPng || ehJpeg ? s : undefined;
+}
+
+function higienizarConfiguracao(linha: Record<string, unknown>): Record<string, unknown> | null {
+  const chave = typeof linha.chave === 'string' ? linha.chave : '';
+  const valor = typeof linha.valor === 'string' ? linha.valor : '';
+  if (!chave) return null;
+
+  if (chave === 'url_portal') {
+    try {
+      const parsed = JSON.parse(valor);
+      if (typeof parsed !== 'string') return null;
+      const u = new URL(parsed);
+      if (u.protocol !== 'https:' || u.username || u.password || !(u.hostname === 'gov.br' || u.hostname.endsWith('.gov.br'))) {
+        return null;
+      }
+      return { ...linha, valor: JSON.stringify(u.toString()) };
+    } catch {
+      return null;
+    }
+  }
+
+  if (chave === 'pasta_monitorada') {
+    try {
+      const parsed = JSON.parse(valor);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const obj = parsed as Record<string, unknown>;
+      const caminho = typeof obj.caminho === 'string' && !/^(\\\\|\/\/)/.test(obj.caminho.trim()) ? obj.caminho : undefined;
+      return {
+        ...linha,
+        valor: JSON.stringify({
+          ...(caminho ? { caminho } : {}),
+          ativo: false,
+          autoImportar: false,
+        }),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (chave === 'marca') {
+    try {
+      const parsed = JSON.parse(valor);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const obj = parsed as Record<string, unknown>;
+      const txt = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) || undefined : undefined);
+      const marcaLimpa = {
+        nome: txt(obj.nome, 150),
+        documento: txt(obj.documento, 30),
+        endereco: txt(obj.endereco, 200),
+        contato: txt(obj.contato, 150),
+        logoDataUrl: validarLogoDataUrl(obj.logoDataUrl),
+      };
+      return { ...linha, valor: JSON.stringify(marcaLimpa) };
+    } catch {
+      return null;
+    }
+  }
+
+  return linha;
+}
+
 export async function gerarBackup(arm: Armazenamento, senha: string): Promise<Buffer> {
   const db = arm.db;
-  const tabelas: Record<string, unknown[]> = {};
-  for (const t of TABELAS) tabelas[t] = db.prepare(`SELECT * FROM ${t}`).all();
+  const { tabelas, shasOriginais, idsRelatorios } = db.transaction(() => {
+    const tabs: Record<string, unknown[]> = {};
+    for (const t of TABELAS) tabs[t] = db.prepare(`SELECT * FROM ${t}`).all();
+    const shas = (db.prepare('SELECT DISTINCT sha256 FROM importacoes').all() as Array<{ sha256: string }>).map((r) => r.sha256);
+    const rels = (db.prepare('SELECT id FROM relatorios_gerados').all() as Array<{ id: number }>).map((r) => r.id);
+    return { tabelas: tabs, shasOriginais: shas, idsRelatorios: rels };
+  })();
   const originais: Record<string, string> = {};
-  for (const r of db.prepare('SELECT DISTINCT sha256 FROM importacoes').all() as Array<{ sha256: string }>) {
+  for (const sha of shasOriginais) {
     try {
-      originais[r.sha256] = (await arm.lerOriginal(r.sha256)).toString('base64');
+      originais[sha] = (await arm.lerOriginal(sha)).toString('base64');
     } catch {
       /* original ausente: segue */
     }
   }
   const relatorios: Record<string, string> = {};
-  for (const r of db.prepare('SELECT id FROM relatorios_gerados').all() as Array<{ id: number }>) {
+  for (const id of idsRelatorios) {
     try {
-      relatorios[r.id] = (await arm.lerRelatorio(r.id)).toString('base64');
+      relatorios[id] = (await arm.lerRelatorio(id)).toString('base64');
     } catch {
       /* segue */
     }
@@ -65,7 +148,10 @@ export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha
   const sal = arquivo.subarray(6, 22);
   let conteudo: { formato: number; tabelas: Record<string, Array<Record<string, unknown>>>; originais: Record<string, string>; relatorios: Record<string, string> };
   try {
-    conteudo = JSON.parse(gunzipSync(decifrar(chaveDeSenha(senha, sal), arquivo.subarray(22))).toString('utf8'));
+    const descompactado = gunzipSync(decifrar(chaveDeSenha(senha, sal), arquivo.subarray(22)), {
+      maxOutputLength: MAX_BACKUP_DESCOMPACTADO,
+    });
+    conteudo = JSON.parse(descompactado.toString('utf8'));
   } catch {
     throw new Error('Senha incorreta ou backup corrompido.');
   }
@@ -74,18 +160,57 @@ export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha
   db.transaction(() => {
     for (const t of [...TABELAS].reverse()) db.prepare(`DELETE FROM ${t}`).run();
     for (const t of TABELAS) {
-      const linhas = conteudo.tabelas[t] ?? [];
+      let linhas = conteudo.tabelas?.[t] ?? [];
+      if (t === 'configuracoes') {
+        linhas = linhas
+          .map((l) => higienizarConfiguracao(l))
+          .filter((l): l is Record<string, unknown> => l !== null);
+      }
       if (!linhas.length) continue;
-      const cols = Object.keys(linhas[0]).filter((c) => /^\w+$/.test(c));
+      const colsTabela = new Set(
+        (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name),
+      );
+      const cols = Object.keys(linhas[0]).filter((c) => /^\w+$/.test(c) && colsTabela.has(c));
+      if (!cols.length) continue;
       const ins = db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
       for (const l of linhas) ins.run(...cols.map((c) => l[c] as never));
     }
   })();
-  for (const [sha, b64] of Object.entries(conteudo.originais)) await arm.salvarOriginal(sha, Buffer.from(b64, 'base64'));
-  for (const [id, b64] of Object.entries(conteudo.relatorios)) await arm.salvarRelatorio(Number(id), Buffer.from(b64, 'base64'));
+
+  const originaisMantidos = new Set<string>();
+  for (const [sha, b64] of Object.entries(conteudo.originais ?? {})) {
+    if (!/^[a-f0-9]{64}$/.test(sha)) continue;
+    await arm.salvarOriginal(sha, Buffer.from(b64, 'base64'));
+    originaisMantidos.add(`${sha}.bin`);
+  }
+  const dirOriginais = path.join(arm.dir, 'originais');
+  if (existsSync(dirOriginais)) {
+    for (const nome of await fs.readdir(dirOriginais)) {
+      if (!originaisMantidos.has(nome)) {
+        await fs.rm(path.join(dirOriginais, nome), { force: true });
+      }
+    }
+  }
+
+  const relatoriosMantidos = new Set<string>();
+  for (const [idStr, b64] of Object.entries(conteudo.relatorios ?? {})) {
+    const id = Number(idStr);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    await arm.salvarRelatorio(id, Buffer.from(b64, 'base64'));
+    relatoriosMantidos.add(`${id}.bin`);
+  }
+  const dirRelatorios = path.join(arm.dir, 'relatorios');
+  if (existsSync(dirRelatorios)) {
+    for (const nome of await fs.readdir(dirRelatorios)) {
+      if (!relatoriosMantidos.has(nome)) {
+        await fs.rm(path.join(dirRelatorios, nome), { force: true });
+      }
+    }
+  }
+
   resolverSituacoes(db);
   arm.auditar('backup_restaurado');
-  return { tabelas: Object.fromEntries(TABELAS.map((t) => [t, conteudo.tabelas[t]?.length ?? 0])) };
+  return { tabelas: Object.fromEntries(TABELAS.map((t) => [t, conteudo.tabelas?.[t]?.length ?? 0])) };
 }
 
 /** Apaga todo o diretório de dados (banco, originais, relatórios, esquemas e chave). */

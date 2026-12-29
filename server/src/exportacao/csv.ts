@@ -1,7 +1,25 @@
 import type { Documento } from '../compartilhado/tipos.js';
 import { descreverOrigem, ehVal, ROTULO_ORIGEM, textoCelula } from './formatar.js';
 
-const esc = (s: string) => (/[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+const NUMERO_FORMATADO = /^\s*-?(\d{1,3}(\.\d{3})*|\d+)(,\d+)?%?\s*$/;
+const FORMULA_INICIAL = /^[\t\r\n ]*[=+\-@]/;
+
+function neutralizarCsv(s: string): string {
+  if (!s || NUMERO_FORMATADO.test(s)) return s;
+  return FORMULA_INICIAL.test(s) ? `'${s}` : s;
+}
+
+const esc = (s: string) => {
+  const safe = neutralizarCsv(s);
+  return /[;"\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
+
+function mascararCpfStr(cpf?: string, mascarar?: boolean): string {
+  if (!cpf) return '';
+  if (!mascarar) return cpf;
+  const s = cpf.replace(/\D/g, '');
+  return s.length === 11 ? `***.${s.slice(3, 6)}.${s.slice(6, 9)}-**` : cpf;
+}
 
 /**
  * CSV com separador ";" e vírgula decimal (padrão do Excel em pt-BR), UTF-8 com BOM.
@@ -11,6 +29,7 @@ const esc = (s: string) => (/[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : 
 export function gerarCsv(doc: Documento, comOrigem = true): Buffer {
   const linhas: string[] = [];
   const add = (cols: string[]) => linhas.push(cols.map(esc).join(';'));
+  const mascarar = !!doc.parametros.mascararCpf;
   add([doc.titulo]);
   for (const c of doc.cabecalho) add([c.rotulo, textoCelula(c.val)]);
   add([doc.aviso]);
@@ -43,10 +62,13 @@ export function gerarCsv(doc: Documento, comOrigem = true): Buffer {
     for (const n of b.notas ?? []) add([n]);
     linhas.push('');
   }
-  if (doc.pendencias.length) {
+  const omitirPendencias = doc.tipo === 'eventos_ausentes' || doc.tipo === 'divergencias';
+  if (doc.pendencias.length && !omitirPendencias) {
     add(['Pendências']);
     add(['Nível', 'Categoria', 'Trabalhador', 'Competência', 'Descrição']);
-    for (const p of doc.pendencias) add([p.nivel, p.categoria, p.nome ?? p.cpf ?? '', p.competencia ?? '', p.mensagem]);
+    for (const p of doc.pendencias) {
+      add([p.nivel, p.categoria, p.nome || mascararCpfStr(p.cpf, mascarar), p.competencia ?? '', p.mensagem]);
+    }
   }
-  return Buffer.concat([Buffer.from('﻿', 'utf8'), Buffer.from(linhas.join('\r\n'), 'utf8')]);
+  return Buffer.concat([Buffer.from('\ufeff', 'utf8'), Buffer.from(linhas.join('\r\n'), 'utf8')]);
 }

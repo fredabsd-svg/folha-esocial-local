@@ -1,5 +1,5 @@
 /**
- * Relatórios de férias, rescisão e relatórios por período.
+ * Relatórios de férias, rescisão, comparativo entre competências e relatórios por período.
  */
 import {
   anosCompletos,
@@ -9,6 +9,7 @@ import {
   avosFerias,
   calcularIrrf,
   comparar,
+  competenciaAnterior,
   competenciaSeguinte,
   diasEntre,
   proporcional,
@@ -149,8 +150,9 @@ export function avisoReciboFerias(cx: Contexto): Documento {
         assinaturas: ['Ciente do aviso de férias', 'Assinatura do trabalhador', 'Assinatura do empregador'],
       });
 
-      // demonstrativo de férias: competências tocadas pelo gozo
-      const comps = new Set([a.ini.slice(0, 7), (fimGozo ?? a.ini).slice(0, 7)]);
+      // demonstrativo de férias: competência de início, competência anterior (CLT art. 145) e competência de término
+      const compIni = a.ini.slice(0, 7);
+      const comps = new Set([compIni, competenciaAnterior(compIni), (fimGozo ?? a.ini).slice(0, 7)]);
       let dmFerias: { t: TrabalhadorFolha; dm: Demonstrativo } | undefined;
       for (const c of comps) {
         for (const t of montarFolha(cx.d, cx.tab, c, '1', { cpfs: [cpf], incluirRescisoes: false })) {
@@ -160,8 +162,12 @@ export function avisoReciboFerias(cx: Contexto): Documento {
         }
       }
       if (!dmFerias) {
-        pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Demonstrativo com rubricas de férias não encontrado no S-1200 das competências do gozo.', cpf });
-        doc.blocos.push({ titulo: 'Recibo de férias', notas: ['Demonstrativo de férias não encontrado nos S-1200 importados (rubricas de natureza 1016/1017 ou incidência de IRRF 13).'] });
+        pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Demonstrativo com rubricas de férias não encontrado no S-1200 das competências do gozo nem na competência anterior (CLT art. 145).', cpf });
+        doc.blocos.push({
+          titulo: 'Recibo de férias',
+          quebraPagina: true,
+          notas: ['Demonstrativo de férias não encontrado nos S-1200 importados (rubricas de natureza 1016/1017 ou incidência de IRRF 13).'],
+        });
       } else {
         const { t, dm } = dmFerias;
         const itens = dm.itens;
@@ -169,9 +175,31 @@ export function avisoReciboFerias(cx: Contexto): Documento {
         const baseInss = soma((i) => i.rub.tp === '1' && i.rub.cp === '11') - soma((i) => i.rub.tp === '2' && i.rub.cp === '11');
         const rendIr = soma((i) => i.rub.tp === '1' && i.rub.ir === '13') - soma((i) => i.rub.tp === '2' && i.rub.ir === '13');
         const retido = soma((i) => i.rub.ir === '33');
-        const confIr = t.conferencias.find((c) => c.id === 'irrf_mensal');
+        const prevFerias = soma((i) => i.rub.ir === '43');
+        const pensFerias = soma((i) => i.rub.ir === '53');
+        const privFerias = soma((i) => i.rub.ir === '48');
+        const irrfFerias =
+          rendIr > 0
+            ? calcularIrrf(
+                {
+                  competencia: dm.ev.perApur ?? per,
+                  tipo: 'ferias',
+                  rendimentos: arred(rendIr),
+                  previdenciaOficial: arred(prevFerias),
+                  pensao: arred(pensFerias),
+                  previdenciaPrivada: arred(privFerias),
+                  dependentes: cad.dependentesIrrf,
+                },
+                cx.tab,
+              )
+            : null;
+        const confIr =
+          t.conferencias.find((c) => c.id === 'irrf_ferias') ??
+          t.conferencias.find((c) => c.id === 'irrf_total_s5002') ??
+          t.conferencias.find((c) => c.id === 'irrf_mensal');
         doc.blocos.push({
           titulo: `Recibo de férias — demonstrativo ${dm.ideDmDev} (competência ${competenciaBr(dm.ev.perApur)})`,
+          quebraPagina: true,
           tabela: tabelaItens(dm, cx.p.incluirInformativas),
         });
         doc.blocos.push({
@@ -191,10 +219,19 @@ export function avisoReciboFerias(cx: Contexto): Documento {
               rotulo: 'Rendimentos tributáveis das férias',
               val: vc(arred(rendIr), { regra: 'RENDIMENTOS_FERIAS', versao: '1', formula: 'Σ proventos − Σ descontos com codIncIRRF 13 no demonstrativo de férias' }, 'moeda'),
             },
-            { rotulo: 'IRRF retido nas férias (codIncIRRF 33)', val: itens.some((i) => i.rub.ir === '33') ? vc(retido, { regra: 'SOMA_RUBRICAS', versao: '1', formula: 'Σ rubricas com codIncIRRF 33' }, 'moeda') : 'Sem retenção nas férias' },
+            {
+              rotulo: 'IRRF sobre férias (recálculo em separado)',
+              val: irrfFerias ? vc(irrfFerias.valor, irrfFerias.ref, 'moeda') : 'Sem rendimentos tributáveis de férias',
+            },
+            {
+              rotulo: 'IRRF retido nas férias (codIncIRRF 33)',
+              val: itens.some((i) => i.rub.ir === '33') ? vc(retido, { regra: 'SOMA_RUBRICAS', versao: '1', formula: 'Σ rubricas com codIncIRRF 33' }, 'moeda') : 'Sem retenção nas férias',
+            },
             { rotulo: 'Conferência do IRRF do mês (com as férias)', val: confIr ? STATUS[confIr.status] : 'Sem IRRF a conferir' },
           ],
-          notas: ['Como no totalizador S-5002, o eSocial apura o IRRF das férias junto com a remuneração do mês; a conferência completa está no extrato mensal.'],
+          notas: [
+            'Como no totalizador S-5002, o eSocial apura o IRRF das férias junto com a remuneração do mês; o recálculo em separado acima segue a regra tipo "férias" para conferência adicional.',
+          ],
           assinaturas: ['Recebi a importância líquida discriminada neste recibo de férias.', 'Data: ____/____/________', 'Assinatura do trabalhador'],
         });
         if (!dm.pagamento) pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: `Pagamento (S-1210) do demonstrativo de férias ${dm.ideDmDev} não encontrado.`, cpf });
@@ -239,54 +276,76 @@ export function relatorioRescisao(cx: Contexto): Documento {
   exigir(cx.p, 'competencia');
   const per = cx.p.competencia!;
   const doc = documentoBase(cx, 'rescisao', 'Relatório de rescisão (prévia para conferência)', [], 'paisagem');
-  const evs = cx.d.todos('S-2299').filter((e) => (e.dataRef ?? '').slice(0, 7) === per);
+  const evs = [...cx.d.todos('S-2299'), ...cx.d.todos('S-2399')].filter((e) => (e.dataRef ?? '').slice(0, 7) === per);
   let n = 0;
   for (const ev of evs) {
+    const ehTsve = ev.tipo === 'S-2399';
     const cpf = ev.cpf!;
     const mat = ev.matricula;
     const dtDeslig = ev.dataRef!;
     const cad = cadastro(cx.d, cpf, dtDeslig);
     if (!correspondeTrabalhador(cx.p.trabalhador, cpf, cad.nome.v, mat)) continue;
     const ctr = contrato(cx.d, cpf, mat, dtDeslig);
-    const info = um(ev.raiz, 'infoDeslig');
-    const mtv = txt(info, 'mtvDeslig') ?? '';
-    const indAPI = txt(info, 'indPagtoAPI');
-    const dtProj = txt(info, 'dtProjFimAPI');
+    const info = um(ev.raiz, ehTsve ? 'infoTSVTermino' : 'infoDeslig');
+    const mtv = txt(info, ehTsve ? 'mtvDesligTSV' : 'mtvDeslig') ?? '';
+    const indAPI = ehTsve ? undefined : txt(info, 'indPagtoAPI');
+    const dtProj = ehTsve ? undefined : txt(info, 'dtProjFimAPI');
     const pend: Pendencia[] = [];
     const folhaT = montarFolha(cx.d, cx.tab, per, '1', { cpfs: [cpf] })[0];
-    const dms = folhaT?.dms.filter((x) => x.origem === 'S-2299' && x.ev.pk === ev.pk) ?? [];
+    const dms = folhaT?.dms.filter((x) => x.origem === ev.tipo && x.ev.pk === ev.pk) ?? [];
+    const cpfCtx = um(ev.raiz, ehTsve ? 'ideTrabSemVinculo/cpfTrab' : 'ideVinculo/cpfTrab');
+    const matCtx = um(ev.raiz, ehTsve ? 'ideTrabSemVinculo/matricula' : 'ideVinculo/matricula');
+    const categTsve = ehTsve ? um(ev.raiz, 'ideTrabSemVinculo/codCateg') : undefined;
+    const categVal = categTsve
+      ? { ...vx(ev, categTsve, 'texto'), v: descrever(COD_CATEG, txt(categTsve) ?? '') }
+      : ctr.codCateg.v
+        ? { ...ctr.codCateg, v: descrever(COD_CATEG, String(ctr.codCateg.v)) }
+        : ctr.codCateg;
 
-    doc.blocos.push({
-      titulo: `Desligamento — ${cad.nome.v ?? cpf}`,
-      quebraPagina: n++ > 0,
-      colunasCampos: 4,
-      campos: [
-        { rotulo: 'Trabalhador', val: cad.nome },
-        { rotulo: 'CPF', val: mascararCpf(vx(ev, um(ev.raiz, 'ideVinculo/cpfTrab'), 'cpf'), cx.p.mascararCpf) },
-        { rotulo: 'Matrícula', val: vx(ev, um(ev.raiz, 'ideVinculo/matricula'), 'texto') },
-        { rotulo: 'Categoria', val: ctr.codCateg.v ? { ...ctr.codCateg, v: descrever(COD_CATEG, String(ctr.codCateg.v)) } : ctr.codCateg },
-        { rotulo: 'Cargo', val: ctr.cargo },
-        { rotulo: 'Admissão', val: ctr.dtAdm },
-        { rotulo: 'Salário contratual', val: ctr.salario },
-        { rotulo: 'Data do desligamento', val: vx(ev, um(info, 'dtDeslig'), 'data') },
-        { rotulo: 'Motivo', val: { ...vx(ev, um(info, 'mtvDeslig'), 'texto'), v: descrever(MTV_DESLIG, mtv) } },
+    const camposDeslig: Campo[] = [
+      { rotulo: 'Evento', val: ehTsve ? 'S-2399 (Término TSVE)' : 'S-2299 (Desligamento)' },
+      { rotulo: 'Trabalhador', val: cad.nome },
+      { rotulo: 'CPF', val: mascararCpf(vx(ev, cpfCtx, 'cpf'), cx.p.mascararCpf) },
+      { rotulo: 'Matrícula', val: vx(ev, matCtx, 'texto', ehTsve ? 'TSVE sem matrícula' : undefined) },
+      { rotulo: 'Categoria', val: categVal },
+      { rotulo: 'Cargo', val: ctr.cargo },
+      { rotulo: ehTsve ? 'Início' : 'Admissão', val: ctr.dtAdm },
+      { rotulo: 'Salário contratual', val: ctr.salario },
+      { rotulo: ehTsve ? 'Data do término' : 'Data do desligamento', val: vx(ev, um(info, ehTsve ? 'dtTerm' : 'dtDeslig'), 'data') },
+      { rotulo: 'Motivo', val: mtv ? { ...vx(ev, um(info, ehTsve ? 'mtvDesligTSV' : 'mtvDeslig'), 'texto'), v: descrever(MTV_DESLIG, mtv) } : va('Motivo não informado', 'texto') },
+    ];
+    if (!ehTsve) {
+      camposDeslig.push(
         { rotulo: 'Data do aviso prévio', val: vx(ev, um(info, 'dtAvPrv'), 'data', 'Data do aviso não informada') },
         { rotulo: 'Aviso prévio indenizado', val: { ...vx(ev, um(info, 'indPagtoAPI'), 'texto'), v: indAPI === 'S' ? 'Sim' : indAPI === 'N' ? 'Não' : null } },
         { rotulo: 'Projeção do aviso indenizado', val: vx(ev, um(info, 'dtProjFimAPI'), 'data', 'Sem projeção informada') },
         { rotulo: 'Pensão alimentícia', val: vx(ev, um(info, 'pensAlim'), 'texto') },
         { rotulo: '% pensão / valor', val: [txt(info, 'percAliment'), txt(info, 'vrAlim')].filter(Boolean).join(' / ') || '—' },
-      ],
+      );
+    }
+
+    doc.blocos.push({
+      titulo: `${ehTsve ? 'Término TSVE' : 'Desligamento'} — ${cad.nome.v ?? cpf}`,
+      quebraPagina: n++ > 0,
+      colunasCampos: 4,
+      campos: camposDeslig,
     });
     for (const dm of dms) {
       doc.blocos.push({ titulo: `Verbas rescisórias — demonstrativo ${dm.ideDmDev}`, tabela: tabelaItens(dm, cx.p.incluirInformativas) });
       const prazo =
         dm.pagamento && typeof dm.dtPgto.v === 'string'
-          ? vc(`${diasEntre(dtDeslig, dm.dtPgto.v)} dia(s) após o desligamento`, refRegra('PRAZO_PAGAMENTO_RESCISAO', 'Data do pagamento (S-1210) − data do desligamento; prazo legal de 10 dias (CLT, art. 477, § 6º)', { desligamento: dtDeslig, pagamento: dm.dtPgto.v }), 'texto')
+          ? vc(
+              `${diasEntre(dtDeslig, dm.dtPgto.v)} dia(s) após o desligamento`,
+              refRegra('PRAZO_PAGAMENTO_RESCISAO', 'Data do pagamento (S-1210) − data do desligamento; prazo legal de 10 dias (CLT, art. 477, § 6º)', { desligamento: dtDeslig, pagamento: dm.dtPgto.v }),
+              'texto',
+            )
           : va('Pagamento (S-1210) não encontrado', 'texto');
-      if (dm.pagamento && typeof dm.dtPgto.v === 'string' && diasEntre(dtDeslig, dm.dtPgto.v) > 10) {
+      if (!ehTsve && dm.pagamento && typeof dm.dtPgto.v === 'string' && diasEntre(dtDeslig, dm.dtPgto.v) > 10) {
         pend.push({ nivel: 'alerta', categoria: 'divergencia', mensagem: `Pagamento da rescisão ${diasEntre(dtDeslig, dm.dtPgto.v)} dias após o desligamento (prazo de 10 dias — CLT, art. 477, § 6º).`, cpf });
       }
-      if (!dm.pagamento) pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: `Pagamento (S-1210, tpPgto 2) do demonstrativo ${dm.ideDmDev} não encontrado.`, cpf });
+      if (!dm.pagamento) {
+        pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: `Pagamento (S-1210, tpPgto ${ehTsve ? '3' : '2'}) do demonstrativo ${dm.ideDmDev} não encontrado.`, cpf });
+      }
       doc.blocos.push({
         colunasCampos: 3,
         campos: [
@@ -299,7 +358,7 @@ export function relatorioRescisao(cx: Contexto): Documento {
         ],
       });
     }
-    if (!dms.length) pend.push({ nivel: 'alerta', categoria: 'ausente', mensagem: 'S-2299 sem verbas rescisórias (verbasResc) informadas.', cpf });
+    if (!dms.length) pend.push({ nivel: ehTsve ? 'info' : 'alerta', categoria: 'ausente', mensagem: `${ev.tipo} sem verbas rescisórias (verbasResc) informadas.`, cpf });
     if (folhaT) {
       doc.blocos.push({
         titulo: 'Bases (totalizadores do eSocial × recálculo)',
@@ -316,7 +375,7 @@ export function relatorioRescisao(cx: Contexto): Documento {
     }
 
     // ---- memória de cálculo
-    const regra = REGRAS_MOTIVO[mtv];
+    const regra = ehTsve ? undefined : REGRAS_MOTIVO[mtv];
     const linhas: Linha[] = [];
     const itens = dms.flatMap((x) => x.itens);
     const somaNat = (nats: string[]) => {
@@ -329,18 +388,25 @@ export function relatorioRescisao(cx: Contexto): Documento {
     const addLinha = (item: string, r: Resultado | null, xml: Val | null, obs?: string, fmtV: Val['f'] = 'moeda', situacao?: string) => {
       const calc = r ? vc(r.valor, r.ref, fmtV) : situacao ? va(obs ?? situacao, fmtV) : null;
       const cmp = r && xml ? comparar(r.valor, num(xml), cx.tab.tolerancia, !!r.ref.incompleto?.length) : null;
+      const fmtDif: Val['f'] = fmtV === 'inteiro' ? 'inteiro' : 'moeda';
       linhas.push(
         linha({
           item,
           regra: r ? `${r.ref.regra} v${r.ref.versao}` : '—',
           calc,
           xml,
-          dif: cmp?.diferenca != null ? vc(cmp.diferenca, refRegra('DIFERENCA', 'XML − calculado'), 'moeda') : null,
+          dif: cmp?.diferenca != null ? vc(cmp.diferenca, refRegra('DIFERENCA', 'XML − calculado'), fmtDif) : null,
           sit: situacao ?? (cmp ? STATUS[cmp.status] : r ? (r.ref.incompleto?.length ? 'Informativo (com ressalvas)' : 'Informativo') : 'Não aplicável'),
           obs: [obs, ...(r?.ref.incompleto ?? [])].filter(Boolean).join(' • '),
         }),
       );
-      if (cmp?.status === 'divergente') pend.push({ nivel: 'alerta', categoria: 'divergencia', mensagem: `${item}: diferença de R$ ${fmt(cmp.diferenca)} entre o XML e o cálculo de conferência.`, cpf });
+      if (cmp?.status === 'divergente') {
+        const msgDif =
+          fmtV === 'inteiro'
+            ? `${item}: diferença de ${Math.round(cmp.diferenca ?? 0)} ${/dia/i.test(item) ? 'dia(s)' : /avo/i.test(item) ? 'avo(s)' : /ano/i.test(item) ? 'ano(s)' : 'unidade(s)'} entre o XML e o cálculo de conferência.`
+            : `${item}: diferença de R$ ${fmt(cmp.diferenca)} entre o XML e o cálculo de conferência.`;
+        pend.push({ nivel: 'alerta', categoria: 'divergencia', mensagem: msgDif, cpf });
+      }
     };
     const dtAdm = ctr.dtAdm.v as string | undefined;
     const salario = num(ctr.salario);
@@ -349,7 +415,16 @@ export function relatorioRescisao(cx: Contexto): Documento {
     const saldoFgts = vxOuComp(cx.d, undefined, undefined, { escopo: 'rescisao', referencia: `${cpf}|${dtDeslig}`, campo: 'saldo_fgts', rotulo: 'Saldo do FGTS para fins rescisórios (R$)' }, 'moeda', 'Saldo do FGTS não consta nos XMLs (extrato do FGTS Digital/CAIXA)');
     const remuneracao = salario != null ? salario + (num(medias) ?? 0) : null;
 
-    if (!regra) {
+    if (ehTsve) {
+      linhas.push(
+        linha({
+          item: 'Término de TSVE (S-2399)',
+          regra: '—',
+          sit: 'Informativo',
+          obs: 'Regras de rescisão celetista (aviso prévio, 13º, férias e multa FGTS) não se aplicam automaticamente a TSVE; conferir verbas conforme contrato/estatuto.',
+        }),
+      );
+    } else if (!regra) {
       linhas.push(linha({ item: `Motivo ${mtv}`, sit: 'Regra não cadastrada', obs: 'Sem regra de conferência para este motivo; confira manualmente.' }));
       pend.push({ nivel: 'info', categoria: 'calculo_incompleto', mensagem: `Motivo de desligamento ${mtv} sem regra de conferência cadastrada.`, cpf });
     } else if (!dtAdm || salario == null) {
@@ -362,34 +437,92 @@ export function relatorioRescisao(cx: Contexto): Documento {
       addLinha('Tempo de serviço (anos completos)', { valor: anos, ref: refRegra('TEMPO_SERVICO', 'Anos completos entre admissão e desligamento', { admissao: dtAdm, desligamento: dtDeslig }) }, null, undefined, 'inteiro');
       // aviso
       let diasAviso = 0;
+      let diasProjAuto = 0;
       if (regra.aviso !== 'nao') {
         const r = avisoPrevioProporcional(dtAdm, dtDeslig, cx.tab);
         diasAviso = r.valor!;
-        const xmlDias = dtProj ? { v: diasEntre(dtDeslig, dtProj), o: 'calculado' as const, f: 'inteiro' as const, c: refRegra('DIAS_PROJECAO', 'dtProjFimAPI − dtDeslig (S-2299)', { dtDeslig, dtProjFimAPI: dtProj }) } : null;
-        addLinha('Dias de aviso prévio', r, xmlDias, regra.aviso === 'metade' ? 'Metade do aviso é indenizada neste motivo' : undefined, 'inteiro');
+        const ehAcordo484 = mtv === '33';
+        diasProjAuto = ehAcordo484 ? Math.floor(diasAviso / 2) : diasAviso;
+        const rDiasComparar: Resultado = ehAcordo484
+          ? {
+              valor: diasProjAuto,
+              ref: {
+                ...r.ref,
+                regra: 'AVISO_PROPORCIONAL_ACORDO',
+                formula: `Metade dos dias de aviso prévio proporcional (art. 484-A CLT): floor(${diasAviso} ÷ 2)`,
+                parametros: { ...(r.ref.parametros ?? {}), diasIntegrais: diasAviso, diasMetade: diasProjAuto },
+              },
+            }
+          : r;
+        const xmlDias = dtProj
+          ? { v: diasEntre(dtDeslig, dtProj), o: 'calculado' as const, f: 'inteiro' as const, c: refRegra('DIAS_PROJECAO', 'dtProjFimAPI − dtDeslig (S-2299)', { dtDeslig, dtProjFimAPI: dtProj }) }
+          : null;
+        addLinha(
+          'Dias de aviso prévio',
+          rDiasComparar,
+          xmlDias,
+          ehAcordo484
+            ? `Acordo art. 484-A: metade dos ${diasAviso} dias de aviso proporcional (${diasProjAuto} dias projetados)`
+            : regra.aviso === 'metade'
+              ? 'Metade do aviso é indenizada neste motivo'
+              : undefined,
+          'inteiro',
+        );
         if (indAPI === 'S') {
           const fator = regra.aviso === 'metade' ? 0.5 : 1;
           const valor = arred((remuneracao! / 30) * diasAviso * fator);
           addLinha(
             'Aviso prévio indenizado',
-            { valor, ref: refRegra('AVISO_INDENIZADO', `Remuneração ÷ 30 × dias de aviso${fator < 1 ? ' × 50%' : ''}`, { remuneracao: remuneracao!, dias: diasAviso }, medias.o === 'ausente' ? ['Médias não informadas'] : undefined) },
+            {
+              valor,
+              ref: refRegra(
+                'AVISO_INDENIZADO',
+                `Remuneração ÷ 30 × dias de aviso${fator < 1 ? ' × 50%' : ''}`,
+                { remuneracao: remuneracao!, dias: diasAviso },
+                medias.o === 'ausente' ? ['Médias não informadas'] : undefined,
+              ),
+            },
             somaNat(['6003']),
             'Comparado com rubricas de natureza 6003',
           );
         }
       } else addLinha('Aviso prévio', null, null, regra.obs ?? 'Não devido/indenizado pelo empregador neste motivo');
-      const fimProj = indAPI === 'S' && dtProj ? dtProj : dtDeslig;
+
+      // Projeção automática quando indPagtoAPI === 'S' e dtProjFimAPI ausente
+      const projecaoAutomatica = indAPI === 'S' && !dtProj && diasProjAuto > 0;
+      const fimProj = indAPI === 'S' ? (dtProj || (diasProjAuto > 0 ? somarDias(dtDeslig, diasProjAuto) : dtDeslig)) : dtDeslig;
+
       // saldo
       addLinha('Saldo de salário', saldoSalario(salario, dtDeslig, dtAdm), somaNat(['6000']), 'Comparado com rubricas de natureza 6000');
-      // 13º
+      // 13º (tratando virada de ano na projeção do aviso)
       if (regra.decimo > 0) {
         const ano = Number(dtDeslig.slice(0, 4));
+        const anoFim = Number(fimProj.slice(0, 4));
         const inicio = dtAdm > `${ano}-01-01` ? dtAdm : `${ano}-01-01`;
-        const av = avos13(inicio, fimProj, ano);
-        addLinha('Avos de 13º salário', av, null, undefined, 'inteiro');
+        const avBase = avos13(inicio, fimProj, ano);
+        let av: Resultado = avBase;
+        let obsAvos13 = projecaoAutomatica ? `Projeção automática até ${dtBr(fimProj)} (dtProjFimAPI ausente)` : undefined;
+        if (anoFim > ano) {
+          const avProx = avos13(`${anoFim}-01-01`, fimProj, anoFim);
+          const extra = avProx.valor ?? 0;
+          if (extra > 0) {
+            av = {
+              valor: (avBase.valor ?? 0) + extra,
+              ref: {
+                ...avBase.ref,
+                formula: `${avBase.ref.formula} + ${extra} avo(s) de 13º indenizado na virada de ano (${anoFim})`,
+                parametros: { ...(avBase.ref.parametros ?? {}), anoFim, avosAnoSeguinte: extra },
+                memoria: [...(avBase.ref.memoria ?? []), ...(avProx.ref.memoria ?? [])],
+              },
+            };
+            obsAvos13 = [obsAvos13, `Inclui ${extra} avo(s) de 13º indenizado em ${anoFim} pela projeção do aviso até ${dtBr(fimProj)}`].filter(Boolean).join(' • ');
+          }
+        }
+        addLinha('Avos de 13º salário', av, null, obsAvos13, 'inteiro');
         const r = proporcional(remuneracao!, av.valor! * regra.decimo, false, 'DECIMO_PROPORCIONAL', '13º proporcional');
         addLinha('13º salário proporcional', r, somaNat(['5001', '6001']), 'Comparado com rubricas de natureza 5001/6001; adiantamentos de 13º não são deduzidos');
       } else addLinha('13º salário proporcional', null, null, regra.obs);
+
       // férias
       const fer = afastamentos(cx.d, cpf, mat).filter((a) => ehFerias(a) && a.perAquisFim);
       const ultimoPer = fer.map((a) => a.perAquisFim!).sort().pop();
@@ -403,7 +536,10 @@ export function relatorioRescisao(cx: Contexto): Documento {
         const semHistorico = !fer.length;
         addLinha(
           'Períodos aquisitivos completos sem gozo registrado',
-          { valor: completos, ref: refRegra('FERIAS_VENCIDAS_POSSIVEIS', 'Períodos completos após o último perAquis de férias (S-2230)', { ultimoPeriodoRegistrado: ultimoPer ?? null }, ['Férias gozadas antes do período importado podem não constar']) },
+          {
+            valor: completos,
+            ref: refRegra('FERIAS_VENCIDAS_POSSIVEIS', 'Períodos completos após o último perAquis de férias (S-2230)', { ultimoPeriodoRegistrado: ultimoPer ?? null }, ['Férias gozadas antes do período importado podem não constar']),
+          },
           null,
           semHistorico
             ? 'Nenhum S-2230 de férias importado para o trabalhador: não é possível afirmar que há férias vencidas. Valor não calculado.'
@@ -422,9 +558,32 @@ export function relatorioRescisao(cx: Contexto): Documento {
       }
       if (regra.ferias > 0) {
         const av = avosFerias(inicioPer, fimProj);
-        addLinha('Avos de férias proporcionais', av, null, `Período aquisitivo em curso desde ${dtBr(inicioPer)}`, 'inteiro');
+        const obsAvFer = [
+          `Período aquisitivo em curso desde ${dtBr(inicioPer)}`,
+          projecaoAutomatica ? `projeção automática até ${dtBr(fimProj)}` : '',
+        ]
+          .filter(Boolean)
+          .join(' • ');
+        addLinha('Avos de férias proporcionais', av, null, obsAvFer, 'inteiro');
         const r = proporcional(remuneracao!, av.valor! * regra.ferias, true, 'FERIAS_PROPORCIONAIS', 'Férias proporcionais + 1/3');
-        addLinha('Férias proporcionais + 1/3', r, somaNat(['6006']), 'Comparado com rubricas de natureza 6006 (ajuste se a empresa usar outra natureza)');
+        const xml6006 = somaNat(['6006']);
+        const xml1017 = somaNat(['1017']);
+        let xmlFeriasProp = xml6006;
+        let obsFeriasProp = 'Comparado com rubricas de natureza 6006 (ajuste se a empresa usar outra natureza)';
+        if (xml6006 && xml1017 && r.valor != null) {
+          const v6006 = num(xml6006) ?? 0;
+          const vSoma = somar([v6006, num(xml1017)]);
+          if (Math.abs(vSoma - r.valor) < Math.abs(v6006 - r.valor)) {
+            xmlFeriasProp = vc(vSoma, refRegra('SOMA_RUBRICAS', 'Σ rubricas de naturezas 6006 + 1017 (férias proporcionais + 1/3 em rubrica separada)'), 'moeda');
+            obsFeriasProp = 'Comparado com rubricas de naturezas 6006 + 1017 (1/3 constitucional em rubrica separada)';
+          } else {
+            obsFeriasProp = 'Comparado com rubricas de natureza 6006 (rubrica 1017 presente separadamente, mas 6006 já está mais próxima do total com 1/3)';
+          }
+        } else if (!xml6006 && xml1017) {
+          xmlFeriasProp = xml1017;
+          obsFeriasProp = 'Apenas rubrica de natureza 1017 encontrada (sem 6006)';
+        }
+        addLinha('Férias proporcionais + 1/3', r, xmlFeriasProp, obsFeriasProp);
       } else addLinha('Férias proporcionais + 1/3', null, null, regra.obs);
       const vencidasXml = somaNat(['6007']);
       if (vencidasXml) addLinha('Férias vencidas pagas no XML (natureza 6007)', null, vencidasXml, 'Conferir com os períodos aquisitivos em aberto', 'moeda', 'A conferir');
@@ -436,7 +595,21 @@ export function relatorioRescisao(cx: Contexto): Documento {
           pend.push({ nivel: 'info', categoria: 'ausente', mensagem: 'Saldo do FGTS para fins rescisórios não informado: multa não calculada.', cpf });
         } else {
           const t = cx.tab.fgts(per);
-          addLinha(`Multa rescisória do FGTS (${regra.multa * 100}%)`, { valor: arred(saldo * regra.multa), ref: { regra: 'MULTA_FGTS', versao: '1', formula: `Saldo para fins rescisórios × ${regra.multa * 100}%`, parametros: { saldo }, tabela: t ? { id: t.id, versao: t.versao, fonte: t.fonte } : undefined } }, null, 'Recolhida via FGTS Digital (não integra o líquido)');
+          addLinha(
+            `Multa rescisória do FGTS (${regra.multa * 100}%)`,
+            {
+              valor: arred(saldo * regra.multa),
+              ref: {
+                regra: 'MULTA_FGTS',
+                versao: '1',
+                formula: `Saldo para fins rescisórios × ${regra.multa * 100}%`,
+                parametros: { saldo },
+                tabela: t ? { id: t.id, versao: t.versao, fonte: t.fonte } : undefined,
+              },
+            },
+            null,
+            'Recolhida via FGTS Digital (não integra o líquido)',
+          );
         }
       } else addLinha('Multa rescisória do FGTS', null, null, 'Não devida neste motivo');
     }
@@ -461,7 +634,7 @@ export function relatorioRescisao(cx: Contexto): Documento {
     for (const p of [...pend, ...(folhaT?.pendencias ?? [])]) p.nome = String(cad.nome.v ?? '');
     contarPendencias(doc, [...pend, ...(folhaT?.pendencias ?? [])]);
   }
-  if (!n) doc.blocos.push({ notas: [`Nenhum desligamento (S-2299) ativo com data em ${competenciaBr(per)}.`] });
+  if (!n) doc.blocos.push({ notas: [`Nenhum desligamento (S-2299/S-2399) ativo com data em ${competenciaBr(per)}.`] });
   doc.estatisticas = { rescisoes: n };
   return doc;
 }
@@ -483,7 +656,17 @@ export function admissoesDesligamentos(cx: Contexto): Documento {
     adm++;
     linhas.push({
       data: dt,
-      l: linha({ data: vx(v.ev, desc(v.ev.raiz, v.origem === 'S-2200' ? 'dtAdm' : 'dtInicio')[0], 'data'), mov: `Admissão (${v.origem})`, nome: cad.nome, cpf: mascararCpf({ v: v.cpf, o: 'xml', x: { tipoEvento: v.origem, eventoId: v.ev.eventoId, recibo: v.ev.recibo, arquivo: v.ev.arquivo, campo: 'cpfTrab' } }, cx.p.mascararCpf), mat: v.matricula ?? '', categ: v.codCateg ?? '', cargo: ctr.cargo, sal: ctr.salario, motivo: '' }),
+      l: linha({
+        data: vx(v.ev, desc(v.ev.raiz, v.origem === 'S-2200' ? 'dtAdm' : 'dtInicio')[0], 'data'),
+        mov: `Admissão (${v.origem})`,
+        nome: cad.nome,
+        cpf: mascararCpf({ v: v.cpf, o: 'xml', f: 'cpf', x: { tipoEvento: v.origem, eventoId: v.ev.eventoId, recibo: v.ev.recibo, arquivo: v.ev.arquivo, campo: 'cpfTrab' } }, cx.p.mascararCpf),
+        mat: v.matricula ?? '',
+        categ: v.codCateg ?? '',
+        cargo: ctr.cargo,
+        sal: ctr.salario,
+        motivo: '',
+      }),
     });
   }
   for (const tipo of ['S-2299', 'S-2399']) {
@@ -496,7 +679,20 @@ export function admissoesDesligamentos(cx: Contexto): Documento {
       const mtv = tipo === 'S-2299' ? txt(ev.raiz, 'infoDeslig/mtvDeslig') : txt(ev.raiz, 'infoTSVTermino/mtvDesligTSV');
       linhas.push({
         data: dt,
-        l: linha({ data: vx(ev, desc(ev.raiz, tipo === 'S-2299' ? 'dtDeslig' : 'dtTerm')[0], 'data'), mov: `Desligamento (${tipo})`, nome: cad.nome, cpf: mascararCpf({ v: ev.cpf!, o: 'xml' }, cx.p.mascararCpf), mat: ev.matricula ?? '', categ: String(ctr.codCateg.v ?? ''), cargo: ctr.cargo, sal: ctr.salario, motivo: mtv ? descrever(MTV_DESLIG, mtv) : '' }),
+        l: linha({
+          data: vx(ev, desc(ev.raiz, tipo === 'S-2299' ? 'dtDeslig' : 'dtTerm')[0], 'data'),
+          mov: `Desligamento (${tipo})`,
+          nome: cad.nome,
+          cpf: mascararCpf(
+            { v: ev.cpf!, o: 'xml', f: 'cpf', x: { tipoEvento: tipo, eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: tipo === 'S-2299' ? 'ideVinculo/cpfTrab' : 'ideTrabSemVinculo/cpfTrab' } },
+            cx.p.mascararCpf,
+          ),
+          mat: ev.matricula ?? '',
+          categ: String(ctr.codCateg.v ?? ''),
+          cargo: ctr.cargo,
+          sal: ctr.salario,
+          motivo: mtv ? descrever(MTV_DESLIG, mtv) : '',
+        }),
       });
     }
   }
@@ -505,7 +701,7 @@ export function admissoesDesligamentos(cx: Contexto): Documento {
   out.push(linha({ mov: `Admissões: ${adm} · Desligamentos: ${desl} · Saldo: ${adm - desl}` }, 'total'));
   doc.blocos.push({
     tabela: {
-      colunas: [col('data', 'Data', 'data'), col('mov', 'Movimento'), col('nome', 'Nome'), col('cpf', 'CPF'), col('mat', 'Matrícula'), col('categ', 'Categoria'), col('cargo', 'Cargo'), col('sal', 'Salário', 'moeda'), col('motivo', 'Motivo')],
+      colunas: [col('data', 'Data', 'data'), col('mov', 'Movimento'), col('nome', 'Nome'), col('cpf', 'CPF', 'cpf'), col('mat', 'Matrícula'), col('categ', 'Categoria'), col('cargo', 'Cargo'), col('sal', 'Salário', 'moeda'), col('motivo', 'Motivo')],
       linhas: out,
     },
   });
@@ -561,15 +757,24 @@ export function remuneracoesPagamentos(cx: Contexto): Documento {
 export function rubricasPorCompetencia(cx: Contexto): Documento {
   exigir(cx.p, 'perIni', 'perFim');
   const doc = documentoBase(cx, 'rubricas_competencia', 'Rubricas por competência', [], 'paisagem');
-  const comps = listaCompetencias(cx.p.perIni!, cx.p.perFim!, 24);
+  const todasComps = listaCompetencias(cx.p.perIni!, cx.p.perFim!, 25);
+  const truncado = todasComps.length > 24;
+  const comps = todasComps.slice(0, 24);
   const mapa = new Map<string, { cod: string; dsc: Val; tp?: string; valores: Record<string, number[]> }>();
+  const totProv: Record<string, number[]> = {};
+  const totDesc: Record<string, number[]> = {};
   for (const c of comps) {
+    totProv[c] = [];
+    totDesc[c] = [];
     for (const t of montarFolha(cx.d, cx.tab, c, '1')) {
       if (!correspondeTrabalhador(cx.p.trabalhador, t.cpf, t.nome.v, t.matricula)) continue;
       for (const i of t.dms.flatMap((d) => d.itens)) {
         const k = `${i.codRubr}|${i.ideTabRubr}`;
         if (!mapa.has(k)) mapa.set(k, { cod: i.codRubr, dsc: i.rub.dsc, tp: i.rub.tp, valores: {} });
-        (mapa.get(k)!.valores[c] ??= []).push(i.vNum ?? 0);
+        const v = i.vNum ?? 0;
+        (mapa.get(k)!.valores[c] ??= []).push(v);
+        if (i.rub.tp === '1') totProv[c].push(v);
+        else if (i.rub.tp === '2') totDesc[c].push(v);
       }
     }
   }
@@ -587,11 +792,43 @@ export function rubricasPorCompetencia(cx: Contexto): Documento {
       c.total = vc(somar(tot), ref, 'moeda');
       return linha(c);
     });
+
+  // Totais por competência (proventos, descontos e líquido)
+  const refTot = refRegra('TOTAL_COMPETENCIA', 'Σ proventos / descontos / líquido por competência');
+  const linProv: Record<string, Val | string | null> = { dsc: 'Total de proventos por competência' };
+  const linDesc: Record<string, Val | string | null> = { dsc: 'Total de descontos por competência' };
+  const linLiq: Record<string, Val | string | null> = { dsc: 'Líquido por competência (proventos − descontos)' };
+  const geralProv: number[] = [];
+  const geralDesc: number[] = [];
+  for (const comp of comps) {
+    const p = somar(totProv[comp]);
+    const d = somar(totDesc[comp]);
+    geralProv.push(p);
+    geralDesc.push(d);
+    linProv[comp] = vc(p, refTot, 'moeda');
+    linDesc[comp] = vc(d, refTot, 'moeda');
+    linLiq[comp] = vc(arred(p - d), refTot, 'moeda');
+  }
+  const gP = somar(geralProv);
+  const gD = somar(geralDesc);
+  linProv.total = vc(gP, refTot, 'moeda');
+  linDesc.total = vc(gD, refTot, 'moeda');
+  linLiq.total = vc(arred(gP - gD), refTot, 'moeda');
+  linhas.push(linha(linProv, 'subtotal'), linha(linDesc, 'subtotal'), linha(linLiq, 'total'));
+
+  const notas: string[] = [];
+  if (truncado) {
+    const avisoTrunc = `Período solicitado (${competenciaBr(cx.p.perIni)} a ${competenciaBr(cx.p.perFim)}) excede o limite de 24 competências: exibindo apenas as 24 primeiras (${competenciaBr(comps[0])} a ${competenciaBr(comps[comps.length - 1])}).`;
+    notas.push(avisoTrunc);
+    contarPendencias(doc, [{ nivel: 'alerta', categoria: 'calculo_incompleto', mensagem: avisoTrunc }]);
+  }
+
   doc.blocos.push({
     tabela: {
       colunas: [col('cod', 'Cód.'), col('dsc', 'Descrição'), col('tipo', 'Tipo'), ...comps.map((c) => col(c, competenciaBr(c), 'moeda')), col('total', 'Total', 'moeda')],
       linhas,
     },
+    notas: notas.length ? notas : undefined,
   });
   doc.estatisticas = { rubricas: mapa.size, competencias: comps.length };
   return doc;
@@ -615,20 +852,32 @@ export function eventosAusentes(cx: Contexto): Documento {
     );
   }
   const folhaComp = montarFolha(cx.d, cx.tab, per, '1');
-  const comRemun = new Set(folhaComp.map((t) => t.cpf));
+  const comRemunChave = new Set<string>();
+  const comRemunCpf = new Set<string>();
+  for (const t of folhaComp) {
+    comRemunCpf.add(t.cpf);
+    if (t.matricula) comRemunChave.add(`${t.cpf}|${t.matricula}`);
+    for (const dm of t.dms) {
+      if (dm.ev.matricula) comRemunChave.add(`${t.cpf}|${dm.ev.matricula}`);
+      for (const it of dm.itens) {
+        if (it.matricula) comRemunChave.add(`${t.cpf}|${it.matricula}`);
+      }
+    }
+  }
   for (const v of vinculos(cx.d)) {
     if (!v.dtInicio || v.dtInicio > fimMes) continue;
     const deslig = cx.d.doTrabalhador(v.origem === 'S-2200' ? 'S-2299' : 'S-2399', v.cpf).find((e) => !v.matricula || e.matricula === v.matricula);
     if (deslig?.dataRef && deslig.dataRef < iniMes) continue;
-    if (comRemun.has(v.cpf)) continue;
+    const temRemun = v.matricula ? comRemunChave.has(`${v.cpf}|${v.matricula}`) : comRemunCpf.has(v.cpf);
+    if (temRemun) continue;
     const cad = cadastro(cx.d, v.cpf, fimMes);
     const afastadoMesTodo = afastamentos(cx.d, v.cpf, v.matricula).some((a) => (a.ini ?? '9') <= iniMes && (!a.fim || a.fim >= fimMes));
     pend.push({
       nivel: afastadoMesTodo ? 'info' : 'alerta',
       categoria: 'evento_ausente',
       mensagem: afastadoMesTodo
-        ? 'Vínculo afastado durante todo o mês e sem S-1200 (pode não haver remuneração).'
-        : `Vínculo ativo (${v.origem}) sem remuneração (S-1200) na competência.`,
+        ? `Vínculo${v.matricula ? ` (${v.matricula})` : ''} afastado durante todo o mês e sem S-1200 (pode não haver remuneração).`
+        : `Vínculo ativo (${v.origem}${v.matricula ? `, matrícula ${v.matricula}` : ''}) sem remuneração (S-1200) na competência.`,
       cpf: v.cpf,
       nome: String(cad.nome.v ?? ''),
       competencia: per,
@@ -683,15 +932,258 @@ export function eventosAusentes(cx: Contexto): Documento {
   unicas.sort((a, b) => ordemNivel[a.nivel] - ordemNivel[b.nivel] || (a.nome ?? '').localeCompare(b.nome ?? ''));
   doc.blocos.push({
     tabela: {
-      colunas: [col('nivel', 'Nível'), col('cat', 'Categoria'), col('trab', 'Trabalhador'), col('cpf', 'CPF'), col('msg', 'Descrição')],
+      colunas: [col('nivel', 'Nível'), col('cat', 'Categoria'), col('trab', 'Trabalhador'), col('cpf', 'CPF', 'cpf'), col('msg', 'Descrição')],
       linhas: unicas.map((p) =>
-        linha({ nivel: NIVEL[p.nivel], cat: CAT[p.categoria] ?? p.categoria, trab: p.nome ?? '', cpf: p.cpf ? (cx.p.mascararCpf ? `***.${p.cpf.slice(3, 6)}.${p.cpf.slice(6, 9)}-**` : p.cpf) : '', msg: p.mensagem }),
+        linha({
+          nivel: NIVEL[p.nivel],
+          cat: CAT[p.categoria] ?? p.categoria,
+          trab: p.nome ?? '',
+          cpf: p.cpf ? mascararCpf({ v: p.cpf, o: 'xml', f: 'cpf' }, cx.p.mascararCpf) : '',
+          msg: p.mensagem,
+        }),
       ),
     },
     notas: [unicas.length ? `${unicas.length} pendência(s).` : 'Nenhuma pendência encontrada para a competência.'],
   });
-  doc.pendencias = unicas;
+  contarPendencias(doc, unicas);
   doc.estatisticas = { pendencias: unicas.length };
+  return doc;
+}
+
+// ------------------------------------------------------------------ Comparativo entre competências
+function pctVariacao(base: number, atual: number): number | null {
+  if (base === 0) return atual === 0 ? 0 : null;
+  return Math.round(((atual - base) / Math.abs(base)) * 10000) / 10000;
+}
+
+export function comparativoCompetencias(cx: Contexto): Documento {
+  exigir(cx.p, 'competencia');
+  const per = cx.p.competencia!;
+  const ind = cx.p.indApuracao ?? '1';
+  const disponiveis = cx.d.competencias().filter((c) => (per.length === 7 ? c.length === 7 && c < per : c < per));
+  const compBase =
+    (cx.p.competenciaBase && cx.p.competenciaBase.trim()) ||
+    disponiveis[0] ||
+    (per.length === 7 ? competenciaAnterior(per) : String(Number(per) - 1));
+
+  const doc = documentoBase(
+    cx,
+    'comparativo',
+    'Comparativo entre competências',
+    [{ rotulo: 'Competência base', val: competenciaBr(compBase) }],
+    'paisagem',
+  );
+
+  const filtrar = (lista: TrabalhadorFolha[]) =>
+    lista.filter((t) => correspondeTrabalhador(cx.p.trabalhador, t.cpf, t.nome.v, t.matricula));
+  const folhaBase = filtrar(montarFolha(cx.d, cx.tab, compBase, ind));
+  const folhaAtual = filtrar(montarFolha(cx.d, cx.tab, per, ind));
+
+  const refComp = (formula: string) => refRegra('COMPARATIVO_COMPETENCIAS', formula, { base: compBase, atual: per });
+
+  const resumir = (lista: TrabalhadorFolha[]) => ({
+    trabalhadores: lista.length,
+    proventos: somar(lista.map((t) => num(t.proventos))),
+    descontos: somar(lista.map((t) => num(t.descontos))),
+    liquidoCalc: somar(lista.map((t) => num(t.liquido))),
+    liquidoPago: somar(lista.map((t) => num(t.pago))),
+    baseInss: somar(lista.map((t) => num(t.bases.cpXml) ?? num(t.bases.cpRubricas))),
+    fgts: somar(lista.map((t) => num(t.bases.fgtsDepXml) ?? num(t.bases.fgtsCalc))),
+  });
+  const rBase = resumir(folhaBase);
+  const rAtual = resumir(folhaAtual);
+
+  // ---- Bloco 1: Resumo Executivo
+  const indicadores: Array<{ nome: string; base: number; atual: number; fmt: 'moeda' | 'inteiro' }> = [
+    { nome: 'Trabalhadores na folha', base: rBase.trabalhadores, atual: rAtual.trabalhadores, fmt: 'inteiro' },
+    { nome: 'Total de proventos', base: rBase.proventos, atual: rAtual.proventos, fmt: 'moeda' },
+    { nome: 'Total de descontos', base: rBase.descontos, atual: rAtual.descontos, fmt: 'moeda' },
+    { nome: 'Líquido calculado', base: rBase.liquidoCalc, atual: rAtual.liquidoCalc, fmt: 'moeda' },
+    { nome: 'Líquido pago (S-1210)', base: rBase.liquidoPago, atual: rAtual.liquidoPago, fmt: 'moeda' },
+    { nome: 'Base do INSS (S-5001 / rubricas)', base: rBase.baseInss, atual: rAtual.baseInss, fmt: 'moeda' },
+    { nome: 'FGTS (S-5003 / recalculado)', base: rBase.fgts, atual: rAtual.fgts, fmt: 'moeda' },
+  ];
+  doc.blocos.push({
+    titulo: `Resumo executivo — ${competenciaBr(compBase)} × ${competenciaBr(per)}`,
+    destaque: 'resumo',
+    tabela: {
+      colunas: [
+        col('ind', 'Indicador'),
+        col('base', `${competenciaBr(compBase)} (Base)`, 'moeda'),
+        col('atual', `${competenciaBr(per)} (Atual)`, 'moeda'),
+        col('delta', 'Variação (Δ)', 'moeda'),
+        col('pct', 'Variação (%)', 'percentual', 'dir'),
+      ],
+      linhas: indicadores.map((x) => {
+        const delta = x.fmt === 'inteiro' ? x.atual - x.base : arred(x.atual - x.base);
+        const pct = pctVariacao(x.base, x.atual);
+        return linha({
+          ind: x.nome,
+          base: vc(x.base, refComp(`Indicador "${x.nome}" na competência base`), x.fmt),
+          atual: vc(x.atual, refComp(`Indicador "${x.nome}" na competência atual`), x.fmt),
+          delta: vc(delta, refComp('Atual − Base'), x.fmt),
+          pct: pct !== null ? vc(pct, refComp('(Atual − Base) ÷ |Base|'), 'percentual') : null,
+        });
+      }),
+    },
+    notas: !folhaBase.length
+      ? [`Nenhuma folha encontrada na competência base (${competenciaBr(compBase)}); todas as variações partem de zero.`]
+      : undefined,
+  });
+
+  // ---- Bloco 2: Variação por Trabalhador
+  const chaveTrab = (t: TrabalhadorFolha) => `${t.cpf}|${t.matricula ?? ''}`;
+  const mapBase = new Map(folhaBase.map((t) => [chaveTrab(t), t]));
+  const mapAtual = new Map(folhaAtual.map((t) => [chaveTrab(t), t]));
+  const todasChaves = [...new Set([...mapBase.keys(), ...mapAtual.keys()])];
+  const linhasTrab: Array<{ absVar: number; l: Linha }> = [];
+  let admitidos = 0;
+  let desligados = 0;
+  let variacaoRelevante = 0;
+  for (const k of todasChaves) {
+    const tb = mapBase.get(k);
+    const ta = mapAtual.get(k);
+    const refT = ta ?? tb!;
+    const vBase = tb ? (num(tb.liquido) ?? 0) : 0;
+    const vAtual = ta ? (num(ta.liquido) ?? 0) : 0;
+    const delta = arred(vAtual - vBase);
+    const pct = pctVariacao(vBase, vAtual);
+    let sit = 'Estável';
+    if (!tb && ta) {
+      sit = 'Admitido / Novo na folha';
+      admitidos++;
+    } else if (tb && !ta) {
+      sit = 'Desligado / Ausente';
+      desligados++;
+    } else if (pct !== null && Math.abs(pct) >= 0.1) {
+      sit = delta > 0 ? 'Variação ≥ 10% (alta)' : 'Variação ≥ 10% (queda)';
+      variacaoRelevante++;
+    } else if (delta !== 0) {
+      sit = 'Variação < 10%';
+    }
+    linhasTrab.push({
+      absVar: Math.abs(delta),
+      l: linha({
+        mat: refT.matricula ?? '',
+        nome: refT.nome,
+        cpf: mascararCpf(refT.cpfVal, cx.p.mascararCpf),
+        base: tb ? tb.liquido : vc(0, refComp('Sem folha na competência base'), 'moeda'),
+        atual: ta ? ta.liquido : vc(0, refComp('Sem folha na competência atual'), 'moeda'),
+        delta: vc(delta, refComp('Líquido atual − líquido base'), 'moeda'),
+        pct: pct !== null ? vc(pct, refComp('(Líquido atual − líquido base) ÷ |líquido base|'), 'percentual') : null,
+        sit,
+      }),
+    });
+  }
+  linhasTrab.sort((a, b) => b.absVar - a.absVar);
+  const deltaLiqTotal = arred(rAtual.liquidoCalc - rBase.liquidoCalc);
+  const pctLiqTotal = pctVariacao(rBase.liquidoCalc, rAtual.liquidoCalc);
+  const outTrab = linhasTrab.map((x) => x.l);
+  outTrab.push(
+    linha(
+      {
+        nome: `Total (${todasChaves.length} trabalhador(es) · +${admitidos} novo(s) · −${desligados} ausente(s) · ${variacaoRelevante} com variação ≥ 10%)`,
+        base: vc(rBase.liquidoCalc, refComp('Σ líquido calculado base'), 'moeda'),
+        atual: vc(rAtual.liquidoCalc, refComp('Σ líquido calculado atual'), 'moeda'),
+        delta: vc(deltaLiqTotal, refComp('Total atual − total base'), 'moeda'),
+        pct: pctLiqTotal !== null ? vc(pctLiqTotal, refComp('Variação percentual do líquido total'), 'percentual') : null,
+      },
+      'total',
+    ),
+  );
+  doc.blocos.push({
+    titulo: 'Variação por trabalhador (líquido calculado)',
+    tabela: {
+      colunas: [
+        col('mat', 'Matrícula'),
+        col('nome', 'Trabalhador'),
+        col('cpf', 'CPF', 'cpf'),
+        col('base', `Líquido ${competenciaBr(compBase)}`, 'moeda'),
+        col('atual', `Líquido ${competenciaBr(per)}`, 'moeda'),
+        col('delta', 'Variação (R$)', 'moeda'),
+        col('pct', 'Variação (%)', 'percentual', 'dir'),
+        col('sit', 'Situação'),
+      ],
+      linhas: outTrab,
+    },
+  });
+
+  // ---- Bloco 3: Variação por Rubrica
+  interface RubComp {
+    cod: string;
+    dsc: Val;
+    tp?: string;
+    base: number[];
+    atual: number[];
+  }
+  const mapaRub = new Map<string, RubComp>();
+  const coletarRub = (lista: TrabalhadorFolha[], destino: 'base' | 'atual') => {
+    for (const t of lista) {
+      for (const i of t.dms.flatMap((d) => d.itens)) {
+        if (!cx.p.incluirInformativas && (i.rub.tp === '3' || i.rub.tp === '4')) continue;
+        const k = `${i.codRubr}|${i.ideTabRubr}`;
+        let r = mapaRub.get(k);
+        if (!r) {
+          r = { cod: i.codRubr, dsc: i.rub.dsc, tp: i.rub.tp, base: [], atual: [] };
+          mapaRub.set(k, r);
+        }
+        r[destino].push(i.vNum ?? 0);
+      }
+    }
+  };
+  coletarRub(folhaBase, 'base');
+  coletarRub(folhaAtual, 'atual');
+  const linhasRub: Array<{ absVar: number; l: Linha }> = [];
+  for (const r of mapaRub.values()) {
+    const vBase = somar(r.base);
+    const vAtual = somar(r.atual);
+    const delta = arred(vAtual - vBase);
+    const pct = pctVariacao(vBase, vAtual);
+    let sit = 'Estável';
+    if (!r.base.length && r.atual.length) sit = 'Rubrica nova';
+    else if (r.base.length && !r.atual.length) sit = 'Zerada / removida';
+    else if (pct !== null && Math.abs(pct) >= 0.1) sit = delta > 0 ? 'Variação ≥ 10% (alta)' : 'Variação ≥ 10% (queda)';
+    else if (delta !== 0) sit = 'Variação < 10%';
+    linhasRub.push({
+      absVar: Math.abs(delta),
+      l: linha({
+        cod: r.cod,
+        dsc: r.dsc,
+        tipo: descricaoTipo(r.tp),
+        base: vc(vBase, refComp('Σ rubrica na competência base'), 'moeda'),
+        atual: vc(vAtual, refComp('Σ rubrica na competência atual'), 'moeda'),
+        delta: vc(delta, refComp('Rubrica atual − rubrica base'), 'moeda'),
+        pct: pct !== null ? vc(pct, refComp('(Rubrica atual − rubrica base) ÷ |rubrica base|'), 'percentual') : null,
+        sit,
+      }),
+    });
+  }
+  linhasRub.sort((a, b) => b.absVar - a.absVar);
+  doc.blocos.push({
+    titulo: 'Variação por rubrica (ordenado pela maior variação absoluta)',
+    tabela: {
+      colunas: [
+        col('cod', 'Cód.'),
+        col('dsc', 'Descrição'),
+        col('tipo', 'Tipo'),
+        col('base', competenciaBr(compBase), 'moeda'),
+        col('atual', competenciaBr(per), 'moeda'),
+        col('delta', 'Variação (R$)', 'moeda'),
+        col('pct', 'Variação (%)', 'percentual', 'dir'),
+        col('sit', 'Situação'),
+      ],
+      linhas: linhasRub.map((x) => x.l),
+    },
+  });
+
+  doc.estatisticas = {
+    trabalhadoresBase: folhaBase.length,
+    trabalhadoresAtual: folhaAtual.length,
+    admitidos,
+    desligados,
+    variacaoRelevante,
+    rubricas: mapaRub.size,
+  };
   return doc;
 }
 

@@ -10,6 +10,8 @@ export function formatarValor(v: string | number | null, f?: Formato): string {
     case 'numero':
     case 'quantidade':
       return typeof v === 'number' ? v.toLocaleString('pt-BR', { maximumFractionDigits: 4 }) : String(v);
+    case 'inteiro':
+      return typeof v === 'number' ? Math.round(v).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) : String(v);
     case 'percentual':
       return typeof v === 'number' ? `${(v * 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%` : String(v);
     case 'data': {

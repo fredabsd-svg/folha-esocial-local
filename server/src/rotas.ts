@@ -8,6 +8,21 @@ import { CATALOGO_PUBLICO } from './esocial/catalogo.js';
 import { chaveEmpregador } from './esocial/extrair.js';
 import { resolverSituacoes } from './esocial/resolver.js';
 import { excluirImportacao, importarArquivo, registrarEmpresasDetectadas } from './importacao/importador.js';
+import { extrairCertificadoPfx } from './integracoes/certificado.js';
+import {
+  lerIaCofre,
+  obterCertificadoPublico,
+  obterIaPublica,
+  removerCertificadoCofre,
+  removerIaCofre,
+  salvarCertificadoCofre,
+  salvarIaCofre,
+  type ConfigIaCofre,
+  type TipoProvedorIa,
+} from './integracoes/cofre.js';
+import { auditarRubricasS1010, construirRaioXEmpresa, conversarComCopiloto } from './integracoes/copiloto-dp.js';
+import { monitorEnviosEsocial, sincronizarEmpresaEsocial } from './integracoes/esocial-ws.js';
+import { PRESETS_IA, testarConexaoIa, validarUrlProvedor } from './integracoes/ia-provedores.js';
 import { ErroParametro } from './relatorios/base.js';
 import { definicoes } from './relatorios/registro.js';
 import { excluirTudo, gerarBackup, restaurarBackup, tamanhoDados, validarSenhaBackup } from './servicos/backup.js';
@@ -22,9 +37,10 @@ import {
   listarEmpresas,
   listarTrabalhadores,
   painel,
+  resumoCarteira,
 } from './servicos/consultas.js';
-import { lerArquivoDaPasta, lerConfigPasta, listarPasta, salvarConfigPasta } from './servicos/pasta.js';
-import { exportarDocumento, gerarDocumento, MIME, tabelasEfetivas } from './servicos/relatorios.js';
+import { comLockArquivoPasta, lerArquivoDaPasta, lerConfigPasta, listarPasta, salvarConfigPasta } from './servicos/pasta.js';
+import { exportarDocumento, exportarPacoteCompetencia, gerarDocumento, MIME, tabelasEfetivas } from './servicos/relatorios.js';
 import { log } from './util/log.js';
 import { importarPacoteXsd, listarPacotes, removerPacote, validarPendentes } from './xsd/validador.js';
 
@@ -41,6 +57,13 @@ class ErroHttp extends Error {
 }
 
 const texto = (v: unknown, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : undefined);
+const idValido = (v: unknown): number => {
+  const s = typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
+  if (!/^\d+$/.test(s)) throw new ErroHttp(400, 'Identificador inválido.');
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new ErroHttp(400, 'Identificador inválido.');
+  return n;
+};
 const empresaValida = (e?: string) => {
   if (!e || !/^[12]:[0-9A-Z]{8,14}$/.test(e)) throw new ErroHttp(400, 'Empresa inválida.');
   return e;
@@ -103,7 +126,21 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   app.get('/api/catalogo', async () => CATALOGO_PUBLICO);
 
   // ---------------------------------------------------------------- empresas
-  app.get('/api/empresas', async () => listarEmpresas(db()));
+  app.get('/api/empresas', async () => {
+    const carteira = resumoCarteira(arm());
+    return listarEmpresas(db()).map((e) => {
+      const r = carteira.get(String(e.chave));
+      return {
+        ...e,
+        fechada_ultima: r?.fechada_ultima ?? false,
+        tem_s1010: r?.tem_s1010 ?? false,
+        tem_s2200: r?.tem_s2200 ?? false,
+        xsd_invalidos: r?.xsd_invalidos ?? 0,
+        conflitos: r?.conflitos ?? 0,
+        pendencias_estimadas: r?.pendencias_estimadas ?? 0,
+      };
+    });
+  });
 
   app.post('/api/empresas', async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
@@ -131,7 +168,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.put('/api/empresas/:id', async (req) => {
-    const id = Number((req.params as Q).id);
+    const id = idValido((req.params as Q).id);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const atual = db().prepare('SELECT * FROM empresas WHERE id = ?').get(id) as Record<string, string> | undefined;
     if (!atual) throw new ErroHttp(404, 'Empresa não encontrada.');
@@ -157,20 +194,22 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.delete('/api/empresas/:id', async (req) => {
-    const id = Number((req.params as Q).id);
-    db().prepare('DELETE FROM empresas WHERE id = ?').run(id);
+    const id = idValido((req.params as Q).id);
+    const res = db().prepare('DELETE FROM empresas WHERE id = ?').run(id);
+    if (res.changes === 0) throw new ErroHttp(404, 'Empresa não encontrada.');
     arm().auditar('empresa_cadastro_removido', `id=${id}`);
     return { ok: true };
   });
 
   app.post('/api/empresas/:id/excluir-dados', async (req) => {
-    const id = Number((req.params as Q).id);
+    const id = idValido((req.params as Q).id);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const emp = db().prepare('SELECT chave FROM empresas WHERE id = ?').get(id) as { chave: string } | undefined;
     if (!emp) throw new ErroHttp(404, 'Empresa não encontrada.');
     if (b.confirmacao !== emp.chave) throw new ErroHttp(400, 'Confirmação não confere com a inscrição da empresa.');
     const d = db();
     d.transaction(() => {
+      d.prepare('DELETE FROM conflitos WHERE evento_id IN (SELECT evento_id FROM eventos WHERE emp_chave = ?)').run(emp.chave);
       d.prepare('DELETE FROM recibos WHERE evento_id IN (SELECT evento_id FROM eventos WHERE emp_chave = ?)').run(emp.chave);
       d.prepare('DELETE FROM rubricas_recibo WHERE emp_chave = ?').run(emp.chave);
       d.prepare('DELETE FROM eventos WHERE emp_chave = ?').run(emp.chave);
@@ -181,6 +220,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const rel = d.prepare('SELECT id FROM relatorios_gerados WHERE emp_chave = ?').all(emp.chave) as Array<{ id: number }>;
     for (const r of rel) await arm().removerRelatorio(r.id);
     d.prepare('DELETE FROM relatorios_gerados WHERE emp_chave = ?').run(emp.chave);
+    d.pragma('wal_checkpoint(TRUNCATE)');
     arm().auditar('empresa_dados_excluidos', `empresa=${id}`);
     return { ok: true, observacao: 'Eventos, complementos, solicitações e relatórios da empresa foram excluídos. O histórico e os arquivos originais das importações são mantidos até que as importações sejam excluídas.' };
   });
@@ -191,7 +231,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   app.post('/api/importacoes', async (req) => {
     const { arquivos, campos } = await lerArquivos(req);
     if (!arquivos.length) throw new ErroHttp(400, 'Nenhum arquivo enviado.');
-    const solicitacaoId = campos.solicitacaoId ? Number(campos.solicitacaoId) : null;
+    const solicitacaoId = campos.solicitacaoId ? idValido(campos.solicitacaoId) : null;
     const resultados = [];
     for (const a of arquivos) {
       resultados.push(await importarArquivo(arm(), cfg, { nomeArquivo: a.nome, dados: a.dados, origem: 'upload', solicitacaoId }));
@@ -211,13 +251,13 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   );
 
   app.get('/api/importacoes/:id', async (req) => {
-    const r = detalheImportacao(db(), Number((req.params as Q).id));
+    const r = detalheImportacao(db(), idValido((req.params as Q).id));
     if (!r) throw new ErroHttp(404, 'Importação não encontrada.');
     return r;
   });
 
   app.get('/api/importacoes/:id/original', async (req, reply) => {
-    const imp = db().prepare('SELECT sha256, nome_arquivo, tipo FROM importacoes WHERE id = ?').get(Number((req.params as Q).id)) as
+    const imp = db().prepare('SELECT sha256, nome_arquivo, tipo FROM importacoes WHERE id = ?').get(idValido((req.params as Q).id)) as
       | { sha256: string; nome_arquivo: string; tipo: string }
       | undefined;
     if (!imp) throw new ErroHttp(404, 'Importação não encontrada.');
@@ -225,7 +265,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.delete('/api/importacoes/:id', async (req) => {
-    const ok = await excluirImportacao(arm(), Number((req.params as Q).id));
+    const ok = await excluirImportacao(arm(), idValido((req.params as Q).id));
     if (!ok) throw new ErroHttp(404, 'Importação não encontrada.');
     return { ok: true };
   });
@@ -250,7 +290,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.get('/api/eventos/:id', async (req) => {
-    const r = detalheEvento(db(), Number((req.params as Q).id));
+    const r = detalheEvento(db(), idValido((req.params as Q).id));
     if (!r) throw new ErroHttp(404, 'Evento não encontrado.');
     return r;
   });
@@ -292,6 +332,30 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     }
   });
 
+  app.post('/api/relatorios/pacote', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const empChave = empresaValida(texto(b.empresa, 20));
+    const emp = db().prepare('SELECT chave FROM empresas WHERE chave = ?').get(empChave) as { chave: string } | undefined;
+    const chave = emp?.chave ?? empChave;
+    const competencia = compValida(texto(b.competencia, 10));
+    if (!competencia) throw new ErroHttp(400, 'Informe a competência.');
+    const indApuracao = b.indApuracao === undefined ? undefined : b.indApuracao === '1' || b.indApuracao === '2' ? b.indApuracao : null;
+    if (indApuracao === null) throw new ErroHttp(400, 'Indicador de apuração inválido (use 1 ou 2).');
+    const tipos = Array.isArray(b.tipos) ? b.tipos.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 30) : [];
+    if (!tipos.length) throw new ErroHttp(400, 'Selecione ao menos um relatório para o pacote.');
+    const formato = b.formato === 'pdf' || b.formato === 'xlsx' || b.formato === 'ambos' ? b.formato : null;
+    if (!formato) throw new ErroHttp(400, 'Formato inválido (use pdf, xlsx ou ambos).');
+    const mascararCpf = b.mascararCpf !== undefined ? Boolean(b.mascararCpf) : undefined;
+    try {
+      const r = await exportarPacoteCompetencia(arm(), chave, { competencia, indApuracao, tipos, formato, mascararCpf });
+      arm().auditar('relatorio_pacote_exportado', `comp=${competencia} formato=${formato} tipos=${tipos.length}`);
+      return enviarArquivo(reply, r.buffer, r.nome, r.mime || 'application/zip');
+    } catch (e) {
+      if (e instanceof ErroParametro) throw new ErroHttp(400, e.message);
+      throw e;
+    }
+  });
+
   app.get('/api/relatorios/historico', async (req) => {
     const q = req.query as Q;
     const where = q.empresa ? 'WHERE emp_chave = ?' : '';
@@ -301,15 +365,16 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.get('/api/relatorios/historico/:id/arquivo', async (req, reply) => {
-    const id = Number((req.params as Q).id);
+    const id = idValido((req.params as Q).id);
     const r = db().prepare('SELECT formato, nome_arquivo FROM relatorios_gerados WHERE id = ?').get(id) as { formato: string; nome_arquivo: string } | undefined;
     if (!r) throw new ErroHttp(404, 'Relatório não encontrado.');
     return enviarArquivo(reply, await arm().lerRelatorio(id), r.nome_arquivo, MIME[r.formato]);
   });
 
   app.delete('/api/relatorios/historico/:id', async (req) => {
-    const id = Number((req.params as Q).id);
-    db().prepare('DELETE FROM relatorios_gerados WHERE id = ?').run(id);
+    const id = idValido((req.params as Q).id);
+    const res = db().prepare('DELETE FROM relatorios_gerados WHERE id = ?').run(id);
+    if (res.changes === 0) throw new ErroHttp(404, 'Relatório não encontrado.');
     await arm().removerRelatorio(id);
     return { ok: true };
   });
@@ -336,9 +401,14 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const empresa = empresaValida(q.empresa);
     const competencia = compValida(q.competencia);
     if (!competencia) throw new ErroHttp(400, 'Informe a competência.');
-    const ausentes = gerarDocumento(arm(), 'eventos_ausentes', { empresa, competencia });
-    const diverg = gerarDocumento(arm(), 'divergencias', { empresa, competencia, incluirConferidos: false });
-    return { pendencias: ausentes.pendencias, divergencias: diverg.blocos[0]?.tabela ?? null };
+    try {
+      const ausentes = gerarDocumento(arm(), 'eventos_ausentes', { empresa, competencia });
+      const diverg = gerarDocumento(arm(), 'divergencias', { empresa, competencia, incluirConferidos: false });
+      return { pendencias: ausentes.pendencias, divergencias: diverg.blocos[0]?.tabela ?? null };
+    } catch (e) {
+      if (e instanceof ErroParametro) throw new ErroHttp(400, e.message);
+      throw e;
+    }
   });
 
   // ---------------------------------------------------------------- complementos
@@ -423,7 +493,9 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.delete('/api/complementos/:id', async (req) => {
-    db().prepare('UPDATE complementos SET ativo = 0 WHERE id = ?').run(Number((req.params as Q).id));
+    const id = idValido((req.params as Q).id);
+    const res = db().prepare('UPDATE complementos SET ativo = 0 WHERE id = ? AND ativo = 1').run(id);
+    if (res.changes === 0) throw new ErroHttp(404, 'Complemento não encontrado.');
     return { ok: true };
   });
 
@@ -449,6 +521,9 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       u = new URL(url);
     } catch {
       throw new ErroHttp(400, 'URL inválida.');
+    }
+    if (u.username || u.password) {
+      throw new ErroHttp(400, 'Credenciais na URL não são permitidas.');
     }
     if (u.protocol !== 'https:' || !(u.hostname === 'gov.br' || u.hostname.endsWith('.gov.br'))) {
       throw new ErroHttp(400, 'Somente endereços oficiais https em domínio .gov.br são aceitos.');
@@ -491,17 +566,22 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.put('/api/solicitacoes/:id', async (req) => {
+    const id = idValido((req.params as Q).id);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const status = texto(b.status, 30);
     const validos = ['aguardando_portal', 'solicitado', 'disponivel', 'baixado', 'importado', 'expirado', 'cancelado'];
     if (status && !validos.includes(status)) throw new ErroHttp(400, 'Status inválido.');
-    db().prepare('UPDATE solicitacoes SET status = coalesce(?, status), observacao = coalesce(?, observacao), atualizado_em = ? WHERE id = ?')
-      .run(status ?? null, texto(b.observacao) ?? null, agora(), Number((req.params as Q).id));
+    const res = db()
+      .prepare('UPDATE solicitacoes SET status = coalesce(?, status), observacao = coalesce(?, observacao), atualizado_em = ? WHERE id = ?')
+      .run(status ?? null, texto(b.observacao) ?? null, agora(), id);
+    if (res.changes === 0) throw new ErroHttp(404, 'Solicitação não encontrada.');
     return { ok: true };
   });
 
   app.delete('/api/solicitacoes/:id', async (req) => {
-    db().prepare('DELETE FROM solicitacoes WHERE id = ?').run(Number((req.params as Q).id));
+    const id = idValido((req.params as Q).id);
+    const res = db().prepare('DELETE FROM solicitacoes WHERE id = ?').run(id);
+    if (res.changes === 0) throw new ErroHttp(404, 'Solicitação não encontrada.');
     return { ok: true };
   });
 
@@ -520,12 +600,17 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const b = (req.body ?? {}) as { arquivos?: unknown; solicitacaoId?: unknown };
     const nomes = Array.isArray(b.arquivos) ? b.arquivos.filter((x): x is string => typeof x === 'string').slice(0, 50) : [];
     if (!nomes.length) throw new ErroHttp(400, 'Selecione ao menos um arquivo.');
+    const solicitacaoId = b.solicitacaoId !== undefined && b.solicitacaoId !== null && b.solicitacaoId !== '' ? idValido(b.solicitacaoId) : null;
     const resultados = [];
     for (const nome of nomes) {
-      const dados = await lerArquivoDaPasta(arm(), nome, cfg.maxUploadBytes).catch((e) => {
-        throw new ErroHttp(400, (e as Error).message);
+      const exec = await comLockArquivoPasta(arm(), nome, async () => {
+        const dados = await lerArquivoDaPasta(arm(), nome, cfg.maxUploadBytes).catch((e) => {
+          throw new ErroHttp(400, (e as Error).message);
+        });
+        return importarArquivo(arm(), cfg, { nomeArquivo: nome, dados, origem: 'pasta_monitorada', solicitacaoId });
       });
-      resultados.push(await importarArquivo(arm(), cfg, { nomeArquivo: nome, dados, origem: 'pasta_monitorada', solicitacaoId: b.solicitacaoId ? Number(b.solicitacaoId) : null }));
+      if (!exec.executado) throw new ErroHttp(409, `Arquivo "${nome}" já está em importação.`);
+      resultados.push(exec.resultado);
     }
     aposImportar();
     return resultados;
@@ -550,7 +635,9 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.delete('/api/xsd/:id', async (req) => {
-    await removerPacote(arm(), String((req.params as Q).id));
+    const id = String((req.params as Q).id ?? '');
+    if (!/^pacote-\d+(?:-[a-f0-9]{6})?$/.test(id)) throw new ErroHttp(400, 'Pacote inválido.');
+    await removerPacote(arm(), id);
     db().prepare("UPDATE eventos SET xsd_status = 'nao_validado', xsd_mensagem = NULL").run();
     return { ok: true };
   });
@@ -582,7 +669,23 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   app.put('/api/config/marca', async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const logo = texto(b.logoDataUrl, 700_000);
-    if (logo && !/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(logo)) throw new ErroHttp(400, 'Logotipo deve ser PNG ou JPEG (até ~500 KB).');
+    if (logo) {
+      const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(logo);
+      if (!m) throw new ErroHttp(400, 'Logotipo deve ser PNG ou JPEG (até ~500 KB).');
+      const buf = Buffer.from(m[2], 'base64');
+      const ehPng =
+        m[1] === 'png' &&
+        buf.length >= 8 &&
+        buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+        buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+      const ehJpeg =
+        m[1] === 'jpeg' &&
+        buf.length >= 3 &&
+        buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      if (!ehPng && !ehJpeg) {
+        throw new ErroHttp(400, 'Logotipo inválido: conteúdo não corresponde a um arquivo PNG ou JPEG.');
+      }
+    }
     const marca: Marca = {
       nome: texto(b.nome, 150),
       documento: texto(b.documento, 30),
@@ -645,4 +748,313 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.get('/api/auditoria', async () => db().prepare('SELECT * FROM auditoria ORDER BY id DESC LIMIT 200').all());
+
+  // ---------------------------------------------------------------- integrações: Certificado A1 (Cofre DPAPI)
+  const MAX_CERT_BYTES = 1024 * 1024;
+
+  app.get('/api/integracoes/certificado', async () => obterCertificadoPublico(arm()));
+
+  app.post('/api/integracoes/certificado', async (req) => {
+    const { arquivos, campos } = await lerArquivos(req);
+    if (arquivos.length !== 1) {
+      throw new ErroHttp(400, 'Envie um único arquivo de certificado A1 (.pfx ou .p12).');
+    }
+    const arq = arquivos[0];
+    if (!/\.(pfx|p12)$/i.test(arq.nome)) {
+      throw new ErroHttp(400, 'Formato inválido. Envie um certificado A1 com extensão .pfx ou .p12.');
+    }
+    if (arq.dados.length === 0 || arq.dados.length > MAX_CERT_BYTES) {
+      throw new ErroHttp(400, 'O arquivo do certificado A1 deve ter até 1 MB.');
+    }
+    const passphrase = typeof campos.passphrase === 'string' ? campos.passphrase : '';
+    if (!passphrase) {
+      throw new ErroHttp(400, 'Informe a senha (passphrase) do certificado A1.');
+    }
+    if (passphrase.length > 300) {
+      throw new ErroHttp(400, 'Senha do certificado muito longa.');
+    }
+    const apelido = texto(campos.apelido, 120);
+
+    const meta = await (async () => {
+      try {
+        return await extrairCertificadoPfx(arq.dados, passphrase);
+      } catch (e) {
+        throw new ErroHttp(
+          400,
+          (e as Error).message || 'Não foi possível abrir o certificado A1. Verifique o arquivo .pfx/.p12 e a senha informada.',
+        );
+      }
+    })();
+
+    const pub = await salvarCertificadoCofre(arm(), {
+      apelido: apelido || meta.titular || arq.nome,
+      pfxBase64: arq.dados.toString('base64'),
+      passphrase,
+      titular: meta.titular,
+      ...(meta.documento ? { documento: meta.documento } : {}),
+      emissor: meta.emissor,
+      validoDe: meta.validoDe,
+      validoAte: meta.validoAte,
+      serial: meta.serial,
+      atualizadoEm: agora(),
+    });
+
+    arm().auditar('certificado_a1_salvo');
+    return pub;
+  });
+
+  app.delete('/api/integracoes/certificado', async () => {
+    await removerCertificadoCofre(arm());
+    arm().auditar('certificado_a1_removido');
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- integrações: eSocial Webservice & Monitor
+  const dataIsoOpcional = (v: unknown, rotulo: string) => {
+    const s = texto(v, 30);
+    if (!s) return undefined;
+    if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$/.test(s)) {
+      throw new ErroHttp(400, `${rotulo} inválida (use o formato AAAA-MM-DD).`);
+    }
+    return s;
+  };
+
+  app.post('/api/integracoes/esocial/sincronizar', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const empresa = empresaValida(texto(b.empresa, 20));
+    const ambRaw = texto(b.ambiente, 30);
+    const ambiente: 'producao' | 'restrita' | null =
+      !ambRaw || ambRaw === 'producao' || ambRaw === '1'
+        ? 'producao'
+        : ambRaw === 'restrita' || ambRaw === 'producao_restrita' || ambRaw === '2'
+          ? 'restrita'
+          : null;
+    if (!ambiente) {
+      throw new ErroHttp(400, 'Ambiente inválido (use producao ou restrita).');
+    }
+    const modoRaw = texto(b.modo, 40);
+    if (
+      modoRaw !== 'empresa_nova' &&
+      modoRaw !== 'tabelas' &&
+      modoRaw !== 'periodo' &&
+      modoRaw !== 'trabalhador'
+    ) {
+      throw new ErroHttp(400, 'Modo inválido (use empresa_nova, tabelas, periodo ou trabalhador).');
+    }
+    const modo = modoRaw;
+    const perIni = compValida(texto(b.perIni, 10));
+    const perFim = compValida(texto(b.perFim, 10));
+    const dtIni = dataIsoOpcional(b.dtIni, 'Data inicial');
+    const dtFim = dataIsoOpcional(b.dtFim, 'Data final');
+    const cpfRaw = texto(b.cpfTrab, 20);
+    const cpfTrab = cpfRaw ? cpfRaw.replace(/\D/g, '') : undefined;
+    if (cpfTrab && !/^\d{11}$/.test(cpfTrab)) {
+      throw new ErroHttp(400, 'CPF do trabalhador inválido (informe 11 dígitos).');
+    }
+    let tipos: string[] | undefined;
+    if (b.tipos !== undefined) {
+      if (!Array.isArray(b.tipos)) throw new ErroHttp(400, 'O campo tipos deve ser uma lista de códigos de eventos (ex.: S-1200).');
+      tipos = b.tipos
+        .filter((t): t is string => typeof t === 'string')
+        .map((t) => t.trim().toUpperCase())
+        .filter((t) => /^S-\d{4}$/.test(t))
+        .slice(0, 60);
+    }
+
+    try {
+      const resultado = await sincronizarEmpresaEsocial(arm(), {
+        empresa,
+        ambiente,
+        modo,
+        perIni,
+        perFim,
+        dtIni,
+        dtFim,
+        cpfTrab,
+        tipos,
+      });
+      if (resultado.novosImportados > 0) {
+        aposImportar();
+      }
+      return resultado;
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Não foi possível sincronizar com o webservice do eSocial.');
+    }
+  });
+
+  app.get('/api/integracoes/esocial/monitor', async (req) => {
+    const q = req.query as Q;
+    const empresa = empresaValida(q.empresa);
+    let dias = 90;
+    if (q.dias !== undefined && q.dias !== '') {
+      const s = q.dias.trim();
+      if (!/^\d+$/.test(s)) throw new ErroHttp(400, 'Parâmetro dias inválido.');
+      dias = Number(s);
+      if (!Number.isSafeInteger(dias) || dias < 1 || dias > 3650) {
+        throw new ErroHttp(400, 'Parâmetro dias deve estar entre 1 e 3650.');
+      }
+    }
+    return monitorEnviosEsocial(arm(), empresa, dias);
+  });
+
+  // ---------------------------------------------------------------- conector universal de IA & Copiloto DP
+  const validarUrlIa = (urlRaw: string): string => {
+    try {
+      return validarUrlProvedor(urlRaw);
+    } catch (e) {
+      throw new ErroHttp(400, (e as Error).message || 'URL do provedor de IA inválida.');
+    }
+  };
+
+  const extrairConfigIaBody = async (
+    b: Record<string, unknown>,
+    permitirSentinelaManter: boolean,
+  ): Promise<ConfigIaCofre> => {
+    const presetId = texto(b.presetId, 60) ?? 'custom';
+    const provedorRaw = texto(b.provedor, 40);
+    if (provedorRaw !== 'openai_compat' && provedorRaw !== 'gemini' && provedorRaw !== 'anthropic') {
+      throw new ErroHttp(400, 'Provedor de IA inválido (use openai_compat, gemini ou anthropic).');
+    }
+    const provedor: TipoProvedorIa = provedorRaw;
+    const baseUrlRaw = texto(b.baseUrl, 400);
+    if (!baseUrlRaw) throw new ErroHttp(400, 'Informe a URL base do provedor de IA.');
+    const baseUrl = validarUrlIa(baseUrlRaw);
+    const modelo = texto(b.modelo, 120);
+    if (!modelo) throw new ErroHttp(400, 'Informe o modelo de IA.');
+
+    const chaveInformada = typeof b.chaveApi === 'string' ? b.chaveApi.trim() : '';
+    const manterChave = b.manterChave === true;
+    let chaveApi = chaveInformada;
+    if ((!chaveApi && manterChave) || chaveApi === '__MANTER__') {
+      const atual = await lerIaCofre(arm());
+      if (atual?.chaveApi) {
+        chaveApi = permitirSentinelaManter ? '__MANTER__' : atual.chaveApi;
+      } else {
+        chaveApi = '';
+      }
+    }
+
+    const mascararPii = b.mascararPii === undefined ? true : Boolean(b.mascararPii);
+
+    let temperatura = 0.2;
+    if (b.temperatura !== undefined && b.temperatura !== null && b.temperatura !== '') {
+      const n = Number(b.temperatura);
+      if (!Number.isFinite(n) || n < 0 || n > 2) {
+        throw new ErroHttp(400, 'Temperatura deve estar entre 0 e 2.');
+      }
+      temperatura = n;
+    }
+
+    let maxTokens = 2048;
+    if (b.maxTokens !== undefined && b.maxTokens !== null && b.maxTokens !== '') {
+      const n = Number(b.maxTokens);
+      if (!Number.isSafeInteger(n) || n < 64 || n > 128000) {
+        throw new ErroHttp(400, 'maxTokens deve ser um inteiro entre 64 e 128000.');
+      }
+      maxTokens = n;
+    }
+
+    return {
+      presetId,
+      provedor,
+      baseUrl,
+      modelo,
+      chaveApi,
+      mascararPii,
+      temperatura,
+      maxTokens,
+      atualizadoEm: agora(),
+    };
+  };
+
+  app.get('/api/copiloto/config', async () => ({
+    config: await obterIaPublica(arm()),
+    presets: PRESETS_IA,
+  }));
+
+  app.put('/api/copiloto/config', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const cfgIa = await extrairConfigIaBody(b, true);
+    await salvarIaCofre(arm(), cfgIa);
+    arm().auditar('copiloto_ia_configurado', `provedor=${cfgIa.provedor} preset=${cfgIa.presetId} modelo=${cfgIa.modelo}`);
+    return await obterIaPublica(arm());
+  });
+
+  app.delete('/api/copiloto/config', async () => {
+    await removerIaCofre(arm());
+    arm().auditar('copiloto_ia_removido');
+    return { ok: true };
+  });
+
+  app.post('/api/copiloto/testar', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const temConfigTemporaria = Boolean(b.provedor || b.baseUrl || b.modelo);
+    let cfgIa: ConfigIaCofre | null;
+    if (temConfigTemporaria) {
+      cfgIa = await extrairConfigIaBody(b, false);
+    } else {
+      cfgIa = await lerIaCofre(arm());
+      if (!cfgIa) {
+        throw new ErroHttp(400, 'Nenhuma configuração de IA salva no cofre. Configure um provedor antes de testar.');
+      }
+    }
+    try {
+      return await testarConexaoIa(cfgIa);
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Falha ao testar conexão com o provedor de IA.');
+    }
+  });
+
+  app.get('/api/copiloto/raio-x', async (req) => {
+    const q = req.query as Q;
+    return construirRaioXEmpresa(arm(), empresaValida(q.empresa), tabelasEfetivas(arm()));
+  });
+
+  app.get('/api/copiloto/rubricas-auditoria', async (req) => {
+    const q = req.query as Q;
+    return auditarRubricasS1010(arm(), empresaValida(q.empresa));
+  });
+
+  app.post('/api/copiloto/chat', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const empresa = empresaValida(texto(b.empresa, 20));
+    const competencia = compValida(texto(b.competencia, 10));
+    const modoRaioX = b.modoRaioX === undefined ? undefined : Boolean(b.modoRaioX);
+    const msgsBrutas = Array.isArray(b.mensagens) ? (b.mensagens as Array<Record<string, unknown>>) : [];
+    if (!msgsBrutas.length && !modoRaioX) {
+      throw new ErroHttp(400, 'Envie ao menos uma mensagem para o Copiloto.');
+    }
+    const mensagens = msgsBrutas.slice(-50).map((m) => {
+      const role = m?.role;
+      if (role !== 'user' && role !== 'assistant') {
+        throw new ErroHttp(400, 'Papel de mensagem inválido (use user ou assistant).');
+      }
+      const content = typeof m?.content === 'string' ? m.content.trim().slice(0, 16_000) : '';
+      if (!content) throw new ErroHttp(400, 'Mensagem vazia não é permitida.');
+      return { role, content } as { role: 'user' | 'assistant'; content: string };
+    });
+
+    try {
+      const r = await conversarComCopiloto(arm(), tabelasEfetivas(arm()), {
+        empresa,
+        competencia,
+        mensagens,
+        modoRaioX,
+      });
+      return {
+        resposta: r.resposta,
+        ferramentasUsadas: r.ferramentasUsadas,
+        acoesSugeridas: r.acoesSugeridas,
+        mascaradoPii: r.mascarouPii,
+        mascarouPii: r.mascarouPii,
+        provedor: r.provedor,
+        modelo: r.modelo,
+      };
+    } catch (e) {
+      if (e instanceof ErroHttp) throw e;
+      throw new ErroHttp(400, (e as Error).message || 'Não foi possível concluir a conversa com o Copiloto.');
+    }
+  });
 }

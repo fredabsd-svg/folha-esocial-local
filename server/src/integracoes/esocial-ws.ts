@@ -1,0 +1,1202 @@
+/**
+ * Conector oficial do WebService de Download do eSocial (SOAP 1.1 + mTLS A1 + XMLDSig)
+ * e Monitor "O que subiu para o eSocial".
+ *
+ * Implementa:
+ * - Consultas de identificadores (Empregador, Tabelas e Trabalhador)
+ * - Fatiamento automático em janelas de até 30 dias respeitando margem oficial de 65 min
+ * - Solicitação de download em lotes de até 50 eventos por chamada
+ * - Deduplicação contra a tabela local `eventos` e importação integrada via `importarArquivo`
+ * - Monitor "O que subiu para o eSocial" (funciona com XMLs sincronizados ou importados)
+ */
+import https from 'node:https';
+import type { Armazenamento } from '../db/armazenamento.js';
+import { CODIGO_PARA_TAG, EVENTOS } from '../esocial/catalogo.js';
+import { importarArquivo } from '../importacao/importador.js';
+import { log } from '../util/log.js';
+import { acharNo, LIMITES_XML_PADRAO, parseXml, serializar, texto, type XNode } from '../xml/arvore.js';
+import { LIMITES_ZIP_PADRAO } from '../xml/zip.js';
+import { assinarXmlEsocial, extrairCertificadoPfx } from './certificado.js';
+import { lerCertificadoCofre, type CertificadoCofre } from './cofre.js';
+
+export type AmbienteEsocial = 'producao' | 'restrita';
+
+export const ENDPOINTS_ESOCIAL = {
+  producao: {
+    consultarIdentificadores:
+      'https://webservices.download.esocial.gov.br/servicos/empregador/dwlcirurgico/WsConsultarIdentificadoresEventos.svc',
+    solicitarDownload:
+      'https://webservices.download.esocial.gov.br/servicos/empregador/dwlcirurgico/WsSolicitarDownloadEventos.svc',
+  },
+  restrita: {
+    consultarIdentificadores:
+      'https://webservices.producaorestrita.esocial.gov.br/servicos/empregador/dwlcirurgico/WsConsultarIdentificadoresEventos.svc',
+    solicitarDownload:
+      'https://webservices.producaorestrita.esocial.gov.br/servicos/empregador/dwlcirurgico/WsSolicitarDownloadEventos.svc',
+  },
+} as const;
+
+const NS_CONSULTA_SERVICO =
+  'http://www.esocial.gov.br/servicos/empregador/consulta/identificadores-eventos/v1_0_0';
+const NS_DOWNLOAD_SERVICO =
+  'http://www.esocial.gov.br/servicos/empregador/download/solicitacao/v1_0_0';
+
+const NS_SCHEMA_EMPREGADOR =
+  'http://www.esocial.gov.br/schema/consulta/identificadores-eventos/empregador/v1_0_0';
+const NS_SCHEMA_TABELA =
+  'http://www.esocial.gov.br/schema/consulta/identificadores-eventos/tabela/v1_0_0';
+const NS_SCHEMA_TRABALHADOR =
+  'http://www.esocial.gov.br/schema/consulta/identificadores-eventos/trabalhador/v1_0_0';
+const NS_SCHEMA_DOWNLOAD_ID =
+  'http://www.esocial.gov.br/schema/download/solicitacao/id/v1_0_0';
+const NS_SCHEMA_DOWNLOAD_RECIBO =
+  'http://www.esocial.gov.br/schema/download/solicitacao/nrRecibo/v1_0_0';
+const NS_RETORNO_PROCESSAMENTO =
+  'http://www.esocial.gov.br/schema/download/retornoProcessamento/v1_0_0';
+
+const MAX_DIAS_JANELA_MS = 30 * 86_400_000;
+const MARGEM_MINUTOS_ESOCIAL_MS = 65 * 60 * 1000;
+const TAMANHO_LOTE_DOWNLOAD = 50;
+
+const TIPOS_TABELA_PADRAO = ['S-1000', 'S-1005', 'S-1010', 'S-1020'];
+const TIPOS_EMPREGADOR_PADRAO = ['S-1299', 'S-1298', 'S-5011', 'S-5012', 'S-5013'];
+
+// ---------------------------------------------------------------------------
+// Utilitários de data/XML
+// ---------------------------------------------------------------------------
+
+function escXml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function normalizarNrInsc(tpInsc: '1' | '2', nrInsc: string): string {
+  const digitos = nrInsc.replace(/\D/g, '');
+  if (tpInsc === '1' && digitos.length === 14) {
+    return digitos.slice(0, 8);
+  }
+  return digitos;
+}
+
+function parseDataHoraUtc(valor: string, fimDoDia: boolean): number {
+  const s = valor.trim();
+  const mData = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (mData) {
+    return Date.UTC(
+      Number(mData[1]),
+      Number(mData[2]) - 1,
+      Number(mData[3]),
+      fimDoDia ? 23 : 0,
+      fimDoDia ? 59 : 0,
+      fimDoDia ? 59 : 0,
+    );
+  }
+  const mIsoSemTz = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (mIsoSemTz) {
+    return Date.UTC(
+      Number(mIsoSemTz[1]),
+      Number(mIsoSemTz[2]) - 1,
+      Number(mIsoSemTz[3]),
+      Number(mIsoSemTz[4]),
+      Number(mIsoSemTz[5]),
+      Number(mIsoSemTz[6] ?? '0'),
+    );
+  }
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Data/hora inválida: "${valor}".`);
+  }
+  return ms;
+}
+
+function formatarDataHoraEsocial(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` +
+    `T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
+  );
+}
+
+/**
+ * Fatia um intervalo em janelas de no máximo 30 dias e limita `dtFim` a no máximo
+ * `agora - 65 minutos`, conforme exigência oficial do WebService do eSocial.
+ */
+export function fatiarJanelas30Dias(
+  dtIni: string,
+  dtFim: string,
+  agora: Date = new Date(),
+): Array<{ dtIni: string; dtFim: string }> {
+  const iniMs = parseDataHoraUtc(dtIni, false);
+  const fimSolicitadoMs = parseDataHoraUtc(dtFim, true);
+  const limiteMs = Math.floor((agora.getTime() - MARGEM_MINUTOS_ESOCIAL_MS) / 1000) * 1000;
+  const fimMs = Math.min(fimSolicitadoMs, limiteMs);
+
+  if (iniMs > fimMs) return [];
+
+  const janelas: Array<{ dtIni: string; dtFim: string }> = [];
+  let cursor = iniMs;
+  while (cursor <= fimMs) {
+    const blocoFim = Math.min(fimMs, cursor + MAX_DIAS_JANELA_MS - 1000);
+    janelas.push({
+      dtIni: formatarDataHoraEsocial(cursor),
+      dtFim: formatarDataHoraEsocial(blocoFim),
+    });
+    cursor = blocoFim + 1000;
+  }
+  return janelas;
+}
+
+// ---------------------------------------------------------------------------
+// Builders de XML de consulta, download e envelope SOAP
+// ---------------------------------------------------------------------------
+
+export function montarXmlConsultaEmpregador(params: {
+  tpInsc: '1' | '2';
+  nrInsc: string;
+  tpEvt: string;
+  perApur: string;
+}): string {
+  const nr = normalizarNrInsc(params.tpInsc, params.nrInsc);
+  return (
+    `<eSocial xmlns="${NS_SCHEMA_EMPREGADOR}">` +
+    `<consultaIdentificadoresEvts>` +
+    `<ideEmpregador><tpInsc>${escXml(params.tpInsc)}</tpInsc><nrInsc>${escXml(nr)}</nrInsc></ideEmpregador>` +
+    `<consultaEvtsEmpregador><tpEvt>${escXml(params.tpEvt)}</tpEvt><perApur>${escXml(params.perApur)}</perApur></consultaEvtsEmpregador>` +
+    `</consultaIdentificadoresEvts>` +
+    `</eSocial>`
+  );
+}
+
+export function montarXmlConsultaTabela(params: {
+  tpInsc: '1' | '2';
+  nrInsc: string;
+  tpEvt: string;
+  dtIni?: string;
+  dtFim?: string;
+  chEvt?: string;
+}): string {
+  const nr = normalizarNrInsc(params.tpInsc, params.nrInsc);
+  let corpo = `<tpEvt>${escXml(params.tpEvt)}</tpEvt>`;
+  if (params.chEvt) corpo += `<chEvt>${escXml(params.chEvt)}</chEvt>`;
+  if (params.dtIni) corpo += `<dtIni>${escXml(params.dtIni)}</dtIni>`;
+  if (params.dtFim) corpo += `<dtFim>${escXml(params.dtFim)}</dtFim>`;
+  return (
+    `<eSocial xmlns="${NS_SCHEMA_TABELA}">` +
+    `<consultaIdentificadoresEvts>` +
+    `<ideEmpregador><tpInsc>${escXml(params.tpInsc)}</tpInsc><nrInsc>${escXml(nr)}</nrInsc></ideEmpregador>` +
+    `<consultaEvtsTabela>${corpo}</consultaEvtsTabela>` +
+    `</consultaIdentificadoresEvts>` +
+    `</eSocial>`
+  );
+}
+
+export function montarXmlConsultaTrabalhador(params: {
+  tpInsc: '1' | '2';
+  nrInsc: string;
+  cpfTrab: string;
+  dtIni: string;
+  dtFim: string;
+}): string {
+  const nr = normalizarNrInsc(params.tpInsc, params.nrInsc);
+  const cpf = params.cpfTrab.replace(/\D/g, '');
+  return (
+    `<eSocial xmlns="${NS_SCHEMA_TRABALHADOR}">` +
+    `<consultaIdentificadoresEvts>` +
+    `<ideEmpregador><tpInsc>${escXml(params.tpInsc)}</tpInsc><nrInsc>${escXml(nr)}</nrInsc></ideEmpregador>` +
+    `<consultaEvtsTrabalhador>` +
+    `<cpfTrab>${escXml(cpf)}</cpfTrab>` +
+    `<dtIni>${escXml(params.dtIni)}</dtIni>` +
+    `<dtFim>${escXml(params.dtFim)}</dtFim>` +
+    `</consultaEvtsTrabalhador>` +
+    `</consultaIdentificadoresEvts>` +
+    `</eSocial>`
+  );
+}
+
+export function montarXmlDownloadPorId(params: {
+  tpInsc: '1' | '2';
+  nrInsc: string;
+  ids: string[];
+}): string {
+  const nr = normalizarNrInsc(params.tpInsc, params.nrInsc);
+  const tagsIds = params.ids.map((id) => `<id>${escXml(id.trim())}</id>`).join('');
+  return (
+    `<eSocial xmlns="${NS_SCHEMA_DOWNLOAD_ID}">` +
+    `<download>` +
+    `<ideEmpregador><tpInsc>${escXml(params.tpInsc)}</tpInsc><nrInsc>${escXml(nr)}</nrInsc></ideEmpregador>` +
+    `<solicDownloadEvtsPorId>${tagsIds}</solicDownloadEvtsPorId>` +
+    `</download>` +
+    `</eSocial>`
+  );
+}
+
+export function montarXmlDownloadPorRecibo(params: {
+  tpInsc: '1' | '2';
+  nrInsc: string;
+  recibos: string[];
+}): string {
+  const nr = normalizarNrInsc(params.tpInsc, params.nrInsc);
+  const tagsRecibos = params.recibos.map((r) => `<nrRec>${escXml(r.trim())}</nrRec>`).join('');
+  return (
+    `<eSocial xmlns="${NS_SCHEMA_DOWNLOAD_RECIBO}">` +
+    `<download>` +
+    `<ideEmpregador><tpInsc>${escXml(params.tpInsc)}</tpInsc><nrInsc>${escXml(nr)}</nrInsc></ideEmpregador>` +
+    `<solicDownloadEventosPorNrRecibo>${tagsRecibos}</solicDownloadEventosPorNrRecibo>` +
+    `</download>` +
+    `</eSocial>`
+  );
+}
+
+export function montarEnvelopeSoap(
+  metodo: string,
+  namespaceServico: string,
+  tagParametro: string,
+  xmlAssinado: string,
+): string {
+  const corpoXml = xmlAssinado.replace(/^\uFEFF/, '').replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '').trim();
+  return (
+    `<?xml version="1.0" encoding="utf-8"?>` +
+    `<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:v1="${escXml(namespaceServico)}">` +
+    `<soapenv:Header/>` +
+    `<soapenv:Body>` +
+    `<v1:${metodo}>` +
+    `<v1:${tagParametro}>${corpoXml}</v1:${tagParametro}>` +
+    `</v1:${metodo}>` +
+    `</soapenv:Body>` +
+    `</soapenv:Envelope>`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Parsers das respostas SOAP do eSocial
+// ---------------------------------------------------------------------------
+
+function coletarNosPorNome(no: XNode, nome: string, out: XNode[] = []): XNode[] {
+  if (no.n === nome) out.push(no);
+  for (const f of no.c ?? []) coletarNosPorNome(f, nome, out);
+  return out;
+}
+
+function extrairFault(raiz: XNode): { cdResposta: string; descResposta: string } | null {
+  const fault = acharNo(raiz, (n) => n.n === 'Fault');
+  if (!fault) return null;
+  const code = texto(fault, 'faultcode') ?? texto(fault, 'Code/Value') ?? 'SOAP_FAULT';
+  const msg =
+    texto(fault, 'faultstring') ??
+    texto(fault, 'Reason/Text') ??
+    'Falha SOAP retornada pelo servidor do eSocial.';
+  return { cdResposta: code, descResposta: msg };
+}
+
+export function extrairRespostaConsulta(xmlResposta: string): {
+  cdResposta: string;
+  descResposta: string;
+  qtdeTotal: number;
+  itens: Array<{ id: string; nrRec?: string }>;
+} {
+  const raiz = parseXml(xmlResposta);
+  const fault = extrairFault(raiz);
+  if (fault) {
+    return { ...fault, qtdeTotal: 0, itens: [] };
+  }
+
+  const retorno = acharNo(raiz, (n) => n.n === 'retornoConsultaIdentificadoresEvts') ?? raiz;
+  const statusNo = acharNo(retorno, (n) => n.n === 'status');
+  const cdResposta = texto(statusNo, 'cdResposta') ?? '';
+  const descResposta = texto(statusNo, 'descResposta') ?? '';
+
+  const blocoIds = acharNo(retorno, (n) => n.n === 'retornoIdentificadoresEvts');
+  const nosIdent = [
+    ...coletarNosPorNome(blocoIds ?? retorno, 'identificador'),
+    ...coletarNosPorNome(blocoIds ?? retorno, 'identificadorEvt'),
+  ];
+
+  const vistos = new Set<string>();
+  const itens: Array<{ id: string; nrRec?: string }> = [];
+  for (const ident of nosIdent) {
+    const id = texto(ident, 'id')?.trim();
+    if (!id || vistos.has(id)) continue;
+    vistos.add(id);
+    const nrRec = texto(ident, 'nrRec')?.trim();
+    itens.push(nrRec ? { id, nrRec } : { id });
+  }
+
+  const qtdeDeclarada = Number(texto(blocoIds, 'qtdeTotEvtsConsulta'));
+  const qtdeTotal = Number.isFinite(qtdeDeclarada) && qtdeDeclarada >= 0 ? qtdeDeclarada : itens.length;
+
+  return { cdResposta, descResposta, qtdeTotal, itens };
+}
+
+function extrairIdEvento(no: XNode): string | undefined {
+  const evt = acharNo(no, (n) => /^evt[A-Z]/.test(n.n) && Boolean(n.a?.Id));
+  return evt?.a?.Id;
+}
+
+export function extrairXmlsDownload(xmlResposta: string): {
+  cdResposta: string;
+  descResposta: string;
+  arquivos: Array<{ nome: string; xml: string }>;
+} {
+  const raiz = parseXml(xmlResposta);
+  const fault = extrairFault(raiz);
+  if (fault) {
+    return { ...fault, arquivos: [] };
+  }
+
+  const retorno =
+    acharNo(raiz, (n) => n.n === 'retornoSolicitacaoDownloadEvento') ??
+    acharNo(raiz, (n) => n.n === 'retornoProcessamentoDownload') ??
+    raiz;
+
+  const statusTopo = retorno.c?.find((f) => f.n === 'status') ?? acharNo(retorno, (n) => n.n === 'status');
+  const cdResposta = texto(statusTopo, 'cdResposta') ?? '';
+  const descResposta = texto(statusTopo, 'descResposta') ?? '';
+
+  const arquivos: Array<{ nome: string; xml: string }> = [];
+  let nosArquivo = coletarNosPorNome(retorno, 'arquivo');
+  if (!nosArquivo.length) {
+    // Variante sem o invólucro <arquivo>: cada <evento> traz o XML do evento e, ao lado, o <recibo>.
+    nosArquivo = coletarNosPorNome(retorno, 'evento').map((ev) => {
+      const filhos = (ev.c ?? []).filter((f) => f.n !== 'recibo');
+      const recibo = (ev.c ?? []).find((f) => f.n === 'recibo');
+      const evento: XNode = { ...ev, c: filhos };
+      return { n: 'arquivo', c: recibo ? [evento, recibo] : [evento] } as XNode;
+    });
+  }
+
+  let seq = 0;
+  for (const arq of nosArquivo) {
+    const evNo = arq.c?.find((f) => f.n === 'evento');
+    const recNo = arq.c?.find((f) => f.n === 'recibo');
+    const procNo = arq.c?.find((f) => f.n === 'retornoProcessamentoDownload');
+    const esocialDireto = arq.c?.find((f) => f.n === 'eSocial');
+
+    if (evNo) {
+      seq++;
+      const eventoId = extrairIdEvento(evNo) ?? `evento-${seq}`;
+      const nome = `${eventoId.replace(/[^A-Za-z0-9._-]/g, '_')}.xml`;
+      const xml =
+        `<eSocial xmlns="${NS_RETORNO_PROCESSAMENTO}">` +
+        `<retornoProcessamentoDownload>` +
+        serializar(evNo) +
+        (recNo ? serializar(recNo) : '') +
+        `</retornoProcessamentoDownload>` +
+        `</eSocial>`;
+      arquivos.push({ nome, xml });
+    } else if (procNo) {
+      seq++;
+      const eventoId = extrairIdEvento(procNo) ?? `evento-${seq}`;
+      const nome = `${eventoId.replace(/[^A-Za-z0-9._-]/g, '_')}.xml`;
+      const xml = `<eSocial xmlns="${NS_RETORNO_PROCESSAMENTO}">${serializar(procNo)}</eSocial>`;
+      arquivos.push({ nome, xml });
+    } else if (esocialDireto) {
+      seq++;
+      const eventoId = extrairIdEvento(esocialDireto) ?? `evento-${seq}`;
+      const nome = `${eventoId.replace(/[^A-Za-z0-9._-]/g, '_')}.xml`;
+      arquivos.push({ nome, xml: serializar(esocialDireto) });
+    }
+  }
+
+  return { cdResposta, descResposta, arquivos };
+}
+
+// ---------------------------------------------------------------------------
+// Cliente HTTPS mTLS oficial do eSocial
+// ---------------------------------------------------------------------------
+
+async function enviarSoapEsocial(
+  urlStr: string,
+  soapAction: string,
+  envelope: string,
+  cert: Pick<CertificadoCofre, 'pfxBase64' | 'passphrase'>,
+): Promise<string> {
+  const url = new URL(urlStr);
+  const body = Buffer.from(envelope, 'utf8');
+  const pfx = Buffer.from(cert.pfxBase64, 'base64');
+
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || 443,
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        pfx,
+        passphrase: cert.passphrase,
+        rejectUnauthorized: true,
+        timeout: 30_000,
+        headers: {
+          'Content-Type': 'text/xml; charset=utf-8',
+          SOAPAction: `"${soapAction}"`,
+          'Content-Length': body.length,
+          'User-Agent': 'FolhaESocialLocal/1.0',
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const resposta = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode ?? 0;
+          if (status >= 200 && status < 300) {
+            resolve(resposta);
+            return;
+          }
+          // Respostas 500 de SOAP frequentemente carregam <soap:Fault> estruturado
+          if (resposta.includes('Envelope') && resposta.includes('Fault')) {
+            resolve(resposta);
+            return;
+          }
+          reject(new Error(`HTTP ${status} retornado pelo WebService do eSocial.`));
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tempo esgotado (30s) na comunicação com o WebService do eSocial.'));
+    });
+
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      const msg = err.message || String(err);
+      if (/UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT|CERT_HAS_EXPIRED/i.test(msg)) {
+        reject(new Error(`Falha na validação TLS do servidor do eSocial: ${msg}`));
+        return;
+      }
+      if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT/i.test(msg)) {
+        reject(new Error(`Não foi possível conectar ao WebService do eSocial (${err.code ?? 'rede'}).`));
+        return;
+      }
+      reject(new Error(`Erro mTLS ao comunicar com o eSocial: ${msg}`));
+    });
+
+    req.write(body);
+    req.end();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Empacotador ZIP (STORE, sem compressão, 100% nativo) para importação atômica
+// ---------------------------------------------------------------------------
+
+const TABELA_CRC32 = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = TABELA_CRC32[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function criarZipEmMemoria(arquivos: Array<{ nome: string; dados: Buffer }>): Buffer {
+  const locais: Buffer[] = [];
+  const centrais: Buffer[] = [];
+  let offset = 0;
+
+  for (const arq of arquivos) {
+    const nomeBuf = Buffer.from(arq.nome, 'utf8');
+    const dados = arq.dados;
+    const crc = crc32(dados);
+
+    const local = Buffer.alloc(30 + nomeBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4); // version needed
+    local.writeUInt16LE(0x0800, 6); // UTF-8
+    local.writeUInt16LE(0, 8); // method STORE
+    local.writeUInt16LE(0, 10); // mod time
+    local.writeUInt16LE(0, 12); // mod date
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dados.length, 18);
+    local.writeUInt32LE(dados.length, 22);
+    local.writeUInt16LE(nomeBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nomeBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nomeBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dados.length, 20);
+    central.writeUInt32LE(dados.length, 24);
+    central.writeUInt16LE(nomeBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nomeBuf.copy(central, 46);
+
+    locais.push(local, dados);
+    centrais.push(central);
+    offset += local.length + dados.length;
+  }
+
+  const centralBuf = Buffer.concat(centrais);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(arquivos.length, 8);
+  eocd.writeUInt16LE(arquivos.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...locais, centralBuf, eocd]);
+}
+
+// ---------------------------------------------------------------------------
+// Orquestrador de sincronização com o eSocial
+// ---------------------------------------------------------------------------
+
+export interface OpcoesSincronizacao {
+  empresa: string;
+  ambiente?: AmbienteEsocial;
+  modo: 'empresa_nova' | 'tabelas' | 'periodo' | 'trabalhador';
+  perIni?: string;
+  perFim?: string;
+  dtIni?: string;
+  dtFim?: string;
+  cpfTrab?: string;
+  tipos?: string[];
+}
+
+export interface ResultadoSincronizacao {
+  ok: boolean;
+  ambiente: AmbienteEsocial;
+  modo: string;
+  consultados: number;
+  jaExistentes: number;
+  baixados: number;
+  novosImportados: number;
+  importacaoId?: number;
+  etapas: Array<{ etapa: string; status: 'ok' | 'aviso' | 'erro'; detalhe: string; quantidade: number }>;
+  erros: string[];
+}
+
+function interpretarEmpresa(empresa: string): { tpInsc: '1' | '2'; nrInsc: string; empChave: string } {
+  const limpa = empresa.trim();
+  const m = /^([12]):(\d{8,14})$/.exec(limpa);
+  if (m) {
+    const tpInsc = m[1] as '1' | '2';
+    const nrInsc = normalizarNrInsc(tpInsc, m[2]);
+    return { tpInsc, nrInsc, empChave: `${tpInsc}:${nrInsc}` };
+  }
+  const digitos = limpa.replace(/\D/g, '');
+  if (digitos.length === 14 || digitos.length === 8) {
+    const nrInsc = digitos.slice(0, 8);
+    return { tpInsc: '1', nrInsc, empChave: `1:${nrInsc}` };
+  }
+  if (digitos.length === 11) {
+    return { tpInsc: '2', nrInsc: digitos, empChave: `2:${digitos}` };
+  }
+  throw new Error(`Identificador de empresa inválido: "${empresa}". Use o formato "1:12345678" ou CNPJ/CPF.`);
+}
+
+function listarCompetencias(perIni?: string, perFim?: string): string[] {
+  const agora = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const fimPadrao = `${agora.getUTCFullYear()}-${pad(agora.getUTCMonth() + 1)}`;
+  const dIniPadrao = new Date(Date.UTC(agora.getUTCFullYear(), agora.getUTCMonth() - 2, 1));
+  const iniPadrao = `${dIniPadrao.getUTCFullYear()}-${pad(dIniPadrao.getUTCMonth() + 1)}`;
+
+  const ini = perIni && /^\d{4}-\d{2}$/.test(perIni) ? perIni : iniPadrao;
+  const fim = perFim && /^\d{4}-\d{2}$/.test(perFim) ? perFim : perIni && /^\d{4}-\d{2}$/.test(perIni) ? perIni : fimPadrao;
+
+  const [y1, m1] = ini.split('-').map(Number);
+  const [y2, m2] = fim.split('-').map(Number);
+  const out: string[] = [];
+  let y = y1;
+  let m = m1;
+  let limite = 0;
+  while ((y < y2 || (y === y2 && m <= m2)) && limite < 60) {
+    out.push(`${y}-${pad(m)}`);
+    m++;
+    if (m > 12) {
+      m = 1;
+      y++;
+    }
+    limite++;
+  }
+  return out;
+}
+
+function consultarIdsExistentes(arm: Armazenamento, ids: string[]): Set<string> {
+  const existentes = new Set<string>();
+  const tamanhoChunk = 400;
+  for (let i = 0; i < ids.length; i += tamanhoChunk) {
+    const lote = ids.slice(i, i + tamanhoChunk);
+    const placeholders = lote.map(() => '?').join(',');
+    const linhas = arm.db
+      .prepare(`SELECT evento_id FROM eventos WHERE evento_id IN (${placeholders})`)
+      .all(...lote) as Array<{ evento_id: string }>;
+    for (const l of linhas) existentes.add(l.evento_id);
+  }
+  return existentes;
+}
+
+function ehSucessoEsocial(cdResposta: string): boolean {
+  return cdResposta === '200' || cdResposta === '201' || cdResposta === '202';
+}
+
+export async function sincronizarEmpresaEsocial(
+  arm: Armazenamento,
+  opcoes: OpcoesSincronizacao,
+): Promise<ResultadoSincronizacao> {
+  const ambiente: AmbienteEsocial = opcoes.ambiente ?? 'producao';
+  const etapas: ResultadoSincronizacao['etapas'] = [];
+  const erros: string[] = [];
+
+  const resultadoErro = (msg: string, etapa = 'validacao'): ResultadoSincronizacao => {
+    etapas.push({ etapa, status: 'erro', detalhe: msg, quantidade: 0 });
+    erros.push(msg);
+    return {
+      ok: false,
+      ambiente,
+      modo: opcoes.modo,
+      consultados: 0,
+      jaExistentes: 0,
+      baixados: 0,
+      novosImportados: 0,
+      etapas,
+      erros,
+    };
+  };
+
+  let emp: { tpInsc: '1' | '2'; nrInsc: string; empChave: string };
+  try {
+    emp = interpretarEmpresa(opcoes.empresa);
+  } catch (e) {
+    return resultadoErro((e as Error).message);
+  }
+
+  const certCofre = await lerCertificadoCofre(arm);
+  if (!certCofre) {
+    return resultadoErro(
+      'Nenhum certificado digital A1 configurado no cofre local. Cadastre o certificado antes de sincronizar.',
+      'certificado',
+    );
+  }
+
+  const ateMs = Date.parse(certCofre.validoAte);
+  if (!Number.isFinite(ateMs) || ateMs < Date.now()) {
+    return resultadoErro(
+      `O certificado digital A1 (${certCofre.apelido || certCofre.titular}) está vencido.`,
+      'certificado',
+    );
+  }
+
+  let certInfo: Awaited<ReturnType<typeof extrairCertificadoPfx>>;
+  try {
+    certInfo = await extrairCertificadoPfx(Buffer.from(certCofre.pfxBase64, 'base64'), certCofre.passphrase);
+    etapas.push({
+      etapa: 'certificado',
+      status: 'ok',
+      detalhe: `Certificado A1 válido carregado (${certInfo.titular}).`,
+      quantidade: 1,
+    });
+  } catch (e) {
+    return resultadoErro(`Falha ao carregar o certificado digital A1: ${(e as Error).message}`, 'certificado');
+  }
+
+  const urls = ENDPOINTS_ESOCIAL[ambiente];
+  const idsEncontrados = new Set<string>();
+
+  const consultarSoap = async (
+    metodo: string,
+    tagParametro: string,
+    xmlSemAssinatura: string,
+  ): Promise<{ ok: boolean; qtd: number; aviso?: string; erro?: string }> => {
+    try {
+      const assinado = assinarXmlEsocial(xmlSemAssinatura, certInfo.chavePrivadaPem, certInfo.certDerBase64);
+      const envelope = montarEnvelopeSoap(metodo, NS_CONSULTA_SERVICO, tagParametro, assinado);
+      const soapAction = `${NS_CONSULTA_SERVICO}/ServicoConsultarIdentificadoresEventos/${metodo}`;
+      const respostaXml = await enviarSoapEsocial(urls.consultarIdentificadores, soapAction, envelope, certCofre);
+      const parsed = extrairRespostaConsulta(respostaXml);
+
+      if (ehSucessoEsocial(parsed.cdResposta)) {
+        for (const item of parsed.itens) idsEncontrados.add(item.id);
+        return { ok: true, qtd: parsed.itens.length };
+      }
+      if (parsed.cdResposta === '204' || parsed.cdResposta === '404' || /nenhum evento/i.test(parsed.descResposta)) {
+        return { ok: true, qtd: 0, aviso: parsed.descResposta || 'Nenhum evento encontrado.' };
+      }
+      return {
+        ok: false,
+        qtd: 0,
+        erro: `[${parsed.cdResposta || 'ERRO'}] ${parsed.descResposta || 'Falha na consulta ao eSocial.'}`,
+      };
+    } catch (e) {
+      return { ok: false, qtd: 0, erro: (e as Error).message };
+    }
+  };
+
+  // 1. Consulta de tabelas
+  if (opcoes.modo === 'tabelas' || opcoes.modo === 'empresa_nova') {
+    const tiposTab =
+      opcoes.tipos?.filter((t) => t.startsWith('S-10'))?.length
+        ? opcoes.tipos.filter((t) => t.startsWith('S-10'))
+        : TIPOS_TABELA_PADRAO;
+    let totalTab = 0;
+    let errosTab = 0;
+    for (const tpEvt of tiposTab) {
+      const xml = montarXmlConsultaTabela({
+        tpInsc: emp.tpInsc,
+        nrInsc: emp.nrInsc,
+        tpEvt,
+        dtIni: opcoes.dtIni,
+        dtFim: opcoes.dtFim,
+      });
+      const r = await consultarSoap('ConsultarIdentificadoresEventosTabela', 'consultaEventosTabela', xml);
+      totalTab += r.qtd;
+      if (!r.ok && r.erro) {
+        errosTab++;
+        erros.push(`Tabela ${tpEvt}: ${r.erro}`);
+      }
+    }
+    etapas.push({
+      etapa: 'consulta_tabelas',
+      status: errosTab === tiposTab.length ? 'erro' : errosTab > 0 ? 'aviso' : 'ok',
+      detalhe: `Consultadas ${tiposTab.length} tabelas (${tiposTab.join(', ')}).`,
+      quantidade: totalTab,
+    });
+  }
+
+  // 2. Consulta de eventos do empregador por competência
+  if (opcoes.modo === 'periodo' || opcoes.modo === 'empresa_nova') {
+    const tiposEmp =
+      opcoes.tipos?.filter((t) => !t.startsWith('S-10'))?.length
+        ? opcoes.tipos.filter((t) => !t.startsWith('S-10'))
+        : TIPOS_EMPREGADOR_PADRAO;
+    const competencias = listarCompetencias(opcoes.perIni, opcoes.perFim);
+    let totalEmp = 0;
+    let errosEmp = 0;
+    let totalChamadas = 0;
+
+    for (const perApur of competencias) {
+      for (const tpEvt of tiposEmp) {
+        totalChamadas++;
+        const xml = montarXmlConsultaEmpregador({
+          tpInsc: emp.tpInsc,
+          nrInsc: emp.nrInsc,
+          tpEvt,
+          perApur,
+        });
+        const r = await consultarSoap(
+          'ConsultarIdentificadoresEventosEmpregador',
+          'consultaEventosEmpregador',
+          xml,
+        );
+        totalEmp += r.qtd;
+        if (!r.ok && r.erro) {
+          errosEmp++;
+          erros.push(`${tpEvt} (${perApur}): ${r.erro}`);
+        }
+      }
+    }
+    etapas.push({
+      etapa: 'consulta_empregador',
+      status: totalChamadas > 0 && errosEmp === totalChamadas ? 'erro' : errosEmp > 0 ? 'aviso' : 'ok',
+      detalhe: `Consultadas ${competencias.length} competência(s) (${competencias[0] ?? '-'} a ${competencias[competencias.length - 1] ?? '-'}).`,
+      quantidade: totalEmp,
+    });
+  }
+
+  // 3. Consulta por trabalhador (janelas de 30 dias)
+  if (opcoes.modo === 'trabalhador' || opcoes.modo === 'empresa_nova') {
+    const agora = new Date();
+    const dtFimRef = opcoes.dtFim ?? agora.toISOString();
+    const dtIniRef =
+      opcoes.dtIni ?? new Date(agora.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
+
+    let cpfs: string[] = [];
+    if (opcoes.modo === 'trabalhador') {
+      const cpfLimpo = (opcoes.cpfTrab ?? '').replace(/\D/g, '');
+      if (cpfLimpo.length !== 11) {
+        return resultadoErro('Informe um CPF válido (11 dígitos) para sincronizar por trabalhador.', 'consulta_trabalhador');
+      }
+      cpfs = [cpfLimpo];
+    } else {
+      const linhas = arm.db
+        .prepare(`SELECT DISTINCT cpf FROM eventos WHERE emp_chave = ? AND cpf IS NOT NULL AND cpf != '' LIMIT 500`)
+        .all(emp.empChave) as Array<{ cpf: string }>;
+      cpfs = linhas.map((l) => l.cpf.replace(/\D/g, '')).filter((c) => c.length === 11);
+    }
+
+    if (cpfs.length === 0) {
+      etapas.push({
+        etapa: 'consulta_trabalhador',
+        status: 'aviso',
+        detalhe: 'Nenhum trabalhador conhecido na base local para consulta individual nesta etapa.',
+        quantidade: 0,
+      });
+    } else {
+      const janelas = fatiarJanelas30Dias(dtIniRef, dtFimRef, agora);
+      let totalTrab = 0;
+      let errosTrab = 0;
+      let chamadas = 0;
+      for (const cpfTrab of cpfs) {
+        for (const janela of janelas) {
+          chamadas++;
+          const xml = montarXmlConsultaTrabalhador({
+            tpInsc: emp.tpInsc,
+            nrInsc: emp.nrInsc,
+            cpfTrab,
+            dtIni: janela.dtIni,
+            dtFim: janela.dtFim,
+          });
+          const r = await consultarSoap(
+            'ConsultarIdentificadoresEventosTrabalhador',
+            'consultaEventosTrabalhador',
+            xml,
+          );
+          totalTrab += r.qtd;
+          if (!r.ok && r.erro) {
+            errosTrab++;
+            erros.push(`Trabalhador (${janela.dtIni.slice(0, 10)}): ${r.erro}`);
+          }
+        }
+      }
+      etapas.push({
+        etapa: 'consulta_trabalhador',
+        status: chamadas > 0 && errosTrab === chamadas ? 'erro' : errosTrab > 0 ? 'aviso' : 'ok',
+        detalhe: `Consultado(s) ${cpfs.length} trabalhador(es) em ${janelas.length} janela(s) de até 30 dias.`,
+        quantidade: totalTrab,
+      });
+    }
+  }
+
+  // 4. Deduplicação contra a base local
+  const todosIds = [...idsEncontrados];
+  const existentes = consultarIdsExistentes(arm, todosIds);
+  const idsNovos = todosIds.filter((id) => !existentes.has(id));
+
+  etapas.push({
+    etapa: 'deduplicacao',
+    status: 'ok',
+    detalhe: `${todosIds.length} evento(s) listado(s); ${existentes.size} já existe(m) localmente; ${idsNovos.length} novo(s) para download.`,
+    quantidade: idsNovos.length,
+  });
+
+  // 5. Download em lotes de até 50 IDs
+  const arquivosBaixados: Array<{ nome: string; dados: Buffer }> = [];
+  if (idsNovos.length > 0) {
+    let errosLote = 0;
+    const totalLotes = Math.ceil(idsNovos.length / TAMANHO_LOTE_DOWNLOAD);
+
+    for (let i = 0; i < idsNovos.length; i += TAMANHO_LOTE_DOWNLOAD) {
+      const lote = idsNovos.slice(i, i + TAMANHO_LOTE_DOWNLOAD);
+      const xmlDl = montarXmlDownloadPorId({ tpInsc: emp.tpInsc, nrInsc: emp.nrInsc, ids: lote });
+      try {
+        const assinado = assinarXmlEsocial(xmlDl, certInfo.chavePrivadaPem, certInfo.certDerBase64);
+        const envelope = montarEnvelopeSoap(
+          'SolicitarDownloadEventosPorId',
+          NS_DOWNLOAD_SERVICO,
+          'solicitacao',
+          assinado,
+        );
+        const soapAction = `${NS_DOWNLOAD_SERVICO}/ServicoSolicitarDownloadEventos/SolicitarDownloadEventosPorId`;
+        const respXml = await enviarSoapEsocial(urls.solicitarDownload, soapAction, envelope, certCofre);
+        const parsed = extrairXmlsDownload(respXml);
+
+        if (parsed.arquivos.length > 0) {
+          for (const arq of parsed.arquivos) {
+            arquivosBaixados.push({ nome: arq.nome, dados: Buffer.from(arq.xml, 'utf8') });
+          }
+        } else if (!ehSucessoEsocial(parsed.cdResposta)) {
+          errosLote++;
+          erros.push(
+            `Download lote ${Math.floor(i / TAMANHO_LOTE_DOWNLOAD) + 1}/${totalLotes}: [${parsed.cdResposta || 'ERRO'}] ${parsed.descResposta}`,
+          );
+        }
+      } catch (e) {
+        errosLote++;
+        erros.push(`Download lote ${Math.floor(i / TAMANHO_LOTE_DOWNLOAD) + 1}/${totalLotes}: ${(e as Error).message}`);
+      }
+    }
+
+    etapas.push({
+      etapa: 'download',
+      status: errosLote === totalLotes ? 'erro' : errosLote > 0 ? 'aviso' : 'ok',
+      detalhe: `${arquivosBaixados.length} XML(s) baixado(s) em ${totalLotes} lote(s).`,
+      quantidade: arquivosBaixados.length,
+    });
+  }
+
+  // 6. Importação integrada dos XMLs baixados
+  let importacaoId: number | undefined;
+  let novosImportados = 0;
+
+  if (arquivosBaixados.length > 0) {
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const ehUnico = arquivosBaixados.length === 1;
+      const nomeArquivo = ehUnico ? arquivosBaixados[0].nome : `esocial-sync-${emp.nrInsc}-${stamp}.zip`;
+      const dados = ehUnico ? arquivosBaixados[0].dados : criarZipEmMemoria(arquivosBaixados);
+
+      const resumo = await importarArquivo(
+        arm,
+        { limitesXml: LIMITES_XML_PADRAO, limitesZip: LIMITES_ZIP_PADRAO },
+        { nomeArquivo, dados, origem: 'upload' },
+      );
+      importacaoId = resumo.importacaoId;
+      novosImportados = resumo.eventos.novos;
+
+      etapas.push({
+        etapa: 'importacao',
+        status: resumo.status === 'rejeitada' ? 'erro' : resumo.arquivos.comErro > 0 ? 'aviso' : 'ok',
+        detalhe: `Importação nº ${resumo.importacaoId}: ${resumo.eventos.novos} evento(s) novo(s), ${resumo.recibos} recibo(s).`,
+        quantidade: resumo.eventos.novos,
+      });
+      if (resumo.status === 'rejeitada' && resumo.mensagem) {
+        erros.push(resumo.mensagem);
+      }
+    } catch (e) {
+      const msg = `Falha ao importar XMLs baixados: ${(e as Error).message}`;
+      erros.push(msg);
+      etapas.push({ etapa: 'importacao', status: 'erro', detalhe: msg, quantidade: 0 });
+    }
+  }
+
+  arm.auditar(
+    'sincronizacao_esocial',
+    `modo=${opcoes.modo} amb=${ambiente} consultados=${todosIds.length} baixados=${arquivosBaixados.length} novos=${novosImportados}`,
+  );
+  log.info('Sincronização eSocial concluída', {
+    modo: opcoes.modo,
+    ambiente,
+    consultados: todosIds.length,
+    baixados: arquivosBaixados.length,
+    novos: novosImportados,
+    erros: erros.length,
+  });
+
+  const temEtapaErroTotal = etapas.some((e) => e.status === 'erro');
+  return {
+    ok: !temEtapaErroTotal || novosImportados > 0,
+    ambiente,
+    modo: opcoes.modo,
+    consultados: todosIds.length,
+    jaExistentes: existentes.size,
+    baixados: arquivosBaixados.length,
+    novosImportados,
+    ...(importacaoId !== undefined ? { importacaoId } : {}),
+    etapas,
+    erros,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Monitor "O que subiu para o eSocial"
+// ---------------------------------------------------------------------------
+
+export interface ResumoMonitorEnvios {
+  empresa: string;
+  dias: number;
+  totais: {
+    ativos: number;
+    retificacoes: number;
+    exclusoes: number;
+    fechamentos: number;
+    semRecibo: number;
+    ultimoEnvio: string | null;
+    ultimoFechamento: string | null;
+  };
+  porCategoria: Array<{ categoria: string; rotulo: string; quantidade: number }>;
+  linhaDoTempo: Array<{
+    id: number;
+    eventoId: string;
+    tipo: string;
+    nomeTipo: string;
+    categoria: string;
+    perApur: string | null;
+    cpf: string | null;
+    situacao: string;
+    retificacao: boolean;
+    recibo: string | null;
+    dataHora: string | null;
+  }>;
+}
+
+const ROTULOS_CATEGORIA: Record<string, string> = {
+  tabela: 'Tabelas e cadastro da empresa',
+  admissao_vinculo: 'Admissões e alterações contratuais',
+  afastamento_sst: 'Afastamentos e SST',
+  desligamento: 'Desligamentos e términos',
+  folha_pagamento: 'Folha e pagamentos',
+  fechamento: 'Fechamento e reabertura',
+  totalizador: 'Totalizadores do governo',
+  exclusao: 'Exclusões',
+  processo_trabalhista: 'Processos trabalhistas',
+  outro: 'Outros eventos',
+};
+
+function classificarCategoriaEvento(tipo: string): string {
+  if (tipo.startsWith('S-10')) return 'tabela';
+  if (tipo === 'S-1298' || tipo === 'S-1299') return 'fechamento';
+  if (tipo.startsWith('S-12')) return 'folha_pagamento';
+  if (tipo === 'S-2299' || tipo === 'S-2399' || tipo === 'S-8299') return 'desligamento';
+  if (['S-2210', 'S-2220', 'S-2221', 'S-2230', 'S-2231', 'S-2240'].includes(tipo)) return 'afastamento_sst';
+  if (['S-2190', 'S-2200', 'S-2205', 'S-2206', 'S-2298', 'S-2300', 'S-2306', 'S-8200'].includes(tipo)) {
+    return 'admissao_vinculo';
+  }
+  if (tipo.startsWith('S-25')) return 'processo_trabalhista';
+  if (tipo === 'S-3000' || tipo === 'S-3500') return 'exclusao';
+  if (tipo.startsWith('S-50') || tipo.startsWith('S-55')) return 'totalizador';
+  return 'outro';
+}
+
+function nomeEventoCatalogo(tag: string, tipo: string): string {
+  const porTag = EVENTOS[tag];
+  if (porTag) return porTag.nome;
+  const tagCatalogo = CODIGO_PARA_TAG[tipo];
+  if (tagCatalogo && EVENTOS[tagCatalogo]) return EVENTOS[tagCatalogo].nome;
+  return tipo;
+}
+
+interface LinhaEventoMonitor {
+  id: number;
+  evento_id: string;
+  tipo: string;
+  tag: string;
+  per_apur: string | null;
+  cpf: string | null;
+  situacao: string;
+  ind_retif: string | null;
+  criado_em: string | null;
+  nr_recibo: string | null;
+  dh_processamento: string | null;
+  dh_recepcao: string | null;
+}
+
+/**
+ * Monta o resumo do monitor "O que subiu para o eSocial" para uma empresa nos
+ * últimos `dias` dias (padrão 30), funcionando tanto após sincronização via WS
+ * quanto com XMLs importados manualmente.
+ */
+export function monitorEnviosEsocial(
+  arm: Armazenamento,
+  empChave: string,
+  dias = 30,
+): ResumoMonitorEnvios {
+  const diasValidos = Math.max(1, Math.min(3650, Math.floor(Number.isFinite(dias) ? dias : 30)));
+  const corteMs = Date.now() - diasValidos * 86_400_000;
+
+  const linhas = arm.db
+    .prepare(
+      `SELECT e.id, e.evento_id, e.tipo, e.tag, e.per_apur, e.cpf, e.situacao, e.ind_retif, e.criado_em,
+              r.nr_recibo, r.dh_processamento, r.dh_recepcao
+         FROM eventos e
+         LEFT JOIN recibos r ON r.evento_id = e.evento_id
+        WHERE e.emp_chave = ?
+        ORDER BY COALESCE(r.dh_processamento, r.dh_recepcao, e.criado_em) DESC, e.id DESC`,
+    )
+    .all(empChave) as LinhaEventoMonitor[];
+
+  const contagemCategorias = new Map<string, number>();
+  const linhaDoTempo: ResumoMonitorEnvios['linhaDoTempo'] = [];
+
+  let ativos = 0;
+  let retificacoes = 0;
+  let exclusoes = 0;
+  let fechamentos = 0;
+  let semRecibo = 0;
+  let ultimoEnvio: string | null = null;
+  let ultimoEnvioMs = -Infinity;
+  let ultimoFechamento: string | null = null;
+  let ultimoFechamentoMs = -Infinity;
+
+  for (const row of linhas) {
+    const dataHora = row.dh_processamento || row.dh_recepcao || row.criado_em || null;
+    const ts = dataHora ? Date.parse(dataHora) : NaN;
+    if (Number.isFinite(ts) && ts < corteMs) continue;
+
+    const categoria = classificarCategoriaEvento(row.tipo);
+    const retificacao = row.ind_retif === '2';
+
+    contagemCategorias.set(categoria, (contagemCategorias.get(categoria) ?? 0) + 1);
+
+    if (row.situacao === 'ativo') ativos++;
+    if (retificacao) retificacoes++;
+    if (row.tipo === 'S-3000' || row.tipo === 'S-3500') exclusoes++;
+    if (row.tipo === 'S-1299') {
+      fechamentos++;
+      if (dataHora && Number.isFinite(ts) && ts > ultimoFechamentoMs) {
+        ultimoFechamentoMs = ts;
+        ultimoFechamento = dataHora;
+      } else if (dataHora && ultimoFechamento === null) {
+        ultimoFechamento = dataHora;
+      }
+    }
+    if (!row.nr_recibo && !row.tipo.startsWith('S-50') && !row.tipo.startsWith('S-55')) {
+      semRecibo++;
+    }
+
+    if (dataHora && Number.isFinite(ts) && ts > ultimoEnvioMs) {
+      ultimoEnvioMs = ts;
+      ultimoEnvio = dataHora;
+    } else if (dataHora && ultimoEnvio === null) {
+      ultimoEnvio = dataHora;
+    }
+
+    if (linhaDoTempo.length < 500) {
+      linhaDoTempo.push({
+        id: row.id,
+        eventoId: row.evento_id,
+        tipo: row.tipo,
+        nomeTipo: nomeEventoCatalogo(row.tag, row.tipo),
+        categoria,
+        perApur: row.per_apur,
+        cpf: row.cpf,
+        situacao: row.situacao,
+        retificacao,
+        recibo: row.nr_recibo,
+        dataHora,
+      });
+    }
+  }
+
+  const porCategoria = [...contagemCategorias.entries()]
+    .map(([categoria, quantidade]) => ({
+      categoria,
+      rotulo: ROTULOS_CATEGORIA[categoria] ?? categoria,
+      quantidade,
+    }))
+    .sort((a, b) => b.quantidade - a.quantidade || a.categoria.localeCompare(b.categoria));
+
+  return {
+    empresa: empChave,
+    dias: diasValidos,
+    totais: {
+      ativos,
+      retificacoes,
+      exclusoes,
+      fechamentos,
+      semRecibo,
+      ultimoEnvio,
+      ultimoFechamento,
+    },
+    porCategoria,
+    linhaDoTempo,
+  };
+}

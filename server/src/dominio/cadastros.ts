@@ -24,51 +24,47 @@ const GRUPOS: Record<string, { grupo: string; ide: string; campos: string[] }> =
   'S-1020': { grupo: 'infoLotacao', ide: 'ideLotacao', campos: ['codLotacao'] },
 };
 
-const cacheTabelas = new WeakMap<Dados, Map<string, Map<string, VersaoTabela[]>>>();
-
 export function versoesTabela(d: Dados, tipo: keyof typeof GRUPOS | string): Map<string, VersaoTabela[]> {
-  let porDados = cacheTabelas.get(d);
-  if (!porDados) cacheTabelas.set(d, (porDados = new Map()));
-  const existente = porDados.get(tipo);
-  if (existente) return existente;
-  const g = GRUPOS[tipo];
-  const mapa = new Map<string, VersaoTabela[]>();
-  for (const ev of d.todos(tipo)) {
-    const op = ev.operacao;
-    if (!op) continue;
-    const opCtx = um(ev.raiz, `${g.grupo}/${op}`);
-    const ide = um(opCtx, g.ide);
-    if (!opCtx || !ide) continue;
-    const chave = g.campos.map((c) => txt(ide, c) ?? '').join('|');
-    const ini = txt(ide, 'iniValid') ?? '';
-    const fim = txt(ide, 'fimValid');
-    const lista = mapa.get(chave) ?? [];
-    const idx = lista.findIndex((v) => v.ini === ini);
-    if (op === 'inclusao') {
-      if (idx >= 0) lista.splice(idx, 1);
-      lista.push({ chave, ini, fim, ev, dados: opCtx });
-    } else if (op === 'alteracao') {
-      const nova = um(opCtx, 'novaValidade');
-      const v: VersaoTabela = {
-        chave,
-        ini: txt(nova, 'iniValid') ?? ini,
-        fim: nova ? txt(nova, 'fimValid') : fim,
-        ev,
-        dados: opCtx,
-      };
-      if (idx >= 0) lista[idx] = v;
-      else lista.push(v);
-    } else if (op === 'exclusao') {
-      if (idx >= 0) lista.splice(idx, 1);
+  return d.memo(`cadastros:versoes:${tipo}`, () => {
+    const g = GRUPOS[tipo];
+    const mapa = new Map<string, VersaoTabela[]>();
+    for (const ev of d.todos(tipo)) {
+      const op = ev.operacao;
+      if (!op) continue;
+      const opCtx = um(ev.raiz, `${g.grupo}/${op}`);
+      const ide = um(opCtx, g.ide);
+      if (!opCtx || !ide) continue;
+      const chave = g.campos.map((c) => txt(ide, c) ?? '').join('|');
+      const ini = txt(ide, 'iniValid') ?? '';
+      const fim = txt(ide, 'fimValid');
+      const lista = mapa.get(chave) ?? [];
+      const idx = lista.findIndex((v) => v.ini === ini);
+      if (op === 'inclusao') {
+        if (idx >= 0) lista.splice(idx, 1);
+        lista.push({ chave, ini, fim, ev, dados: opCtx });
+      } else if (op === 'alteracao') {
+        const nova = um(opCtx, 'novaValidade');
+        const v: VersaoTabela = {
+          chave,
+          ini: txt(nova, 'iniValid') ?? ini,
+          fim: nova ? txt(nova, 'fimValid') : fim,
+          ev,
+          dados: opCtx,
+        };
+        if (idx >= 0) lista[idx] = v;
+        else lista.push(v);
+      } else if (op === 'exclusao') {
+        if (idx >= 0) lista.splice(idx, 1);
+      }
+      mapa.set(chave, lista);
     }
-    mapa.set(chave, lista);
-  }
-  porDados.set(tipo, mapa);
-  return mapa;
+    return mapa;
+  });
 }
 
 export function vigenteEm(lista: VersaoTabela[] | undefined, per: string): VersaoTabela | undefined {
-  const p = per.slice(0, 7);
+  const s = per.trim();
+  const p = /^\d{4}$/.test(s) ? `${s}-12` : s.slice(0, 7);
   return (lista ?? [])
     .filter((v) => v.ini <= p && (!v.fim || v.fim >= p))
     .sort((a, b) => b.ini.localeCompare(a.ini))[0];
@@ -135,40 +131,42 @@ export interface InfoRubrica {
 }
 
 export function rubrica(d: Dados, codRubr: string, ideTabRubr: string, per: string): InfoRubrica {
-  const v = vigenteEm(versoesTabela(d, 'S-1010').get(`${codRubr}|${ideTabRubr}`), per);
-  if (!v) {
-    const doRecibo = rubricaDoRecibo(d, codRubr, ideTabRubr, per);
-    if (doRecibo) return doRecibo;
-    const obs = `S-1010 da rubrica ${codRubr} (tabela ${ideTabRubr}) vigente em ${per} não foi importado e o recibo do eSocial não trouxe os dados dela`;
-    const comp = { escopo: 'rubrica', referencia: `${codRubr}|${ideTabRubr}`, campo: 'descricao', rotulo: `Descrição da rubrica ${codRubr}` };
-    const m = d.complemento(comp.escopo, comp.referencia, comp.campo);
-    return {
-      encontrada: false,
-      dsc: m ? vm(m, 'texto') : va(obs, 'texto', comp),
-      natRubr: va(obs),
-      tpRubr: va(obs),
-      codIncCP: va(obs),
-      codIncIRRF: va(obs),
-      codIncFGTS: va(obs),
+  return d.memo(`cadastros:rubrica:${codRubr}|${ideTabRubr}|${per}`, () => {
+    const v = vigenteEm(versoesTabela(d, 'S-1010').get(`${codRubr}|${ideTabRubr}`), per);
+    if (!v) {
+      const doRecibo = rubricaDoRecibo(d, codRubr, ideTabRubr, per);
+      if (doRecibo) return doRecibo;
+      const obs = `S-1010 da rubrica ${codRubr} (tabela ${ideTabRubr}) vigente em ${per} não foi importado e o recibo do eSocial não trouxe os dados dela`;
+      const comp = { escopo: 'rubrica', referencia: `${codRubr}|${ideTabRubr}`, campo: 'descricao', rotulo: `Descrição da rubrica ${codRubr}` };
+      const m = d.complemento(comp.escopo, comp.referencia, comp.campo);
+      return {
+        encontrada: false,
+        dsc: m ? vm(m, 'texto') : va(obs, 'texto', comp),
+        natRubr: va(obs),
+        tpRubr: va(obs),
+        codIncCP: va(obs),
+        codIncIRRF: va(obs),
+        codIncFGTS: va(obs),
+      };
+    }
+    const dr = um(v.dados, 'dadosRubrica');
+    const g = (c: string) => vx(v.ev, um(dr, c), 'texto');
+    const r: InfoRubrica = {
+      encontrada: true,
+      dsc: g('dscRubr'),
+      natRubr: g('natRubr'),
+      tpRubr: g('tpRubr'),
+      codIncCP: g('codIncCP'),
+      codIncIRRF: g('codIncIRRF'),
+      codIncFGTS: g('codIncFGTS'),
     };
-  }
-  const dr = um(v.dados, 'dadosRubrica');
-  const g = (c: string) => vx(v.ev, um(dr, c), 'texto');
-  const r: InfoRubrica = {
-    encontrada: true,
-    dsc: g('dscRubr'),
-    natRubr: g('natRubr'),
-    tpRubr: g('tpRubr'),
-    codIncCP: g('codIncCP'),
-    codIncIRRF: g('codIncIRRF'),
-    codIncFGTS: g('codIncFGTS'),
-  };
-  r.tp = r.tpRubr.v as string | undefined;
-  r.nat = r.natRubr.v as string | undefined;
-  r.cp = r.codIncCP.v as string | undefined;
-  r.ir = r.codIncIRRF.v as string | undefined;
-  r.fgts = r.codIncFGTS.v as string | undefined;
-  return r;
+    r.tp = r.tpRubr.v as string | undefined;
+    r.nat = r.natRubr.v as string | undefined;
+    r.cp = r.codIncCP.v as string | undefined;
+    r.ir = r.codIncIRRF.v as string | undefined;
+    r.fgts = r.codIncFGTS.v as string | undefined;
+    return r;
+  });
 }
 
 /**
@@ -178,11 +176,16 @@ export function rubrica(d: Dados, codRubr: string, ideTabRubr: string, per: stri
  * O recibo não traz a descrição: exibe-se a natureza, e a descrição pode ser complementada.
  */
 function rubricaDoRecibo(d: Dados, codRubr: string, ideTabRubr: string, per: string): InfoRubrica | undefined {
-  const linhas = d.rubricasDoRecibo(codRubr, ideTabRubr);
-  if (!linhas.length) return undefined;
+  const ordenadas = d.memo(`cadastros:rubRecOrd:${codRubr}|${ideTabRubr}`, () => {
+    const linhas = d.rubricasDoRecibo(codRubr, ideTabRubr);
+    return linhas.length ? [...linhas].sort((a, b) => (b.per_apur ?? '').localeCompare(a.per_apur ?? '')) : [];
+  });
+  if (!ordenadas.length) return undefined;
+  const preenchido = (l: LinhaRubricaRecibo, campo: keyof LinhaRubricaRecibo) =>
+    l[campo] !== null && l[campo] !== undefined && l[campo] !== '';
   // prefere o recibo da mesma competência; depois o mais recente
-  const ordenadas = [...linhas].sort((a, b) => Number(b.per_apur === per) - Number(a.per_apur === per) || (b.per_apur ?? '').localeCompare(a.per_apur ?? ''));
-  const achar = (campo: keyof LinhaRubricaRecibo) => ordenadas.find((l) => l[campo] !== null && l[campo] !== undefined && l[campo] !== '');
+  const achar = (campo: keyof LinhaRubricaRecibo) =>
+    ordenadas.find((l) => l.per_apur === per && preenchido(l, campo)) ?? ordenadas.find((l) => preenchido(l, campo));
   const val = (campo: keyof LinhaRubricaRecibo, atributo: string): Val => {
     const l = achar(campo);
     if (!l) return va(`O recibo não informou ${atributo} desta rubrica`, 'texto');
@@ -254,32 +257,43 @@ export interface Vinculo {
 }
 
 export function vinculos(d: Dados): Vinculo[] {
-  const r: Vinculo[] = [];
-  for (const ev of d.todos('S-2200')) {
-    r.push({
-      cpf: ev.cpf!,
-      matricula: ev.matricula,
-      origem: 'S-2200',
-      ev,
-      dtInicio: ev.dataRef,
-      codCateg: txt(ev.raiz, 'vinculo/infoContrato/codCateg'),
-    });
-  }
-  for (const ev of d.todos('S-2300')) {
-    r.push({
-      cpf: ev.cpf!,
-      matricula: ev.matricula,
-      origem: 'S-2300',
-      ev,
-      dtInicio: ev.dataRef,
-      codCateg: txt(ev.raiz, 'infoTSVInicio/codCateg'),
-    });
-  }
-  return r;
+  return d.memo('cadastros:vinculos', () => {
+    const r: Vinculo[] = [];
+    for (const ev of d.todos('S-2200')) {
+      r.push({
+        cpf: ev.cpf!,
+        matricula: ev.matricula,
+        origem: 'S-2200',
+        ev,
+        dtInicio: ev.dataRef,
+        codCateg: txt(ev.raiz, 'vinculo/infoContrato/codCateg'),
+      });
+    }
+    for (const ev of d.todos('S-2300')) {
+      r.push({
+        cpf: ev.cpf!,
+        matricula: ev.matricula,
+        origem: 'S-2300',
+        ev,
+        dtInicio: ev.dataRef,
+        codCateg: txt(ev.raiz, 'infoTSVInicio/codCateg'),
+      });
+    }
+    return r;
+  });
 }
 
 export function vinculoDe(d: Dados, cpf: string, matricula?: string): Vinculo | undefined {
-  const lista = vinculos(d).filter((v) => v.cpf === cpf);
+  const porCpf = d.memo('cadastros:vinculosPorCpf', () => {
+    const mapa = new Map<string, Vinculo[]>();
+    for (const v of vinculos(d)) {
+      let l = mapa.get(v.cpf);
+      if (!l) mapa.set(v.cpf, (l = []));
+      l.push(v);
+    }
+    return mapa;
+  });
+  const lista = porCpf.get(cpf) ?? [];
   return lista.find((v) => matricula && v.matricula === matricula) ?? lista[0];
 }
 
@@ -321,7 +335,7 @@ export function cadastro(d: Dados, cpf: string, ateData: string, nomeRemun?: { e
       ? vx(adm, um(trab, 'nascimento/dtNascto'), 'data')
       : va('S-2200 não importado', 'data');
 
-  const fonteDeps = alt && sel(altDados, 'dependente').length ? { ev: alt, c: altDados } : adm ? { ev: adm, c: trab } : undefined;
+  const fonteDeps = alt && altDados ? { ev: alt, c: altDados } : adm && trab ? { ev: adm, c: trab } : undefined;
   let dependentesIrrf: number | null = null;
   let dependentesVal: Val = va('Dependentes não conhecidos: S-2200/S-2205 não importado', 'inteiro', {
     escopo: 'trabalhador',
@@ -390,16 +404,29 @@ export function contrato(d: Dados, cpf: string, matricula: string | undefined, a
   }
   const tsv = d.doTrabalhador('S-2300', cpf).find((e) => !matricula || e.matricula === matricula);
   if (tsv) {
+    const altTsv = d
+      .doTrabalhador('S-2306', cpf)
+      .filter((e) => (!matricula || !e.matricula || e.matricula === matricula) && (e.dataRef ?? '') <= ateData)
+      .sort((a, b) => (a.dataRef ?? '').localeCompare(b.dataRef ?? '') || a.ordem.localeCompare(b.ordem))
+      .pop();
     const info = um(tsv.raiz, 'infoTSVInicio');
+    const altInfo = altTsv ? um(altTsv.raiz, 'infoTSVAlteracao') : undefined;
+    const campoTsv = (caminho: string, f: Val['f']) => {
+      if (altTsv && altInfo) {
+        const x = vx(altTsv, um(altInfo, caminho), f);
+        if (x.o === 'xml') return x;
+      }
+      return vx(tsv, um(info, caminho), f);
+    };
     return {
-      cargo: vx(tsv, um(info, 'infoComplementares/cargoFuncao/nmCargo'), 'texto'),
-      cbo: vx(tsv, um(info, 'infoComplementares/cargoFuncao/CBOCargo'), 'texto'),
-      salario: vx(tsv, um(info, 'infoComplementares/remuneracao/vrSalFx'), 'moeda'),
-      undSalFixo: vx(tsv, um(info, 'infoComplementares/remuneracao/undSalFixo'), 'texto'),
+      cargo: campoTsv('infoComplementares/cargoFuncao/nmCargo', 'texto'),
+      cbo: campoTsv('infoComplementares/cargoFuncao/CBOCargo', 'texto'),
+      salario: campoTsv('infoComplementares/remuneracao/vrSalFx', 'moeda'),
+      undSalFixo: campoTsv('infoComplementares/remuneracao/undSalFixo', 'texto'),
       codCateg: vx(tsv, um(info, 'codCateg'), 'texto'),
       tpContr: va('Não se aplica a TSVE', 'texto'),
       dtAdm: vx(tsv, um(info, 'dtInicio'), 'data'),
-      origem: tsv,
+      origem: altTsv ?? tsv,
     };
   }
   // Sem S-2200/S-2300: usa a alteração contratual (S-2206) mais recente, se houver,

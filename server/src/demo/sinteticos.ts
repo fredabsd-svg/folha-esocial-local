@@ -12,7 +12,7 @@
  * (líquido pago no S-1210 do trabalhador 1 em 08/2026 com R$ 10,00 a mais).
  */
 import yazl from 'yazl';
-import { arred, calcularFgts, calcularInss, calcularIrrf, somar, somarDias } from '../calculo/regras.js';
+import { arred, calcularFgts, calcularInss, calcularIrrf, somar, somarDias, truncar } from '../calculo/regras.js';
 import { TABELAS_PADRAO, Tabelas } from '../calculo/tabelas.js';
 
 const tabelas = new Tabelas(TABELAS_PADRAO);
@@ -357,7 +357,7 @@ function totalizadorFGTS(evBase: EventoGerado, t: Trab, comp: string, bases: Arr
                   el(
                     'infoBaseFGTS',
                     bases.map((b) =>
-                      el('basePerApur', [el('tpValor', b.tpValor), el('remFGTS', v2(b.base)), el('dpsFGTS', v2(arred(b.base * aliq)))]),
+                      el('basePerApur', [el('tpValor', b.tpValor), el('remFGTS', v2(b.base)), el('dpsFGTS', v2(truncar(b.base * aliq)))]),
                     ),
                   ),
                 ]),
@@ -726,14 +726,18 @@ export function gerarEventosSinteticos(): { eventos: EventoGerado[]; descricao: 
     const vTerco = arred(vFer / 3);
     const baseFer = somar([vFer, vTerco]);
     const inssFer = calcularInss(baseFer, comp, tabelas).valor!;
-    // férias: INSS descontado no recibo de férias; o IRRF do mês (férias + salário) é
-    // retido no demonstrativo mensal, como o eSocial apura no S-5002
+    // férias: INSS e IRRF apurados em separado no recibo de férias
+    const irrfFer = calcularIrrf(
+      { competencia: comp, tipo: 'ferias', rendimentos: baseFer, previdenciaOficial: inssFer, pensao: 0, previdenciaPrivada: 0, dependentes: w2.deps },
+      tabelas,
+    ).valor!;
     const itensFer: Item[] = [
       { cod: '1100', valor: vFer, qtd: 20 },
       { cod: '1101', valor: vTerco },
       { cod: '5003', valor: inssFer },
+      ...(irrfFer > 0 ? [{ cod: '5011', valor: irrfFer }] : []),
     ];
-    const itensMes = mensal(w2, comp, [{ cod: '1000', valor: arred((5500 / 30) * 10), qtd: 10 }], inssFer, baseFer, baseFer, inssFer);
+    const itensMes = mensal(w2, comp, [{ cod: '1000', valor: arred((5500 / 30) * 10), qtd: 10 }], inssFer, baseFer);
     evs.push(
       s1200(w2, comp, [{ ide: 'FER202607', itens: itensFer }, { ide: 'FOL202607', itens: itensMes }], '2026-08-03T10:01:00'),
     );

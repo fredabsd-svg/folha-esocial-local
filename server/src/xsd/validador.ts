@@ -5,13 +5,24 @@
  * Técnica do eSocial). A validação usa o xmllint compilado em WebAssembly,
  * sem acesso à rede nem ao disco fora do diretório de dados.
  */
+import { randomBytes } from 'node:crypto';
 import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
 import { validateXML } from 'xmllint-wasm';
 import type { Armazenamento } from '../db/armazenamento.js';
 import { log } from '../util/log.js';
-import { lerXml } from '../xml/arvore.js';
-import { lerZip, LIMITES_ZIP_PADRAO } from '../xml/zip.js';
+import { lerXml, type XNode } from '../xml/arvore.js';
+import { lerZip, type LimitesZip } from '../xml/zip.js';
+
+const LIMITES_ZIP_XSD: LimitesZip = {
+  maxEntradas: 500,
+  maxBytesEntrada: 5 * 1024 * 1024,
+  maxBytesTotal: 50 * 1024 * 1024,
+  maxTaxaCompressao: 200,
+  maxProfundidade: 1,
+};
+
+const NOME_RESERVADO_WIN = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 export interface PacoteXsd {
   id: string;
@@ -35,37 +46,48 @@ export async function listarPacotes(arm: Armazenamento): Promise<PacoteXsd[]> {
 }
 
 export async function importarPacoteXsd(arm: Armazenamento, nome: string, dados: Buffer): Promise<PacoteXsd> {
-  const id = `pacote-${Date.now()}`;
+  const id = `pacote-${Date.now()}-${randomBytes(3).toString('hex')}`;
   const destino = path.join(dirXsd(arm), id);
   await fs.mkdir(destino, { recursive: true });
   const arquivos: string[] = [];
   const namespaces: Record<string, string> = {};
-  for await (const item of lerZip(dados, LIMITES_ZIP_PADRAO, ['xsd'])) {
-    if (item.erro !== undefined) continue;
-    const base = path.basename(item.nome.replace(/\\/g, '/'));
-    if (!/^[\w.-]+\.xsd$/i.test(base)) continue;
-    await fs.writeFile(path.join(destino, base), item.dados);
-    arquivos.push(base);
-    try {
-      const raiz = lerXml(item.dados);
+  const vistos = new Set<string>();
+  try {
+    for await (const item of lerZip(dados, LIMITES_ZIP_XSD, ['xsd'])) {
+      if (item.erro !== undefined) continue;
+      const base = path.basename(item.nome.replace(/\\/g, '/'));
+      if (!/^[\w.-]+\.xsd$/i.test(base) || NOME_RESERVADO_WIN.test(base)) continue;
+      const chaveBase = base.toLowerCase();
+      if (vistos.has(chaveBase)) continue;
+      let raiz: XNode;
+      try {
+        raiz = lerXml(item.dados);
+      } catch {
+        // Rejeita arquivos XSD malformados ou com DOCTYPE/ENTITY antes de gravar em disco
+        continue;
+      }
+      vistos.add(chaveBase);
+      await fs.writeFile(path.join(destino, base), item.dados);
+      arquivos.push(base);
       const tns = raiz.a?.targetNamespace;
       if (tns && raiz.c?.some((c) => c.n === 'element')) namespaces[tns] = base;
-    } catch {
-      /* esquema auxiliar ilegível: segue */
     }
+    if (!arquivos.length) {
+      await fs.rm(destino, { recursive: true, force: true });
+      throw new Error('Nenhum arquivo .xsd válido encontrado no pacote.');
+    }
+    const pacote: PacoteXsd = { id, nome: nome.slice(0, 200), importadoEm: new Date().toISOString(), arquivos, namespaces };
+    await fs.writeFile(path.join(destino, 'manifesto.json'), JSON.stringify(pacote, null, 2));
+    arm.auditar('xsd_importado', `${arquivos.length} arquivos`);
+    return pacote;
+  } catch (e) {
+    await fs.rm(destino, { recursive: true, force: true }).catch(() => undefined);
+    throw e;
   }
-  if (!arquivos.length) {
-    await fs.rm(destino, { recursive: true, force: true });
-    throw new Error('Nenhum arquivo .xsd encontrado no pacote.');
-  }
-  const pacote: PacoteXsd = { id, nome: nome.slice(0, 200), importadoEm: new Date().toISOString(), arquivos, namespaces };
-  await fs.writeFile(path.join(destino, 'manifesto.json'), JSON.stringify(pacote, null, 2));
-  arm.auditar('xsd_importado', `${arquivos.length} arquivos`);
-  return pacote;
 }
 
 export async function removerPacote(arm: Armazenamento, id: string) {
-  if (!/^pacote-\d+$/.test(id)) throw new Error('Pacote inválido');
+  if (!/^pacote-\d+(?:-[a-f0-9]{6})?$/.test(id)) throw new Error('Pacote inválido');
   await fs.rm(path.join(dirXsd(arm), id), { recursive: true, force: true });
 }
 
@@ -113,10 +135,15 @@ async function executar(arm: Armazenamento, todos: boolean) {
     }
     for (let i = 0; i < ids.length; i += 100) {
       const lote = ids.slice(i, i + 100);
-      const xmls = lote.map((id) => {
-        const r = arm.db.prepare('SELECT xml FROM eventos WHERE id = ?').get(id) as { xml: string };
-        return { fileName: `evento-${id}.xml`, contents: `<?xml version="1.0" encoding="UTF-8"?>${r.xml}` };
-      });
+      const placeholders = lote.map(() => '?').join(',');
+      const linhasXml = arm.db
+        .prepare(`SELECT id, xml FROM eventos WHERE id IN (${placeholders})`)
+        .all(...lote) as Array<{ id: number; xml: string }>;
+      if (!linhasXml.length) continue;
+      const xmls = linhasXml.map((r) => ({
+        fileName: `evento-${r.id}.xml`,
+        contents: `<?xml version="1.0" encoding="UTF-8"?>${r.xml}`,
+      }));
       try {
         const res = await validateXML({ xml: xmls, schema: esq.schema, preload: esq.preload, maxMemoryPages: 16384 });
         const erros = new Map<string, string[]>();

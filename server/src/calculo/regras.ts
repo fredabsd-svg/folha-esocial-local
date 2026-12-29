@@ -126,7 +126,13 @@ export interface ItemIncidencia {
   codInc?: string | null;
 }
 
-export function basePorIncidencia(itens: ItemIncidencia[], codigos: string[], rotulo: string, regra: string): Resultado {
+export function basePorIncidencia(
+  itens: ItemIncidencia[],
+  codigos: string[],
+  rotulo: string,
+  regra: string,
+  incluirInformativas = true,
+): Resultado {
   let total = 0;
   let semInfo = 0;
   let n = 0;
@@ -136,8 +142,8 @@ export function basePorIncidencia(itens: ItemIncidencia[], codigos: string[], ro
       continue;
     }
     if (!codigos.includes(i.codInc) || i.valor == null) continue;
-    if (i.tpRubr === '1') total += cent(i.valor);
-    else if (i.tpRubr === '2') total -= cent(i.valor);
+    if (i.tpRubr === '1' || (incluirInformativas && i.tpRubr === '3')) total += cent(i.valor);
+    else if (i.tpRubr === '2' || (incluirInformativas && i.tpRubr === '4')) total -= cent(i.valor);
     else continue;
     n++;
   }
@@ -146,7 +152,9 @@ export function basePorIncidencia(itens: ItemIncidencia[], codigos: string[], ro
     ref: {
       regra,
       versao: '1',
-      formula: `Σ proventos − Σ descontos das rubricas com incidência ${codigos.join('/')} (${rotulo})`,
+      formula: incluirInformativas
+        ? `Σ proventos/informativas − Σ descontos/informativas dedutoras das rubricas com incidência ${codigos.join('/')} (${rotulo})`
+        : `Σ proventos − Σ descontos das rubricas com incidência ${codigos.join('/')} (${rotulo})`,
       parametros: { rubricas: n },
       incompleto: semInfo ? [`${semInfo} rubrica(s) sem S-1010: incidência desconhecida`] : undefined,
     },
@@ -217,10 +225,10 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
   const incompleto: string[] = [];
   const base: RefCalculo = {
     regra: 'IRRF_PROGRESSIVO',
-    versao: '1',
+    versao: '2',
     formula:
-      'Base = rendimentos − maior entre (deduções legais) e (desconto simplificado, só no mensal); ' +
-      'IR = base × alíquota − parcela a deduzir; redutor da Lei 15.270/2025 quando vigente; ' +
+      'Base = rendimentos − maior entre (deduções legais) e (desconto simplificado); ' +
+      'IR = arred(base × alíquota − parcela a deduzir); redutor da Lei 15.270/2025 quando vigente; ' +
       'dispensa de retenção de valor até R$ 10,00',
   };
   if (!t) {
@@ -229,12 +237,12 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
   if (e.dependentes == null) incompleto.push('Quantidade de dependentes para IRRF não encontrada (S-2200/S-2205 ausente)');
   const deps = (e.dependentes ?? 0) * t.deducaoDependente;
   const legais = e.previdenciaOficial + e.pensao + e.previdenciaPrivada + deps;
-  const simplificado = e.tipo === 'mensal' ? t.descontoSimplificado : 0;
+  const simplificado = t.descontoSimplificado;
   const usaSimplificado = simplificado > legais;
   const deducao = usaSimplificado ? simplificado : legais;
   const bc = Math.max(0, e.rendimentos - deducao);
   const faixa = t.faixas.find((f) => f.ate == null || bc <= f.ate)!;
-  let imposto = Math.max(0, bc * faixa.aliquota - faixa.deducao);
+  let imposto = arred(Math.max(0, bc * faixa.aliquota - faixa.deducao));
   const memoria: RefCalculo['memoria'] = [
     { descricao: 'Rendimentos tributáveis', valor: arred(e.rendimentos) },
     { descricao: 'Previdência oficial', valor: arred(e.previdenciaOficial) },
@@ -248,21 +256,26 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
     { descricao: 'Base de cálculo', valor: arred(bc) },
     {
       descricao: `Faixa: ${(faixa.aliquota * 100).toFixed(1).replace('.', ',')}% − ${fmtMoeda(faixa.deducao)}`,
-      valor: arred(imposto),
+      valor: imposto,
     },
   ];
   let reducao = 0;
   const r = t.reducao;
-  if (r && (e.tipo === 'mensal' || (e.tipo === '13' && r.aplicaAo13))) {
+  if (r && (e.tipo === 'mensal' || e.tipo === 'ferias' || (e.tipo === '13' && r.aplicaAo13))) {
     if (e.rendimentos <= r.limiteIsencao) reducao = Math.min(imposto, r.reducaoMaxima);
     else if (e.rendimentos <= r.limiteReducao) {
       reducao = Math.min(imposto, Math.max(0, r.constante - r.coeficiente * e.rendimentos));
     }
-    memoria.push({ descricao: 'Redutor (Lei 15.270/2025)', valor: arred(reducao) });
-  } else if (r && e.tipo === 'ferias') {
-    incompleto.push('Aplicação do redutor da Lei 15.270/2025 às férias pagas em separado: conferir orientação da RFB');
+    reducao = arred(reducao);
+    memoria.push({ descricao: 'Redutor (Lei 15.270/2025)', valor: reducao });
+    if (e.tipo === 'ferias') {
+      memoria.push({
+        descricao: 'Nota orientativa: redutor da Lei 15.270/2025 aplicado às férias em separado (conferir orientação da RFB)',
+        valor: null,
+      });
+    }
   }
-  imposto = Math.max(0, imposto - reducao);
+  imposto = Math.max(0, arred(imposto - reducao));
   if (imposto > 0 && imposto <= t.dispensaRetencaoAte) {
     memoria.push({ descricao: `Dispensa de retenção (≤ ${fmtMoeda(t.dispensaRetencaoAte)})`, valor: 0 });
     imposto = 0;
@@ -290,16 +303,16 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
 export function calcularFgts(base: number, codCateg: string | null | undefined, competencia: string, tabelas: Tabelas): Resultado {
   const t = tabelas.fgts(competencia);
   if (!t) {
-    return { valor: null, ref: { regra: 'FGTS_DEPOSITO', versao: '1', formula: 'base × alíquota', incompleto: ['Tabela do FGTS ausente'] } };
+    return { valor: null, ref: { regra: 'FGTS_DEPOSITO', versao: '2', formula: 'truncar(base × alíquota)', incompleto: ['Tabela do FGTS ausente'] } };
   }
   const aprendiz = codCateg === '103';
   const aliq = aprendiz ? t.aliquotaAprendiz : t.aliquota;
   return {
-    valor: arred(base * aliq),
+    valor: truncar(base * aliq),
     ref: {
       regra: 'FGTS_DEPOSITO',
-      versao: '1',
-      formula: `Base do FGTS × ${(aliq * 100).toFixed(0)}%${aprendiz ? ' (aprendiz)' : ''}`,
+      versao: '2',
+      formula: `Base do FGTS × ${(aliq * 100).toFixed(0)}%${aprendiz ? ' (aprendiz)' : ''} (truncado em centavos — critério do S-5003/FGTS Digital)`,
       parametros: { base: arred(base), aliquota: aliq, codCateg: codCateg ?? null },
       tabela: tab(t),
     },

@@ -1,6 +1,7 @@
 /**
  * Cliente da API local. Toda chamada vai para o próprio computador
- * (mesma origem). O cabeçalho X-Folha-Local protege contra CSRF.
+ * (mesma origem). O cabeçalho X-Folha-Local protege contra CSRF em
+ * absolutamente todas as requisições (inclusive GET e downloads).
  */
 export class ErroApi extends Error {
   constructor(
@@ -26,35 +27,16 @@ async function tratar<T>(r: Response): Promise<T> {
   return (tipo.includes('application/json') ? r.json() : r.text()) as Promise<T>;
 }
 
-const CAB = { 'X-Folha-Local': '1' };
+const CAB: Record<string, string> = { 'X-Folha-Local': '1' };
 
 export function qs(params: Record<string, string | number | boolean | undefined | null>) {
   const u = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.set(k, String(v));
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') u.set(k, String(v));
+  }
   const s = u.toString();
   return s ? `?${s}` : '';
 }
-
-export const api = {
-  get: <T>(url: string) => fetch(url, { credentials: 'same-origin' }).then((r) => tratar<T>(r)),
-  post: <T>(url: string, corpo?: unknown) =>
-    fetch(url, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { ...CAB, 'Content-Type': 'application/json' },
-      body: JSON.stringify(corpo ?? {}),
-    }).then((r) => tratar<T>(r)),
-  put: <T>(url: string, corpo?: unknown) =>
-    fetch(url, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: { ...CAB, 'Content-Type': 'application/json' },
-      body: JSON.stringify(corpo ?? {}),
-    }).then((r) => tratar<T>(r)),
-  del: <T>(url: string) => fetch(url, { method: 'DELETE', credentials: 'same-origin', headers: CAB }).then((r) => tratar<T>(r)),
-  enviar: <T>(url: string, dados: FormData) =>
-    fetch(url, { method: 'POST', credentials: 'same-origin', headers: CAB, body: dados }).then((r) => tratar<T>(r)),
-};
 
 function salvarBlob(blob: Blob, nome: string) {
   const url = URL.createObjectURL(blob);
@@ -85,8 +67,45 @@ export async function baixarPost(url: string, corpo: unknown, padrao = 'arquivo'
   salvarBlob(await r.blob(), nomeDaResposta(r, padrao));
 }
 
+/** Baixa um arquivo gerado localmente (GET com cabeçalho anti-CSRF). */
 export async function baixarGet(url: string, padrao = 'arquivo') {
-  const r = await fetch(url, { credentials: 'same-origin' });
+  const r = await fetch(url, {
+    credentials: 'same-origin',
+    headers: CAB,
+  });
   if (!r.ok) await tratar(r);
   salvarBlob(await r.blob(), nomeDaResposta(r, padrao));
 }
+
+const enviarFormData = <T>(url: string, dados: FormData) =>
+  fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: CAB,
+    body: dados,
+  }).then((r) => tratar<T>(r));
+
+export const api = {
+  get: <T>(url: string) =>
+    fetch(url, { credentials: 'same-origin', headers: CAB }).then((r) => tratar<T>(r)),
+  post: <T>(url: string, corpo?: unknown) =>
+    fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { ...CAB, 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo ?? {}),
+    }).then((r) => tratar<T>(r)),
+  put: <T>(url: string, corpo?: unknown) =>
+    fetch(url, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { ...CAB, 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo ?? {}),
+    }).then((r) => tratar<T>(r)),
+  del: <T>(url: string) =>
+    fetch(url, { method: 'DELETE', credentials: 'same-origin', headers: CAB }).then((r) => tratar<T>(r)),
+  enviar: enviarFormData,
+  upload: enviarFormData,
+  baixarPost,
+  baixarGet,
+};

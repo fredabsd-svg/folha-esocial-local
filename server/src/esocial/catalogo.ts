@@ -113,8 +113,12 @@ export const TP_PGTO: Tabela = {
 export const MOT_AFAST: Tabela = {
   '01': 'Acidente/doença do trabalho',
   '03': 'Acidente/doença não relacionada ao trabalho',
+  '06': 'Aposentadoria por invalidez (incapacidade permanente)',
   '15': 'Gozo de férias ou recesso',
   '17': 'Licença-maternidade',
+  '21': 'Licença não remunerada ou sem vencimento',
+  '29': 'Serviço militar obrigatório',
+  '35': 'Licença-maternidade - antecipação/prorrogação mediante atestado médico',
 };
 export const COD_MOT_AFAST_FERIAS = '15';
 
@@ -128,7 +132,12 @@ export const MTV_DESLIG: Tabela = {
   '06': 'Rescisão por término do contrato a termo',
   '07': 'Rescisão do contrato de trabalho por iniciativa do empregado',
   '10': 'Rescisão por falecimento do empregado',
+  '11': 'Transferência de empregado para empresa do mesmo grupo econômico',
+  '12': 'Transferência de empregado para empresa consorciada',
+  '14': 'Rescisão do contrato de trabalho por término do mandato de dirigente sindical',
+  '27': 'Rescisão por motivo de força maior',
   '33': 'Rescisão por acordo entre as partes (art. 484-A da CLT)',
+  '43': 'Transferência de empregado de empresa considerada inapta por inexistência de fato',
 };
 
 /** codCateg (Tabela 01) — subconjunto */
@@ -160,19 +169,30 @@ export const NAT_RUBR: Tabela = {
   '1202': 'Adicional de insalubridade',
   '1203': 'Adicional de periculosidade',
   '1205': 'Adicional noturno',
+  '1300': 'Salário-família / auxílio',
   '1409': 'Salário-família',
+  '1601': 'Ajuda de custo',
+  '1602': 'Diárias para viagem',
   '1806': 'Alimentação em ticket ou cartão, vinculada ao PAT',
   '1899': 'Outros auxílios',
   '5001': '13º salário',
   '6000': 'Saldo de salários na rescisão contratual',
+  '6001': '13º salário proporcional na rescisão',
+  '6002': '13º salário indenizado',
   '6003': 'Indenização compensatória do aviso prévio',
+  '6004': 'Férias proporcionais',
+  '6006': 'Férias proporcionais / indenizadas na rescisão',
+  '6007': 'Férias vencidas na rescisão',
   '9200': 'Desconto de adiantamentos',
   '9201': 'Contribuição previdenciária',
   '9203': 'Imposto de renda retido na fonte',
   '9205': 'Provisão de contribuição previdenciária',
   '9209': 'Faltas ou atrasos',
   '9210': 'DSR s/faltas e atrasos',
+  '9213': 'Pensão alimentícia',
   '9216': 'Desconto de vale-transporte',
+  '9219': 'Plano de saúde / assistência médica',
+  '9220': 'Alimentação / PAT desconto',
   '9901': 'Base de cálculo da contribuição previdenciária',
   '9902': 'Total da base de cálculo do FGTS',
   '9908': 'FGTS - Depósito',
@@ -226,9 +246,46 @@ export const INC_FGTS: Tabela = {
   '21': 'Base de cálculo do FGTS aviso prévio indenizado',
 };
 
+/** Códigos de receita (tpCR / CRMen) da DCTFWeb usados no S-5011 e S-5012 */
+export const CR_DCTFWEB: Record<string, string> = {
+  '108201': 'CP Segurados — Empregados / Trabalhadores avulsos (mensal)',
+  '108202': 'CP Segurados — Empregado rural de curto prazo',
+  '108221': 'CP Segurados — Empregados / Trabalhadores avulsos (13º salário)',
+  '109901': 'CP Segurados — Contribuinte individual (11%)',
+  '109902': 'CP Segurados — Contribuinte individual (20%)',
+  '113801': 'CP Patronal — Empregados / Trabalhadores avulsos (mensal)',
+  '113802': 'CP Patronal — Empregado rural de curto prazo',
+  '113804': 'CP Patronal — Contribuintes individuais',
+  '113821': 'CP Patronal — Empregados / Trabalhadores avulsos (13º salário)',
+  '114101': 'CP Patronal — Adicional aposentadoria especial (GILRAT)',
+  '117001': 'Terceiros — Salário-Educação',
+  '117601': 'Terceiros — INCRA',
+  '118101': 'Terceiros — SENAI',
+  '118401': 'Terceiros — SESI',
+  '119101': 'Terceiros — SESC',
+  '119601': 'Terceiros — SENAC',
+  '120001': 'Terceiros — SEBRAE',
+  '121301': 'Terceiros — SENAR',
+  '121801': 'Terceiros — SESCOOP',
+  '122101': 'Terceiros — SEST',
+  '122501': 'Terceiros — SENAT',
+  '164601': 'CP Patronal — GILRAT (RAT ajustado pelo FAP)',
+  '056107': 'IRRF — Trabalho assalariado (mensal, férias e 13º salário)',
+  '056108': 'IRRF — Empregado doméstico (mensal, férias e 13º salário)',
+  '056111': 'IRRF — Trabalhador rural / segurado especial (13º salário)',
+  '056112': 'IRRF — Trabalhador rural / segurado especial (mensal e férias)',
+  '056113': 'IRRF — Trabalhador rural / segurado especial (13º rescisório)',
+  '058806': 'IRRF — Rendimento do trabalho sem vínculo empregatício',
+  '356201': 'IRRF — Participação nos Lucros ou Resultados (PLR)',
+};
+
 export function descrever(tabela: Tabela, codigo?: string | null): string {
   if (!codigo) return '';
   return tabela[codigo] ? `${codigo} - ${tabela[codigo]}` : codigo;
+}
+
+export function descreverCr(codigo: string): string {
+  return descrever(CR_DCTFWEB, codigo);
 }
 
 /** Versão do leiaute a partir do namespace (ex.: v_S_01_03_00 → S-1.3). */
@@ -254,6 +311,7 @@ export const CATALOGO_PUBLICO = {
   incCP: INC_CP,
   incIRRF: INC_IRRF,
   incFGTS: INC_FGTS,
+  crDctfweb: CR_DCTFWEB,
   observacao:
     'Descrições resumidas de subconjuntos das tabelas do eSocial, usadas nas regras deste sistema. ' +
     'Códigos não listados aparecem somente pelo número. Confira as tabelas do leiaute vigente.',

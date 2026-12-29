@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { Carregando, Erro, Etiqueta } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
+import { converterNumeroBr } from '../formato';
 
 /**
  * Completar em lote o que os XMLs importados não trazem: cadastro de trabalhadores
@@ -20,10 +21,10 @@ interface Pendentes {
 const CAMPOS_TRAB: Array<{ id: string; rotulo: string; tipo: string; largura: number }> = [
   { id: 'nome', rotulo: 'Nome', tipo: 'text', largura: 220 },
   { id: 'cargo', rotulo: 'Cargo', tipo: 'text', largura: 170 },
-  { id: 'cbo', rotulo: 'CBO', tipo: 'text', largura: 80 },
-  { id: 'salario', rotulo: 'Salário mensal', tipo: 'text', largura: 110 },
-  { id: 'data_admissao', rotulo: 'Admissão', tipo: 'date', largura: 140 },
-  { id: 'dependentes_irrf', rotulo: 'Dep. IRRF', tipo: 'number', largura: 70 },
+  { id: 'cbo', rotulo: 'CBO', tipo: 'text', largura: 84 },
+  { id: 'salario', rotulo: 'Salário mensal', tipo: 'text', largura: 118 },
+  { id: 'data_admissao', rotulo: 'Admissão', tipo: 'date', largura: 145 },
+  { id: 'dependentes_irrf', rotulo: 'Dep. IRRF', tipo: 'number', largura: 78 },
 ];
 const TIPO: Record<string, string> = { '1': 'Provento', '2': 'Desconto', '3': 'Informativa', '4': 'Informativa dedutora' };
 
@@ -51,16 +52,23 @@ export function CompletarCadastro() {
 
   const salvar = async () => {
     setErro('');
-    const itens = Object.entries(edicao)
-      .filter(([, v]) => v.trim())
-      .map(([k, valor]) => {
-        const [escopo, referencia, campo] = k.split('§');
-        return { escopo, referencia, campo, valor: valor.trim() };
-      });
+    const itens: Array<{ escopo: string; referencia: string; campo: string; valor: string }> = [];
+    for (const [k, rawVal] of Object.entries(edicao)) {
+      const trimmed = rawVal.trim();
+      if (!trimmed) continue;
+      const [escopo, referencia, campo] = k.split('§');
+      let valor = trimmed;
+      if (campo === 'salario') {
+        const num = converterNumeroBr(trimmed);
+        if (num === null) return setErro(`Salário inválido para o CPF ${cpfFormatado(referencia)}. Use ex.: 2.500,00 ou 2500.00.`);
+        valor = String(num);
+      }
+      itens.push({ escopo, referencia, campo, valor });
+    }
     if (!itens.length) return setErro('Nenhuma informação alterada.');
     setSalvando(true);
     try {
-      const r = await api.post<{ gravados: number }>('/api/complementos/lote', { empresa, origem, itens });
+      const r = await api.post<{ gravados: number }>('/api/complementos/lote', { empresa, origem: origem.trim(), itens });
       notificar(`${r.gravados} informação(ões) gravada(s) como complemento.`);
       setEdicao({});
       dadosAlterados();
@@ -74,8 +82,8 @@ export function CompletarCadastro() {
   return (
     <section className="cartao pilha" id="completar-cadastro">
       <div className="cartao-titulo">
-        <h2>Completar cadastro</h2>
-        <span className="legenda">{alterados ? `${alterados} alteração(ões) não gravada(s)` : ''}</span>
+        <h2>Completar cadastro em lote</h2>
+        {alterados > 0 && <Etiqueta classe="info">{alterados} alteração(ões) pendente(s)</Etiqueta>}
       </div>
       <div className="aviso info">
         <div>
@@ -88,12 +96,15 @@ export function CompletarCadastro() {
 
       {!!trabalhadores.length && (
         <>
-          <h3>Trabalhadores sem admissão no XML ({trabalhadores.length}) · {faltaTrab ? `${faltaTrab} com campos em aberto` : 'todos completados'}</h3>
+          <h3>
+            Trabalhadores sem admissão no XML ({trabalhadores.length}) ·{' '}
+            {faltaTrab ? `${faltaTrab} com campos em aberto` : 'todos completados'}
+          </h3>
           <div className="tabela-rolagem">
             <table className="dados">
               <thead>
                 <tr>
-                  <th>CPF / matrícula</th>
+                  <th className="col-fixa">CPF / matrícula</th>
                   {CAMPOS_TRAB.map((c) => (
                     <th key={c.id}>{c.rotulo}</th>
                   ))}
@@ -102,8 +113,8 @@ export function CompletarCadastro() {
               <tbody>
                 {trabalhadores.map((t) => (
                   <tr key={t.cpf}>
-                    <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                      {cpfFormatado(t.cpf)}
+                    <td className="num col-fixa" style={{ whiteSpace: 'nowrap' }}>
+                      <strong>{cpfFormatado(t.cpf)}</strong>
                       <div className="legenda">
                         {t.matricula ? `matrícula ${t.matricula}` : ''}
                         {t.temVinculo ? ' · com S-2200' : ''}
@@ -123,6 +134,7 @@ export function CompletarCadastro() {
                               aria-label={`${c.rotulo} do CPF ${cpfFormatado(t.cpf)}`}
                               type={c.tipo}
                               min={c.tipo === 'number' ? 0 : undefined}
+                              placeholder={c.id === 'salario' ? '2.500,00' : undefined}
                               style={{ width: c.largura }}
                               value={valorAtual('trabalhador', t.cpf, c.id, v)}
                               onChange={(e) => alterar(chave('trabalhador', t.cpf, c.id), e.target.value)}
@@ -141,12 +153,14 @@ export function CompletarCadastro() {
 
       {!!rubricas.length && (
         <>
-          <h3>Rubricas sem S-1010 ({rubricas.length}) · {faltaRubr ? `${faltaRubr} sem descrição` : 'todas descritas'}</h3>
+          <h3>
+            Rubricas sem S-1010 ({rubricas.length}) · {faltaRubr ? `${faltaRubr} sem descrição` : 'todas descritas'}
+          </h3>
           <div className="tabela-rolagem" style={{ maxHeight: 380 }}>
             <table className="dados">
               <thead>
                 <tr>
-                  <th>Código</th>
+                  <th className="col-fixa">Código</th>
                   <th>Natureza</th>
                   <th>Tipo</th>
                   <th>Descrição usada na empresa</th>
@@ -157,11 +171,11 @@ export function CompletarCadastro() {
                   const ref = `${r.codRubr}|${r.ideTabRubr}`;
                   return (
                     <tr key={ref}>
-                      <td className="num">
-                        {r.codRubr}
+                      <td className="num col-fixa">
+                        <strong>{r.codRubr}</strong>
                         <div className="legenda">tabela {r.ideTabRubr}</div>
                       </td>
-                      <td>{r.natureza ?? '—'}</td>
+                      <td className="num">{r.natureza ?? '—'}</td>
                       <td>{r.tipo ? (TIPO[r.tipo] ?? r.tipo) : <Etiqueta classe="alerta">desconhecido</Etiqueta>}</td>
                       <td>
                         <input
@@ -182,9 +196,13 @@ export function CompletarCadastro() {
         </>
       )}
 
-      <div className="linha" style={{ alignItems: 'flex-end' }}>
+      {erro && <Erro texto={erro} />}
+
+      <div className={alterados > 0 ? 'barra-salvar-sticky' : 'linha'} style={{ alignItems: 'flex-end' }}>
         <div className="campo" style={{ flex: '1 1 360px' }}>
-          <label htmlFor="lote-origem">Origem destas informações</label>
+          <label htmlFor="lote-origem">
+            Origem destas informações {alterados > 0 ? `(${alterados} alteração(ões) pendente(s))` : ''}
+          </label>
           <input
             id="lote-origem"
             type="text"
@@ -193,11 +211,17 @@ export function CompletarCadastro() {
             onChange={(e) => setOrigem(e.target.value)}
           />
         </div>
-        <button className="botao primario" disabled={!alterados || !origem.trim() || salvando} onClick={salvar}>
-          {salvando ? 'Gravando…' : `Gravar ${alterados || ''} complemento(s)`}
-        </button>
+        <div className="linha">
+          {alterados > 0 && (
+            <button type="button" className="botao" onClick={() => setEdicao({})} disabled={salvando}>
+              Descartar
+            </button>
+          )}
+          <button type="button" className="botao primario" disabled={!alterados || !origem.trim() || salvando} onClick={salvar}>
+            {salvando ? 'Gravando…' : `Gravar ${alterados || ''} complemento(s)`}
+          </button>
+        </div>
       </div>
-      {erro && <Erro texto={erro} />}
     </section>
   );
 }

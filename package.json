@@ -1,7 +1,8 @@
 {
   "name": "folha-esocial-local",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Sistema local de relatórios de folha a partir de XMLs do eSocial (prévia para conferência profissional)",
   "workspaces": [
     "server",
@@ -13,6 +14,7 @@
   "scripts": {
     "setup": "npm install && npm run build",
     "build": "npm run build -w server && npm run build -w web",
+    "typecheck": "tsc -p server/tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "start": "node server/dist/index.js",
     "dev": "node scripts/dev.mjs",
     "test": "npm test -w server",

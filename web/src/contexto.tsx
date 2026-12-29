@@ -1,6 +1,10 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Val } from '../../server/src/compartilhado/tipos';
-import { api } from './api';
+import { api, qs } from './api';
+
+export type Tema = 'claro' | 'escuro';
+export type Densidade = 'padrao' | 'compacto';
+export type TipoNotificacao = 'sucesso' | 'erro' | 'info' | 'alerta';
 
 export interface Empresa {
   id: number;
@@ -15,29 +19,24 @@ export interface Empresa {
   observacoes: string | null;
   origem_cadastro: string;
   estatisticas: { eventos: number; trabalhadores: number; ultima: string | null };
+  fechada_ultima?: boolean;
+  tem_s1010?: boolean;
+  tem_s2200?: boolean;
+  xsd_invalidos?: number;
+  conflitos?: number;
 }
 
-interface Notificacao {
+export interface NotificacaoItem {
+  id: number;
   texto: string;
-  tipo: 'sucesso' | 'erro' | 'info';
+  tipo: TipoNotificacao;
 }
 
-interface Ctx {
-  empresa: string;
-  setEmpresa: (e: string) => void;
-  competencia: string;
-  setCompetencia: (c: string) => void;
-  empresas: Empresa[];
-  competencias: string[];
-  recarregarEmpresas: () => Promise<void>;
-  origem: Val | null;
-  abrirOrigem: (v: Val | null) => void;
-  notificar: (texto: string, tipo?: Notificacao['tipo']) => void;
-  notificacao: Notificacao | null;
-  complementar: ComplementoPedido | null;
-  pedirComplemento: (p: ComplementoPedido | null) => void;
-  versaoDados: number;
-  dadosAlterados: () => void;
+export interface Badges {
+  pendencias: number;
+  divergencias: number;
+  faltasCadastro: number;
+  fechada: boolean | null;
 }
 
 export interface ComplementoPedido {
@@ -49,7 +48,50 @@ export interface ComplementoPedido {
   aoSalvar?: () => void;
 }
 
+interface Ctx {
+  empresa: string;
+  setEmpresa: (e: string) => void;
+  empresaObj: Empresa | null;
+  competencia: string;
+  setCompetencia: (c: string) => void;
+  empresas: Empresa[];
+  competencias: string[];
+  recarregarEmpresas: () => Promise<void>;
+  recarregar: () => void;
+  origem: Val | null;
+  abrirOrigem: (v: Val | null) => void;
+  notificar: (texto: string, tipo?: TipoNotificacao) => void;
+  avisar: (texto: string, tipo?: TipoNotificacao) => void;
+  notificacao: NotificacaoItem | null;
+  notificacoes: NotificacaoItem[];
+  fecharNotificacao: (id: number) => void;
+  complementar: ComplementoPedido | null;
+  pedirComplemento: (p: ComplementoPedido | null) => void;
+  versaoDados: number;
+  dadosAlterados: () => void;
+  tema: Tema;
+  alternarTema: () => void;
+  densidade: Densidade;
+  alternarDensidade: () => void;
+  badges: Badges;
+  atualizarBadges: () => Promise<void>;
+  buscaAberta: boolean;
+  abrirBusca: () => void;
+  fecharBusca: () => void;
+  ir: (r: string) => void;
+  rota: string;
+  param?: string;
+  sub?: string;
+}
+
 const Contexto = createContext<Ctx | null>(null);
+
+const BADGES_VAZIO: Badges = {
+  pendencias: 0,
+  divergencias: 0,
+  faltasCadastro: 0,
+  fechada: null,
+};
 
 function lerLocal(chave: string) {
   try {
@@ -58,6 +100,7 @@ function lerLocal(chave: string) {
     return '';
   }
 }
+
 function gravarLocal(chave: string, v: string) {
   try {
     localStorage.setItem(chave, v);
@@ -66,31 +109,104 @@ function gravarLocal(chave: string, v: string) {
   }
 }
 
+function temaInicial(): Tema {
+  const salvo = lerLocal('folha.tema');
+  if (salvo === 'claro' || salvo === 'escuro') return salvo;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'escuro';
+  }
+  return 'claro';
+}
+
+function densidadeInicial(): Densidade {
+  const salvo = lerLocal('folha.densidade');
+  return salvo === 'compacto' ? 'compacto' : 'padrao';
+}
+
+function lerSegmentosRota(): string[] {
+  return window.location.hash
+    .replace(/^#\/?/, '')
+    .split('/')
+    .filter(Boolean)
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    });
+}
+
 export function ProvedorApp({ children }: { children: ReactNode }) {
-  const [empresa, setEmpresaE] = useState(lerLocal('folha.empresa'));
-  const [competencia, setCompetenciaE] = useState(lerLocal('folha.competencia'));
+  const [empresa, setEmpresaE] = useState(() => lerLocal('folha.empresa'));
+  const [competencia, setCompetenciaE] = useState(() => lerLocal('folha.competencia'));
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [competencias, setCompetencias] = useState<string[]>([]);
   const [origem, abrirOrigem] = useState<Val | null>(null);
-  const [notificacao, setNotificacao] = useState<Notificacao | null>(null);
+  const [notificacoes, setNotificacoes] = useState<NotificacaoItem[]>([]);
   const [complementar, pedirComplemento] = useState<ComplementoPedido | null>(null);
   const [versaoDados, setVersao] = useState(0);
+  const [tema, setTema] = useState<Tema>(temaInicial);
+  const [densidade, setDensidade] = useState<Densidade>(densidadeInicial);
+  const [badges, setBadges] = useState<Badges>(BADGES_VAZIO);
+  const [buscaAberta, setBuscaAberta] = useState(false);
+  const [segmentos, setSegmentos] = useState<string[]>(lerSegmentosRota);
+  const nextToastId = useRef(1);
 
-  const setEmpresa = (e: string) => {
+  useEffect(() => {
+    const onHash = () => setSegmentos(lerSegmentosRota());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.tema = tema;
+    gravarLocal('folha.tema', tema);
+  }, [tema]);
+
+  useEffect(() => {
+    document.documentElement.dataset.densidade = densidade;
+    gravarLocal('folha.densidade', densidade);
+  }, [densidade]);
+
+  const setEmpresa = useCallback((e: string) => {
     setEmpresaE(e);
     gravarLocal('folha.empresa', e);
-  };
-  const setCompetencia = (c: string) => {
+  }, []);
+
+  const setCompetencia = useCallback((c: string) => {
     setCompetenciaE(c);
     gravarLocal('folha.competencia', c);
-  };
+  }, []);
+
+  const ir = useCallback((r: string) => {
+    window.location.hash = r.startsWith('#') ? r : `#/${r.replace(/^\/+/, '')}`;
+  }, []);
+
+  const alternarTema = useCallback(() => {
+    setTema((t) => (t === 'claro' ? 'escuro' : 'claro'));
+  }, []);
+
+  const alternarDensidade = useCallback(() => {
+    setDensidade((d) => (d === 'padrao' ? 'compacto' : 'padrao'));
+  }, []);
+
+  const abrirBusca = useCallback(() => setBuscaAberta(true), []);
+  const fecharBusca = useCallback(() => setBuscaAberta(false), []);
 
   const recarregarEmpresas = useCallback(async () => {
     const lista = await api.get<Empresa[]>('/api/empresas');
     setEmpresas(lista);
     if (!lista.length) setEmpresa('');
     else if (!lista.some((e) => e.chave === empresa)) setEmpresa(lista[0].chave);
-  }, [empresa]);
+  }, [empresa, setEmpresa]);
+
+  const dadosAlterados = useCallback(() => setVersao((v) => v + 1), []);
+
+  const recarregar = useCallback(() => {
+    setVersao((v) => v + 1);
+    recarregarEmpresas().catch(() => undefined);
+  }, [recarregarEmpresas]);
 
   useEffect(() => {
     recarregarEmpresas().catch(() => undefined);
@@ -105,37 +221,151 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
     api
       .get<string[]>(`/api/competencias?empresa=${encodeURIComponent(empresa)}`)
       .then((c) => {
-        const mensais = c.filter((x) => /^\d{4}-\d{2}$/.test(x));
-        setCompetencias(mensais);
-        if (mensais.length && !mensais.includes(competencia)) setCompetencia(mensais[0]);
+        // Preserva competências mensais (AAAA-MM) E anuais de 13º salário (AAAA)
+        const validas = c.filter((x) => /^\d{4}(-\d{2})?$/.test(x));
+        setCompetencias(validas);
+        if (validas.length && !validas.includes(competencia)) {
+          const primeiraMensal = validas.find((x) => /^\d{4}-\d{2}$/.test(x));
+          setCompetencia(primeiraMensal ?? validas[0]);
+        }
       })
       .catch(() => setCompetencias([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [empresa, versaoDados]);
 
-  const notificar = useCallback((texto: string, tipo: Notificacao['tipo'] = 'sucesso') => {
-    setNotificacao({ texto, tipo });
-    window.setTimeout(() => setNotificacao((n) => (n?.texto === texto ? null : n)), 6000);
+  const atualizarBadges = useCallback(async () => {
+    if (!empresa) {
+      setBadges(BADGES_VAZIO);
+      return;
+    }
+    try {
+      const [painelRes, cobRes] = await Promise.all([
+        api.get<{
+          empresa?: {
+            resumo: Array<{
+              competencia: string;
+              divergencias: number;
+              pendencias: number;
+              fechamento: string;
+            }>;
+          };
+        }>(`/api/painel?empresa=${encodeURIComponent(empresa)}`),
+        api.get<{
+          razaoSocial?: boolean;
+          trabalhadoresSemCadastro?: number;
+          rubricasSemDescricao?: number;
+        }>(`/api/cobertura?empresa=${encodeURIComponent(empresa)}`),
+      ]);
+
+      const faltasCadastro =
+        (cobRes.trabalhadoresSemCadastro ?? 0) +
+        (cobRes.rubricasSemDescricao ?? 0) +
+        (cobRes.razaoSocial === false ? 1 : 0);
+
+      const resumo = painelRes.empresa?.resumo ?? [];
+      const atual = resumo.find((r) => r.competencia === competencia) ?? (!competencia ? resumo[0] : undefined);
+
+      if (atual) {
+        setBadges({
+          pendencias: atual.pendencias ?? 0,
+          divergencias: atual.divergencias ?? 0,
+          faltasCadastro,
+          fechada: atual.fechamento === 'fechada',
+        });
+        return;
+      }
+
+      if (competencia) {
+        try {
+          const p = await api.get<{
+            pendencias: Array<{ nivel: string }>;
+            divergencias: { linhas: unknown[] } | null;
+          }>(`/api/pendencias${qs({ empresa, competencia })}`);
+          setBadges({
+            pendencias: p.pendencias.filter((x) => x.nivel !== 'info').length,
+            divergencias: p.divergencias?.linhas?.length ?? 0,
+            faltasCadastro,
+            fechada: null,
+          });
+          return;
+        } catch {
+          /* segue com resumo parcial */
+        }
+      }
+
+      setBadges({
+        pendencias: 0,
+        divergencias: 0,
+        faltasCadastro,
+        fechada: null,
+      });
+    } catch {
+      /* mantém estado atual em erro transitório */
+    }
+  }, [empresa, competencia]);
+
+  useEffect(() => {
+    atualizarBadges().catch(() => undefined);
+  }, [atualizarBadges, versaoDados]);
+
+  const fecharNotificacao = useCallback((id: number) => {
+    setNotificacoes((lista) => lista.filter((n) => n.id !== id));
   }, []);
+
+  const notificar = useCallback((texto: string, tipo: TipoNotificacao = 'sucesso') => {
+    const id = nextToastId.current++;
+    setNotificacoes((lista) => [...lista.slice(-3), { id, texto, tipo }]);
+    window.setTimeout(() => {
+      setNotificacoes((lista) => lista.filter((n) => n.id !== id));
+    }, 6500);
+  }, []);
+
+  const empresaObj = useMemo(
+    () => empresas.find((e) => e.chave === empresa) ?? null,
+    [empresas, empresa],
+  );
+
+  const notificacao = notificacoes.length ? notificacoes[notificacoes.length - 1] : null;
+  const rota = segmentos[0] ?? 'painel';
+  const param = segmentos[1];
+  const sub = segmentos[2];
 
   return (
     <Contexto.Provider
       value={{
         empresa,
         setEmpresa,
+        empresaObj,
         competencia,
         setCompetencia,
         empresas,
         competencias,
         recarregarEmpresas,
+        recarregar,
         origem,
         abrirOrigem,
         notificar,
+        avisar: notificar,
         notificacao,
+        notificacoes,
+        fecharNotificacao,
         complementar,
         pedirComplemento,
         versaoDados,
-        dadosAlterados: () => setVersao((v) => v + 1),
+        dadosAlterados,
+        tema,
+        alternarTema,
+        densidade,
+        alternarDensidade,
+        badges,
+        atualizarBadges,
+        buscaAberta,
+        abrirBusca,
+        fecharBusca,
+        ir,
+        rota,
+        param,
+        sub,
       }}
     >
       {children}
@@ -173,12 +403,11 @@ export function useCarregar<T>(fn: () => Promise<T>, deps: unknown[]) {
 
 /** Rota baseada no hash (#/pagina/parametro). */
 export function useRota(): [string[], (r: string) => void] {
-  const ler = () => window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const [rota, setRota] = useState(ler());
+  const [rota, setRota] = useState(lerSegmentosRota);
   useEffect(() => {
-    const f = () => setRota(ler());
+    const f = () => setRota(lerSegmentosRota());
     window.addEventListener('hashchange', f);
     return () => window.removeEventListener('hashchange', f);
   }, []);
-  return [rota, (r: string) => (window.location.hash = r.startsWith('#') ? r : `#/${r}`)];
+  return [rota, (r: string) => (window.location.hash = r.startsWith('#') ? r : `#/${r.replace(/^\/+/, '')}`)];
 }

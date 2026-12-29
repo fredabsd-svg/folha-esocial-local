@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import yazl from 'yazl';
 import { TABELAS_PADRAO, type ConjuntoTabelas, Tabelas } from '../calculo/tabelas.js';
 import type { Documento, Marca } from '../compartilhado/tipos.js';
 import type { Armazenamento } from '../db/armazenamento.js';
@@ -34,7 +35,7 @@ export function normalizarParametros(bruto: Record<string, unknown>): Parametros
     }
   }
   if (!p.empresa || !/^[12]:[0-9A-Z]{8,14}$/.test(p.empresa)) throw new ErroParametro('Selecione a empresa.');
-  for (const c of ['competencia', 'perIni', 'perFim'] as const) {
+  for (const c of ['competencia', 'competenciaBase', 'perIni', 'perFim'] as const) {
     const v = p[c];
     if (v && !/^\d{4}(-\d{2})?$/.test(v)) throw new ErroParametro(`${c} deve estar no formato AAAA-MM`);
   }
@@ -84,6 +85,75 @@ export async function exportarDocumento(arm: Armazenamento, tipo: string, bruto:
   );
   await arm.salvarRelatorio(id, buf);
   return { id, buf, nome, mime: MIME[formato] };
+}
+
+function sanitizarNomeZip(s: string): string {
+  return (
+    s
+      .replace(/\.\./g, '')
+      .replace(/[\\/]+/g, '_')
+      .replace(/[^0-9A-Za-z._-]/g, '_')
+      .replace(/^_+|_+$/g, '') || 'relatorio'
+  );
+}
+
+export async function exportarPacoteCompetencia(
+  arm: Armazenamento,
+  empChave: string,
+  opcoes: {
+    competencia: string;
+    indApuracao?: '1' | '2';
+    tipos: string[];
+    formato: 'pdf' | 'xlsx' | 'ambos';
+    mascararCpf?: boolean;
+  },
+): Promise<{ nome: string; buffer: Buffer; mime: string }> {
+  if (!empChave || !/^[12]:[0-9A-Z]{8,14}$/.test(empChave)) throw new ErroParametro('Selecione a empresa.');
+  if (!opcoes.competencia || !/^\d{4}(-\d{2})?$/.test(opcoes.competencia)) {
+    throw new ErroParametro('Competência deve estar no formato AAAA-MM (ou AAAA para 13º).');
+  }
+  if (!['pdf', 'xlsx', 'ambos'].includes(opcoes.formato)) throw new ErroParametro('Formato de pacote inválido.');
+  const tiposUnicos = [...new Set((opcoes.tipos ?? []).map((t) => String(t).trim()).filter(Boolean))];
+  if (!tiposUnicos.length) throw new ErroParametro('Selecione ao menos um relatório para o pacote.');
+
+  const formatos: Array<'pdf' | 'xlsx'> = opcoes.formato === 'ambos' ? ['pdf', 'xlsx'] : [opcoes.formato];
+  const compMensal = opcoes.competencia.length === 4 ? `${opcoes.competencia}-12` : opcoes.competencia;
+
+  const arquivos: Array<{ nome: string; buf: Buffer }> = [];
+  for (const tipo of tiposUnicos) {
+    const def = obterRelatorio(tipo);
+    if (!def) throw new ErroParametro(`Relatório desconhecido: ${tipo}`);
+    const ehPeriodo = def.parametros.some((p) => p.tipo === 'periodo');
+    const params: Record<string, unknown> = ehPeriodo
+      ? { empresa: empChave, perIni: compMensal, perFim: compMensal, mascararCpf: !!opcoes.mascararCpf }
+      : {
+          empresa: empChave,
+          competencia: opcoes.competencia,
+          indApuracao: opcoes.indApuracao ?? '1',
+          mascararCpf: !!opcoes.mascararCpf,
+        };
+    const doc = gerarDocumento(arm, tipo, params);
+    for (const fmt of formatos) {
+      const buf = fmt === 'pdf' ? await gerarPdf(doc) : await gerarXlsx(doc);
+      const nomeInterno = sanitizarNomeZip(`${tipo}_${opcoes.competencia}.${fmt}`);
+      arquivos.push({ nome: nomeInterno, buf });
+    }
+  }
+
+  const buffer = await new Promise<Buffer>((resolve, reject) => {
+    const zip = new yazl.ZipFile();
+    const partes: Buffer[] = [];
+    zip.outputStream.on('data', (chunk: Buffer) => partes.push(chunk));
+    zip.outputStream.on('end', () => resolve(Buffer.concat(partes)));
+    zip.outputStream.on('error', reject);
+    for (const arq of arquivos) {
+      zip.addBuffer(arq.buf, arq.nome);
+    }
+    zip.end();
+  });
+
+  const nome = sanitizarNomeZip(`pacote-folha-${opcoes.competencia}.zip`);
+  return { nome, buffer, mime: 'application/zip' };
 }
 
 export { MIME };

@@ -3,7 +3,8 @@
  * ChaCha20-Poly1305) + arquivos originais e relatórios cifrados (AES-256-GCM).
  */
 import Database from 'better-sqlite3-multiple-ciphers';
-import { promises as fs, existsSync, mkdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { promises as fs, existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config.js';
 import { cifrar, decifrar, derivarChave, obterChaveMestra } from '../seguranca/cripto.js';
@@ -209,6 +210,18 @@ const MIGRACOES: string[] = [
   );
   CREATE INDEX ix_rubrec ON rubricas_recibo(emp_chave, cod_rubr, ide_tab_rubr);
   `,
+  // 3: índices adicionais para consultas de carteira, painel, XSD, conflitos e histórico
+  `
+  CREATE INDEX IF NOT EXISTS idx_eventos_emp_sit_tipo_per ON eventos(emp_chave, situacao, tipo, per_apur);
+  CREATE INDEX IF NOT EXISTS idx_eventos_emp_sit_cpf_tipo ON eventos(emp_chave, situacao, cpf, tipo);
+  CREATE INDEX IF NOT EXISTS idx_eventos_xsd_status ON eventos(xsd_status);
+  CREATE INDEX IF NOT EXISTS idx_eventos_substituido ON eventos(substituido_por);
+  CREATE INDEX IF NOT EXISTS idx_conflitos_evento ON conflitos(evento_id);
+  CREATE INDEX IF NOT EXISTS idx_conflitos_importacao ON conflitos(importacao_id);
+  CREATE INDEX IF NOT EXISTS idx_ocorrencias_ev_imp ON ocorrencias(evento_pk, importacao_id);
+  CREATE INDEX IF NOT EXISTS idx_relatorios_emp_id ON relatorios_gerados(emp_chave, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_solicitacoes_emp_id ON solicitacoes(emp_chave, id DESC);
+  `,
 ];
 
 export class Armazenamento {
@@ -217,12 +230,13 @@ export class Armazenamento {
     readonly dir: string,
     private readonly chaveOriginais: Buffer,
     private readonly chaveRelatorios: Buffer,
+    private readonly chaveCofre: Buffer,
     readonly modoChave: string,
   ) {}
 
   static async abrir(cfg: Pick<Config, 'dadosDir' | 'modoChave'>): Promise<Armazenamento> {
     const dir = cfg.dadosDir;
-    for (const sub of ['', 'originais', 'relatorios', 'xsd']) {
+    for (const sub of ['', 'originais', 'relatorios', 'xsd', 'cofre']) {
       mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
     }
     const mestra = await obterChaveMestra(dir, cfg.modoChave);
@@ -248,20 +262,25 @@ export class Armazenamento {
       );
     }
     db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 5000');
+    db.pragma('synchronous = NORMAL');
+    db.pragma('cache_size = -64000');
+    db.pragma('temp_store = MEMORY');
     db.pragma('foreign_keys = ON');
     db.pragma('secure_delete = ON');
     const versao = db.pragma('user_version', { simple: true }) as number;
     for (let i = versao; i < MIGRACOES.length; i++) {
-      db.exec('BEGIN');
-      db.exec(MIGRACOES[i]);
-      db.pragma(`user_version = ${i + 1}`);
-      db.exec('COMMIT');
+      db.transaction(() => {
+        db.exec(MIGRACOES[i]);
+        db.pragma(`user_version = ${i + 1}`);
+      })();
     }
     return new Armazenamento(
       db,
       dir,
       derivarChave(mestra, 'originais'),
       derivarChave(mestra, 'relatorios'),
+      derivarChave(mestra, 'cofre'),
       cfg.modoChave,
     );
   }
@@ -281,7 +300,24 @@ export class Armazenamento {
 
   async salvarOriginal(sha: string, dados: Buffer) {
     const p = this.caminhoOriginal(sha);
-    if (!existsSync(p)) await fs.writeFile(p, cifrar(this.chaveOriginais, dados), { mode: 0o600 });
+    if (existsSync(p)) return;
+    const tmp = `${p}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
+    try {
+      await fs.writeFile(tmp, cifrar(this.chaveOriginais, dados), { mode: 0o600 });
+      if (existsSync(p)) {
+        await fs.rm(tmp, { force: true });
+        return;
+      }
+      try {
+        renameSync(tmp, p);
+      } catch (e) {
+        await fs.rm(tmp, { force: true });
+        if (!existsSync(p)) throw e;
+      }
+    } catch (e) {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      throw e;
+    }
   }
 
   async lerOriginal(sha: string): Promise<Buffer> {
@@ -293,7 +329,8 @@ export class Armazenamento {
   }
 
   private caminhoRelatorio(id: number) {
-    return path.join(this.dir, 'relatorios', `${Math.trunc(id)}.bin`);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('ID de relatório inválido');
+    return path.join(this.dir, 'relatorios', `${id}.bin`);
   }
 
   async salvarRelatorio(id: number, dados: Buffer) {
@@ -306,6 +343,38 @@ export class Armazenamento {
 
   async removerRelatorio(id: number) {
     await fs.rm(this.caminhoRelatorio(id), { force: true });
+  }
+
+  private caminhoCofre(nome: string) {
+    if (!/^[a-z0-9_-]{1,64}$/.test(nome)) throw new Error('Nome de item do cofre inválido');
+    return path.join(this.dir, 'cofre', `${nome}.bin`);
+  }
+
+  async salvarCofre(nome: string, dados: Buffer): Promise<void> {
+    const p = this.caminhoCofre(nome);
+    const tmp = `${p}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
+    try {
+      await fs.writeFile(tmp, cifrar(this.chaveCofre, dados), { mode: 0o600 });
+      renameSync(tmp, p);
+    } catch (e) {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  async lerCofre(nome: string): Promise<Buffer | null> {
+    const p = this.caminhoCofre(nome);
+    try {
+      const buf = await fs.readFile(p);
+      return decifrar(this.chaveCofre, buf);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw e;
+    }
+  }
+
+  async removerCofre(nome: string): Promise<void> {
+    await fs.rm(this.caminhoCofre(nome), { force: true });
   }
 
   // ---------------------------------------------------------------- config

@@ -75,6 +75,17 @@ export interface TabelaValor {
   conferidoEm?: string;
 }
 
+export interface TabelaSalarioFamilia {
+  id: string;
+  versao: string;
+  vigenciaInicio: string;
+  vigenciaFim?: string | null;
+  limiteRemuneracao: number;
+  valorCota: number;
+  fonte: string;
+  conferidoEm?: string;
+}
+
 export interface RegraAvisoPrevio {
   id: string;
   versao: string;
@@ -93,6 +104,7 @@ export interface ConjuntoTabelas {
   irrf: TabelaIrrf[];
   fgts: TabelaFgts[];
   salarioMinimo: TabelaValor[];
+  salarioFamilia?: TabelaSalarioFamilia[];
   avisoPrevio: RegraAvisoPrevio;
   toleranciaConferencia: number;
 }
@@ -241,7 +253,19 @@ export const TABELAS_PADRAO: ConjuntoTabelas = {
       vigenciaInicio: '2026-01',
       vigenciaFim: null,
       valor: 1621.0,
-      fonte: 'Decreto federal de dezembro/2025 (conferir o número do decreto)',
+      fonte: 'Decreto nº 12.797, de 23/12/2025',
+      conferidoEm: '2026-08-28',
+    },
+  ],
+  salarioFamilia: [
+    {
+      id: 'SF-2026',
+      versao: '1',
+      vigenciaInicio: '2026-01',
+      vigenciaFim: null,
+      limiteRemuneracao: 1980.38,
+      valorCota: 67.54,
+      fonte: 'Portaria Interministerial MPS/MF nº 13/2026',
       conferidoEm: '2026-08-28',
     },
   ],
@@ -256,11 +280,17 @@ export const TABELAS_PADRAO: ConjuntoTabelas = {
   toleranciaConferencia: 0.01,
 };
 
+function normalizarCompetencia(competencia: string): string {
+  const s = competencia.trim();
+  if (/^\d{4}$/.test(s)) return `${s}-12`;
+  return s.slice(0, 7);
+}
+
 function vigente<T extends { vigenciaInicio: string; vigenciaFim?: string | null }>(
   lista: T[],
   competencia: string,
 ): T | undefined {
-  const c = competencia.slice(0, 7);
+  const c = normalizarCompetencia(competencia);
   return lista.find((t) => t.vigenciaInicio <= c && (!t.vigenciaFim || t.vigenciaFim >= c));
 }
 
@@ -277,6 +307,9 @@ export class Tabelas {
   }
   salarioMinimo(competencia: string) {
     return vigente(this.conjunto.salarioMinimo, competencia);
+  }
+  salarioFamilia(competencia: string) {
+    return vigente(this.conjunto.salarioFamilia ?? [], competencia);
   }
   get aviso() {
     return this.conjunto.avisoPrevio;
@@ -297,20 +330,66 @@ export function validarConjunto(obj: unknown): { ok: true; conjunto: ConjuntoTab
   if (!Array.isArray(o.irrf) || !o.irrf.length) erros.push('irrf: lista obrigatória.');
   if (!Array.isArray(o.fgts) || !o.fgts.length) erros.push('fgts: lista obrigatória.');
   if (!Array.isArray(o.salarioMinimo)) erros.push('salarioMinimo: lista obrigatória.');
+  if (o.salarioFamilia !== undefined && !Array.isArray(o.salarioFamilia)) {
+    erros.push('salarioFamilia: deve ser uma lista quando informado.');
+  }
   for (const t of o.inss ?? []) {
-    if (!t.id || !comp(t.vigenciaInicio) || !num(t.teto) || !Array.isArray(t.faixas) || !t.fonte) {
+    if (!t.id || !comp(t.vigenciaInicio) || (t.vigenciaFim != null && !comp(t.vigenciaFim)) || !num(t.teto) || !Array.isArray(t.faixas) || !t.fonte) {
       erros.push(`inss ${t.id ?? '?'}: campos id, vigenciaInicio (AAAA-MM), teto, faixas e fonte são obrigatórios.`);
     } else if (t.faixas.some((f) => !num(f.ate) || !num(f.aliquota) || f.aliquota > 1)) {
       erros.push(`inss ${t.id}: faixas inválidas.`);
     }
   }
   for (const t of o.irrf ?? []) {
-    if (!t.id || !comp(t.vigenciaInicio) || !Array.isArray(t.faixas) || !t.fonte || !num(t.deducaoDependente)) {
-      erros.push(`irrf ${t.id ?? '?'}: campos id, vigenciaInicio, faixas, deducaoDependente e fonte são obrigatórios.`);
+    if (
+      !t.id ||
+      !comp(t.vigenciaInicio) ||
+      (t.vigenciaFim != null && !comp(t.vigenciaFim)) ||
+      !Array.isArray(t.faixas) ||
+      !t.faixas.length ||
+      !t.fonte ||
+      !num(t.deducaoDependente) ||
+      !num(t.descontoSimplificado) ||
+      !num(t.dispensaRetencaoAte)
+    ) {
+      erros.push(
+        `irrf ${t.id ?? '?'}: campos id, vigenciaInicio, faixas, deducaoDependente, descontoSimplificado, dispensaRetencaoAte e fonte são obrigatórios.`,
+      );
+    } else if (t.faixas.some((f) => (f.ate !== null && !num(f.ate)) || !num(f.aliquota) || f.aliquota > 1 || !num(f.deducao))) {
+      erros.push(`irrf ${t.id}: faixas inválidas.`);
+    }
+    if (t.reducao != null) {
+      const r = t.reducao;
+      if (
+        typeof r !== 'object' ||
+        !num(r.limiteIsencao) ||
+        !num(r.limiteReducao) ||
+        !num(r.constante) ||
+        !num(r.coeficiente) ||
+        !num(r.reducaoMaxima) ||
+        typeof r.aplicaAo13 !== 'boolean' ||
+        !r.fonte
+      ) {
+        erros.push(`irrf ${t.id ?? '?'}: objeto reducao inválido.`);
+      }
     }
   }
   for (const t of o.fgts ?? []) {
-    if (!t.id || !comp(t.vigenciaInicio) || !num(t.aliquota) || !t.fonte) erros.push(`fgts ${t.id ?? '?'}: inválido.`);
+    if (!t.id || !comp(t.vigenciaInicio) || (t.vigenciaFim != null && !comp(t.vigenciaFim)) || !num(t.aliquota) || !t.fonte) {
+      erros.push(`fgts ${t.id ?? '?'}: inválido.`);
+    }
+  }
+  for (const t of o.salarioFamilia ?? []) {
+    if (
+      !t.id ||
+      !comp(t.vigenciaInicio) ||
+      (t.vigenciaFim != null && !comp(t.vigenciaFim)) ||
+      !num(t.limiteRemuneracao) ||
+      !num(t.valorCota) ||
+      !t.fonte
+    ) {
+      erros.push(`salarioFamilia ${t.id ?? '?'}: campos id, vigenciaInicio, limiteRemuneracao, valorCota e fonte são obrigatórios.`);
+    }
   }
   if (!o.avisoPrevio || !num(o.avisoPrevio.diasBase)) erros.push('avisoPrevio: obrigatório.');
   if (erros.length) return { ok: false, erros };

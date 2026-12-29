@@ -3,7 +3,7 @@
  */
 import { ultimoDiaMes } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
-import type { DB } from '../db/armazenamento.js';
+import type { Armazenamento, DB } from '../db/armazenamento.js';
 import { afastamentos, cadastro, contrato, descricaoAfastamento, desligamento, rubrica, vinculos } from '../dominio/cadastros.js';
 import { desc, txt } from '../xml/arvore.js';
 import { Dados } from '../dominio/dados.js';
@@ -19,19 +19,128 @@ export function listarEmpresas(db: DB) {
     )
     .all() as Array<{ emp_chave: string; eventos: number; trabalhadores: number; ultima: string }>;
   const m = new Map(stats.map((s) => [s.emp_chave, s]));
-  return empresas.map((e) => ({ ...e, estatisticas: m.get(String(e.chave)) ?? { eventos: 0, trabalhadores: 0, ultima: null } }));
+  return empresas.map((e) => {
+    const chave = String(e.chave ?? '');
+    return { ...e, chave, estatisticas: m.get(chave) ?? { eventos: 0, trabalhadores: 0, ultima: null } };
+  });
 }
 
 export function competencias(db: DB, empresa: string) {
   return new Dados(db, empresa).competencias();
 }
 
+export interface ResumoCarteiraEmpresa {
+  emp_chave: string;
+  fechada_ultima: boolean;
+  tem_s1010: boolean;
+  tem_s2200: boolean;
+  xsd_invalidos: number;
+  conflitos: number;
+  pendencias_estimadas: number;
+}
+
+/**
+ * Resumo agregado de toda a carteira em 1 única consulta SQL por emp_chave,
+ * evitando montar a folha para N empresas.
+ */
+export function resumoCarteira(arm: Armazenamento): Map<string, ResumoCarteiraEmpresa> {
+  const linhas = arm.db
+    .prepare(
+      `WITH ev_agg AS (
+         SELECT
+           emp_chave,
+           max(CASE WHEN situacao = 'ativo' AND tipo IN ('S-1200','S-1299','S-5001','S-5003') AND per_apur IS NOT NULL THEN per_apur END) AS ultima_comp,
+           max(CASE WHEN situacao = 'ativo' AND tipo = 'S-1010' THEN 1 ELSE 0 END) AS tem_s1010,
+           max(CASE WHEN situacao = 'ativo' AND tipo IN ('S-2200','S-2300') THEN 1 ELSE 0 END) AS tem_s2200,
+           sum(CASE WHEN situacao = 'ativo' AND xsd_status = 'invalido' THEN 1 ELSE 0 END) AS xsd_invalidos
+         FROM eventos
+         WHERE emp_chave IS NOT NULL
+         GROUP BY emp_chave
+       ),
+       conf_agg AS (
+         SELECT e.emp_chave, count(*) AS conflitos
+         FROM conflitos c
+         JOIN eventos e ON e.evento_id = c.evento_id
+         WHERE e.emp_chave IS NOT NULL
+         GROUP BY e.emp_chave
+       ),
+       fech_ultima AS (
+         SELECT
+           a.emp_chave,
+           CASE
+             WHEN a.ultima_comp IS NULL THEN 0
+             WHEN (
+               SELECT e2.tipo FROM eventos e2
+               WHERE e2.emp_chave = a.emp_chave
+                 AND e2.situacao = 'ativo'
+                 AND e2.per_apur = a.ultima_comp
+                 AND e2.tipo IN ('S-1299','S-1298')
+               ORDER BY e2.id DESC
+               LIMIT 1
+             ) = 'S-1299' THEN 1
+             ELSE 0
+           END AS fechada_ultima
+         FROM ev_agg a
+       )
+       SELECT
+         emp.chave AS emp_chave,
+         coalesce(f.fechada_ultima, 0) AS fechada_ultima,
+         coalesce(a.tem_s1010, 0) AS tem_s1010,
+         coalesce(a.tem_s2200, 0) AS tem_s2200,
+         coalesce(a.xsd_invalidos, 0) AS xsd_invalidos,
+         coalesce(c.conflitos, 0) AS conflitos,
+         (
+           coalesce(a.xsd_invalidos, 0) +
+           coalesce(c.conflitos, 0) +
+           (CASE WHEN a.ultima_comp IS NOT NULL AND coalesce(f.fechada_ultima, 0) = 0 THEN 1 ELSE 0 END) +
+           (CASE WHEN a.ultima_comp IS NOT NULL AND coalesce(a.tem_s1010, 0) = 0 THEN 1 ELSE 0 END) +
+           (CASE WHEN a.ultima_comp IS NOT NULL AND coalesce(a.tem_s2200, 0) = 0 THEN 1 ELSE 0 END) +
+           (CASE WHEN emp.razao_social IS NULL OR trim(emp.razao_social) = '' THEN 1 ELSE 0 END)
+         ) AS pendencias_estimadas
+       FROM empresas emp
+       LEFT JOIN ev_agg a ON a.emp_chave = emp.chave
+       LEFT JOIN conf_agg c ON c.emp_chave = emp.chave
+       LEFT JOIN fech_ultima f ON f.emp_chave = emp.chave`,
+    )
+    .all() as Array<{
+    emp_chave: string;
+    fechada_ultima: number;
+    tem_s1010: number;
+    tem_s2200: number;
+    xsd_invalidos: number;
+    conflitos: number;
+    pendencias_estimadas: number;
+  }>;
+
+  const mapa = new Map<string, ResumoCarteiraEmpresa>();
+  for (const l of linhas) {
+    mapa.set(l.emp_chave, {
+      emp_chave: l.emp_chave,
+      fechada_ultima: l.fechada_ultima === 1,
+      tem_s1010: l.tem_s1010 === 1,
+      tem_s2200: l.tem_s2200 === 1,
+      xsd_invalidos: l.xsd_invalidos,
+      conflitos: l.conflitos,
+      pendencias_estimadas: l.pendencias_estimadas,
+    });
+  }
+  return mapa;
+}
+
 export function painel(db: DB, tab: Tabelas, empresa?: string) {
+  const contagensEventos = db
+    .prepare(
+      `SELECT
+         coalesce(sum(CASE WHEN situacao = 'ativo' THEN 1 ELSE 0 END), 0) AS ativos,
+         coalesce(sum(CASE WHEN situacao <> 'ativo' THEN 1 ELSE 0 END), 0) AS inativos
+       FROM eventos`,
+    )
+    .get() as { ativos: number; inativos: number };
   const geral = {
     empresas: (db.prepare('SELECT count(*) n FROM empresas').get() as { n: number }).n,
     importacoes: (db.prepare('SELECT count(*) n FROM importacoes').get() as { n: number }).n,
-    eventos: (db.prepare("SELECT count(*) n FROM eventos WHERE situacao = 'ativo'").get() as { n: number }).n,
-    eventosInativos: (db.prepare("SELECT count(*) n FROM eventos WHERE situacao <> 'ativo'").get() as { n: number }).n,
+    eventos: contagensEventos.ativos,
+    eventosInativos: contagensEventos.inativos,
     relatorios: (db.prepare('SELECT count(*) n FROM relatorios_gerados').get() as { n: number }).n,
   };
   const ultimasImportacoes = db
@@ -39,13 +148,18 @@ export function painel(db: DB, tab: Tabelas, empresa?: string) {
     .all();
   if (!empresa) return { geral, ultimasImportacoes };
   const d = new Dados(db, empresa);
-  const comps = d.competencias().filter((c) => /^\d{4}-\d{2}$/.test(c));
+  const comps = d
+    .competencias()
+    .filter((c) => /^\d{4}(-\d{2})?$/.test(c))
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, 24);
   const porTipo = db
     .prepare(`SELECT tipo, count(*) n FROM eventos WHERE emp_chave = ? AND situacao = 'ativo' GROUP BY tipo ORDER BY tipo`)
     .all(empresa);
-  const resumo = comps.slice(0, 6).map((c) => {
-    const f = montarFolha(d, tab, c, '1');
-    const fech = [...d.doPeriodo('S-1299', c, '1'), ...d.doPeriodo('S-1298', c, '1')].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
+  const resumo = comps.map((c) => {
+    const ind = /^\d{4}$/.test(c) ? '2' : '1';
+    const f = montarFolha(d, tab, c, ind);
+    const fech = [...d.doPeriodo('S-1299', c, ind), ...d.doPeriodo('S-1298', c, ind)].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
     const soma = (k: 'proventos' | 'descontos' | 'liquido' | 'pago') =>
       Math.round(f.reduce((a, t) => a + (typeof t[k].v === 'number' ? (t[k].v as number) * 100 : 0), 0)) / 100;
     return {
@@ -141,12 +255,19 @@ export function detalheEvento(db: DB, id: number) {
         WHERE o.evento_pk = ? ORDER BY o.importacao_id`,
     )
     .all(id);
-  const relacionados = db
-    .prepare(
-      `SELECT id, evento_id, tipo, situacao, situacao_motivo FROM eventos
-        WHERE (substituido_por = ? OR id = ? OR (chave_natural IS NOT NULL AND chave_natural = ?)) AND id <> ? ORDER BY id`,
-    )
-    .all(id, e.substituido_por ?? -1, e.chave_natural ?? '', id);
+  const relacionados = e.chave_natural
+    ? db
+        .prepare(
+          `SELECT id, evento_id, tipo, situacao, situacao_motivo FROM eventos
+            WHERE (substituido_por = ? OR id = ? OR chave_natural = ?) AND id <> ? ORDER BY id`,
+        )
+        .all(id, e.substituido_por ?? -1, e.chave_natural, id)
+    : db
+        .prepare(
+          `SELECT id, evento_id, tipo, situacao, situacao_motivo FROM eventos
+            WHERE (substituido_por = ? OR id = ?) AND id <> ? ORDER BY id`,
+        )
+        .all(id, e.substituido_por ?? -1, id);
   const conflitos = db.prepare('SELECT * FROM conflitos WHERE evento_id = ?').all(e.evento_id);
   const { arvore_json, ...resto } = e;
   return {
@@ -162,25 +283,44 @@ export function detalheEvento(db: DB, id: number) {
 
 export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, competencia?: string, q?: string) {
   const d = new Dados(db, empresa);
+  const todosVinculos = vinculos(d);
+  const vinculosPorCpf = new Map<string, typeof todosVinculos>();
   const cpfs = new Set<string>();
-  for (const v of vinculos(d)) cpfs.add(v.cpf);
-  for (const e of d.todos('S-1200')) if (e.cpf) cpfs.add(e.cpf);
+  for (const v of todosVinculos) {
+    cpfs.add(v.cpf);
+    const lista = vinculosPorCpf.get(v.cpf);
+    if (lista) lista.push(v);
+    else vinculosPorCpf.set(v.cpf, [v]);
+  }
+  const s1200PorCpf = new Map<string, ReturnType<Dados['todos']>>();
+  for (const e of d.todos('S-1200')) {
+    if (!e.cpf) continue;
+    cpfs.add(e.cpf);
+    const lista = s1200PorCpf.get(e.cpf);
+    if (lista) lista.push(e);
+    else s1200PorCpf.set(e.cpf, [e]);
+  }
   const refData = competencia ? ultimoDiaMes(competencia) : new Date().toISOString().slice(0, 10);
   const folha = new Map<string, TrabalhadorFolha>(competencia ? montarFolha(d, tab, competencia, '1').map((t) => [t.cpf, t]) : []);
+  const termo = q ? q.toLowerCase() : '';
+  const termoDigitos = q ? q.replace(/\D/g, '') || '§' : '';
   const r = [];
   for (const cpf of cpfs) {
-    const vinc = vinculos(d).filter((v) => v.cpf === cpf);
-    const mat = vinc[0]?.matricula ?? d.doTrabalhador('S-1200', cpf)[0]?.matricula;
-    const s1200 = d.doTrabalhador('S-1200', cpf)[0];
+    const vinc = vinculosPorCpf.get(cpf) ?? [];
+    const s1200s = s1200PorCpf.get(cpf) ?? [];
+    const s1200 = s1200s[0];
+    const mat = vinc[0]?.matricula ?? s1200?.matricula;
     const cad = cadastro(d, cpf, refData, s1200 ? { ev: s1200, c: undefined } : undefined);
-    const ctr = contrato(d, cpf, mat, refData);
-    const desl = desligamento(d, cpf, mat);
     const nome = String(cad.nome.v ?? '');
     if (q) {
-      const t = q.toLowerCase();
-      if (!nome.toLowerCase().includes(t) && !cpf.includes(q.replace(/\D/g, '') || '§') && (mat ?? '').toLowerCase() !== t) continue;
+      if (!nome.toLowerCase().includes(termo) && !cpf.includes(termoDigitos) && (mat ?? '').toLowerCase() !== termo) continue;
     }
-    const ultimas = d.doTrabalhador('S-1200', cpf).map((e) => e.perApur ?? '').sort();
+    const ctr = contrato(d, cpf, mat, refData);
+    const desl = desligamento(d, cpf, mat);
+    let ultimaRemuneracao: string | null = null;
+    for (const e of s1200s) {
+      if (e.perApur && (!ultimaRemuneracao || e.perApur > ultimaRemuneracao)) ultimaRemuneracao = e.perApur;
+    }
     const f = folha.get(cpf);
     r.push({
       cpf,
@@ -190,7 +330,7 @@ export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, compe
       cargo: ctr.cargo.v,
       admissao: ctr.dtAdm.v,
       desligamento: desl?.dataRef ?? null,
-      ultimaRemuneracao: ultimas[ultimas.length - 1] ?? null,
+      ultimaRemuneracao,
       situacao: f?.situacao.v ?? (desl?.dataRef && desl.dataRef <= refData ? 'Desligado' : vinc.length ? 'Com vínculo' : 'Sem vínculo importado'),
       liquido: f?.liquido.v ?? null,
       pendencias: f ? f.pendencias.filter((p) => p.nivel !== 'info').length : null,
@@ -268,10 +408,15 @@ export function pendenciasCadastro(db: DB, empresa: string) {
   const hoje = new Date().toISOString().slice(0, 10);
   const cpfs = new Map<string, string | undefined>();
   for (const t of ['S-1200', 'S-2299', 'S-2206', 'S-1210']) for (const e of d.todos(t)) if (e.cpf && !cpfs.has(e.cpf)) cpfs.set(e.cpf, e.matricula);
-  for (const v of vinculos(d)) cpfs.set(v.cpf, v.matricula);
+  const todosVinculos = vinculos(d);
+  const cpfsComVinculo = new Set<string>();
+  for (const v of todosVinculos) {
+    cpfs.set(v.cpf, v.matricula);
+    cpfsComVinculo.add(v.cpf);
+  }
   const trabalhadores = [];
   for (const [cpf, mat] of cpfs) {
-    const temVinculo = vinculos(d).some((v) => v.cpf === cpf);
+    const temVinculo = cpfsComVinculo.has(cpf);
     const cad = cadastro(d, cpf, hoje);
     const ctr = contrato(d, cpf, mat, hoje);
     const campos = { nome: cad.nome, cargo: ctr.cargo, cbo: ctr.cbo, salario: ctr.salario, data_admissao: ctr.dtAdm, dependentes_irrf: cad.dependentesVal };
@@ -337,7 +482,7 @@ export function detalheImportacao(db: DB, id: number) {
   const competencias = db
     .prepare(
       `SELECT e.emp_chave, e.per_apur, e.tipo, count(DISTINCT e.cpf) trabalhadores, count(*) n FROM ocorrencias o JOIN eventos e ON e.id = o.evento_pk
-        WHERE o.importacao_id = ? AND e.tipo IN ('S-1200','S-1210','S-1299','S-5001','S-5003') GROUP BY e.emp_chave, e.per_apur, e.tipo ORDER BY e.per_apur`,
+        WHERE o.importacao_id = ? AND e.tipo IN ('S-1200','S-1210','S-1299','S-2299','S-5001','S-5002','S-5003','S-5011','S-5012','S-5013') GROUP BY e.emp_chave, e.per_apur, e.tipo ORDER BY e.per_apur`,
     )
     .all(id);
   const solicitacao = imp.solicitacao_id ? db.prepare('SELECT * FROM solicitacoes WHERE id = ?').get(imp.solicitacao_id) : null;

@@ -158,9 +158,9 @@ function coletarItens(d: Dados, ev: EvCarregado, dm: Ctx, per: string, tagItem: 
   return itens;
 }
 
-export function pagamentos(d: Dados, cpf: string): Pagamento[] {
+function pagamentosDeEventos(evs: EvCarregado[]): Pagamento[] {
   const r: Pagamento[] = [];
-  for (const ev of d.doTrabalhador('S-1210', cpf)) {
+  for (const ev of evs) {
     for (const ip of sel(ev.raiz, 'ideBenef/infoPgto')) {
       const vrLiq = vx(ev, um(ip, 'vrLiq'), 'moeda');
       r.push({
@@ -175,6 +175,21 @@ export function pagamentos(d: Dados, cpf: string): Pagamento[] {
     }
   }
   return r;
+}
+
+export function pagamentos(d: Dados, cpf: string): Pagamento[] {
+  return pagamentosDeEventos(d.doTrabalhador('S-1210', cpf));
+}
+
+function agruparPorCpf(evs: EvCarregado[]): Map<string, EvCarregado[]> {
+  const mapa = new Map<string, EvCarregado[]>();
+  for (const e of evs) {
+    if (!e.cpf) continue;
+    let l = mapa.get(e.cpf);
+    if (!l) mapa.set(e.cpf, (l = []));
+    l.push(e);
+  }
+  return mapa;
 }
 
 function montarDm(
@@ -231,17 +246,41 @@ function montarDm(
 }
 
 // ------------------------------------------------------------------ totalizadores
+const TP_VALOR_5001_SEGURADO = new Set(['11', '12', '13', '14', '15', '16']);
+const TP_VALOR_5003_EXCLUIDOS = new Set(['41', '42', '43', '44']);
+
 function bases5001(evs: EvCarregado[], ind13: string) {
   let total = 0;
   const fontes: RefXml[] = [];
   for (const ev of evs) {
     for (const b of desc(ev.raiz, 'infoBaseCS')) {
-      if (txt(b, 'ind13') !== ind13 || txt(b, 'tpValor') !== '11') continue;
-      total += Number(txt(b, 'valor') ?? 0) * 100;
+      if (txt(b, 'ind13') !== ind13) continue;
+      const tpValor = txt(b, 'tpValor') ?? '';
+      if (!TP_VALOR_5001_SEGURADO.has(tpValor)) continue;
+      total += cent(Number(txt(b, 'valor') ?? 0));
       fontes.push({ tipoEvento: ev.tipo, eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: `${b.caminho}/valor` });
     }
   }
-  return { valor: Math.round(total) / 100, fontes };
+  return { valor: total / 100, fontes };
+}
+
+function somaFgts5003(evs: EvCarregado[], campo: 'remFGTS' | 'dpsFGTS') {
+  let total = 0;
+  const fontes: RefXml[] = [];
+  let viuGrupo = false;
+  for (const ev of evs) {
+    for (const grupo of [...desc(ev.raiz, 'basePerApur'), ...desc(ev.raiz, 'basePerAntE')]) {
+      viuGrupo = true;
+      const tpValor = txt(grupo, 'tpValor');
+      if (tpValor && TP_VALOR_5003_EXCLUIDOS.has(tpValor)) continue;
+      const c = um(grupo, campo);
+      if (c?.no.t === undefined) continue;
+      total += cent(Number(c.no.t));
+      fontes.push({ tipoEvento: ev.tipo, eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: c.caminho });
+    }
+  }
+  if (!viuGrupo) return somaCampo(evs, campo);
+  return { valor: total / 100, fontes };
 }
 
 function somaCampo(evs: EvCarregado[], nome: string) {
@@ -249,7 +288,7 @@ function somaCampo(evs: EvCarregado[], nome: string) {
   const fontes: RefXml[] = [];
   for (const ev of evs) {
     for (const c of desc(ev.raiz, nome)) {
-      total += Math.round(Number(c.no.t ?? 0) * 100);
+      total += cent(Number(c.no.t ?? 0));
       fontes.push({ tipoEvento: ev.tipo, eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: c.caminho });
     }
   }
@@ -363,21 +402,33 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
   const resultado: TrabalhadorFolha[] = [];
   const fimMes = per.length === 7 ? ultimoDiaMes(per) : `${per}-12-31`;
 
+  // Pré-indexação por CPF (O(N) em vez de O(N²))
+  const s1200PorCpf = agruparPorCpf(s1200);
+  const rescPorCpf = agruparPorCpf([...s2299, ...s2399]);
+  const s5001PorCpf = agruparPorCpf(d.doPeriodo('S-5001', per, indApuracao));
+  const s5003PorCpf = agruparPorCpf(d.doPeriodo('S-5003', per));
+  const usarMapaGlobal = !filtro.cpfs?.length || filtro.cpfs.length > 5;
+  const s1210PorCpf = usarMapaGlobal ? d.memo('folha:s1210PorCpf', () => agruparPorCpf(d.todos('S-1210'))) : null;
+  const s5002PorCpf = usarMapaGlobal ? d.memo('folha:s5002PorCpf', () => agruparPorCpf(d.todos('S-5002'))) : null;
+  const seguinte = per.length === 7 ? competenciaSeguinte(per) : undefined;
+  const temS1210Seguinte = !!seguinte && d.doPeriodo('S-1210', seguinte).length > 0;
+
   for (const cpf of cpfs) {
     if (filtro.cpfs?.length && !filtro.cpfs.includes(cpf)) continue;
-    const pgtos = pagamentos(d, cpf);
+    const pgtos = pagamentosDeEventos(s1210PorCpf ? (s1210PorCpf.get(cpf) ?? []) : d.doTrabalhador('S-1210', cpf));
     const pend: Pendencia[] = [];
     const dms: Demonstrativo[] = [];
-    const evs1200 = s1200.filter((e) => e.cpf === cpf);
+    const evs1200 = s1200PorCpf.get(cpf) ?? [];
     for (const ev of evs1200) {
       for (const dm of sel(ev.raiz, 'dmDev')) dms.push(montarDm(d, tab, ev, dm, 'S-1200', per, pgtos));
     }
-    for (const ev of [...s2299, ...s2399].filter((e) => e.cpf === cpf)) {
+    const evsResc = rescPorCpf.get(cpf) ?? [];
+    for (const ev of evsResc) {
       const grupo = ev.tipo === 'S-2299' ? 'infoDeslig/verbasResc/dmDev' : 'infoTSVTermino/verbasResc/dmDev';
       const categ = ev.tipo === 'S-2299' ? contrato(d, cpf, ev.matricula, ev.dataRef ?? fimMes).codCateg.v as string | undefined : txt(ev.raiz, 'ideTrabSemVinculo/codCateg');
-      for (const dm of sel(ev.raiz, grupo)) dms.push(montarDm(d, tab, ev, dm, ev.tipo as 'S-2299', per, pgtos, categ));
+      for (const dm of sel(ev.raiz, grupo)) dms.push(montarDm(d, tab, ev, dm, ev.tipo as 'S-2299' | 'S-2399', per, pgtos, categ));
     }
-    const matricula = dms.flatMap((x) => x.itens).find((i) => i.matricula)?.matricula ?? evs1200[0]?.matricula ?? s2299.find((e) => e.cpf === cpf)?.matricula;
+    const matricula = dms.flatMap((x) => x.itens).find((i) => i.matricula)?.matricula ?? evs1200[0]?.matricula ?? evsResc.find((e) => e.tipo === 'S-2299')?.matricula;
     const infoComplem = evs1200[0] ? um(evs1200[0].raiz, 'ideTrabalhador/infoComplem/nmTrab') : undefined;
     const cad = cadastro(d, cpf, fimMes, evs1200[0] ? { ev: evs1200[0], c: infoComplem } : undefined);
     const ctr = contrato(d, cpf, matricula, fimMes);
@@ -414,8 +465,6 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
     for (const dm of dms) {
       if (!dm.pagamento) {
         // a folha mensal costuma ser paga (e informada no S-1210) no mês seguinte
-        const seguinte = per.length === 7 ? competenciaSeguinte(per) : undefined;
-        const temS1210Seguinte = !!seguinte && d.doPeriodo('S-1210', seguinte).length > 0;
         const mensagem =
           dm.origem === 'S-1200' && seguinte && !temS1210Seguinte
             ? `Pagamento (S-1210) do demonstrativo ${dm.ideDmDev} não encontrado. A folha de ${compBr(per)} normalmente é paga e informada no S-1210 de ${compBr(seguinte)}, que ainda não foi importado.`
@@ -431,22 +480,45 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
     const conf: Conferencia[] = dms.map((x) => x.conferenciaLiquido);
     const bases: Record<string, Val> = {};
     const inc = (campo: 'cp' | 'ir' | 'fgts') => todosItens.map((i) => ({ valor: i.vNum, tpRubr: i.rub.tp, codInc: i.rub[campo] }));
-    const s5001 = d.doPeriodo('S-5001', per, indApuracao).filter((e) => e.cpf === cpf);
-    const s5003 = d.doPeriodo('S-5003', per).filter((e) => e.cpf === cpf);
+    const s5001 = s5001PorCpf.get(cpf) ?? [];
+    const s5003 = s5003PorCpf.get(cpf) ?? [];
     const infoMV = evs1200.some((e) => !!um(e.raiz, 'ideTrabalhador/infoMV'));
 
-    // INSS mensal
-    const baseCP = basePorIncidencia(inc('cp'), ['11', '15', '21'], 'salário de contribuição mensal do segurado', 'BASE_INSS_RUBRICAS');
-    bases.cpRubricas = vc(baseCP.valor, baseCP.ref, 'moeda');
-    const b5001 = bases5001(s5001, '0');
-    bases.cpXml = vxSoma(b5001, 'infoBaseCS com ind13=0 e tpValor=11 (S-5001)', 'S-5001 (totalizador) não importado');
+    // INSS (mensal e 13º anual)
     bases.cpCalcESocial = vxSoma(somaCampo(s5001, 'vrCpSeg'), 'vrCpSeg (S-5001)', 'S-5001 não importado');
     bases.cpDescSeg = vxSoma(somaCampo(s5001, 'vrDescSeg'), 'vrDescSeg (S-5001)', 'S-5001 não importado');
-    bases.inssRubricas = vxRubricas(todosItens, ['31'], 'cp', 'contribuição descontada mensal');
     if (s5001.length === 0 && evs1200.length) {
       pend.push({ nivel: 'info', categoria: 'evento_ausente', mensagem: 'Totalizador S-5001 não consta nos arquivos importados; bases do eSocial indisponíveis.', cpf, competencia: per });
     }
-    if (indApuracao === '1') {
+    if (indApuracao === '2') {
+      const base13 = basePorIncidencia(inc('cp'), ['12', '16', '22'], '13º salário', 'BASE_INSS_13');
+      bases.cpRubricas = vc(base13.valor, base13.ref, 'moeda');
+      bases.cp13Xml = vxSoma(bases5001(s5001, '1'), 'infoBaseCS com ind13=1 e tpValor 11..16 (S-5001)', 'S-5001 (totalizador) não importado');
+      bases.cpXml = bases.cp13Xml;
+      bases.inssRubricas = vxRubricas(todosItens, ['32'], 'cp', 'contribuição descontada 13º');
+      conf.push(conferir('base_inss13', 'Base do INSS 13º (rubricas × S-5001)', base13, [{ rotulo: 'Base 13º no S-5001', val: bases.cp13Xml }], tab.tolerancia));
+      if (!ehEmpregado(categoria) || infoMV) {
+        const motivo = infoMV ? 'trabalhador com múltiplos vínculos (infoMV)' : `categoria ${categoria || 'desconhecida'} fora da regra progressiva do empregado`;
+        bases.inssCalc = va(`Recálculo não aplicável: ${motivo}`, 'moeda');
+        conf.push({ id: 'inss13', titulo: 'INSS sobre 13º salário', calculado: bases.inssCalc, referencias: [], status: 'nao_aplicavel', diferenca: null, obs: motivo });
+      } else {
+        const r13 = calcularInss(base13.valor ?? 0, per, tab);
+        if (base13.ref.incompleto) r13.ref.incompleto = [...(r13.ref.incompleto ?? []), ...base13.ref.incompleto];
+        bases.inssCalc = vc(r13.valor, r13.ref, 'moeda');
+        conf.push(
+          conferir('inss13', 'INSS sobre 13º salário (recálculo × XML)', r13, [
+            { rotulo: 'INSS calculado pelo eSocial (vrCpSeg)', val: bases.cpCalcESocial },
+            { rotulo: 'INSS descontado (vrDescSeg)', val: bases.cpDescSeg },
+            { rotulo: 'Rubricas de desconto (codIncCP 32)', val: bases.inssRubricas },
+          ], tab.tolerancia),
+        );
+      }
+    } else {
+      const baseCP = basePorIncidencia(inc('cp'), ['11', '15', '21'], 'salário de contribuição mensal do segurado', 'BASE_INSS_RUBRICAS');
+      bases.cpRubricas = vc(baseCP.valor, baseCP.ref, 'moeda');
+      const b5001 = bases5001(s5001, '0');
+      bases.cpXml = vxSoma(b5001, 'infoBaseCS com ind13=0 e tpValor 11..16 (S-5001)', 'S-5001 (totalizador) não importado');
+      bases.inssRubricas = vxRubricas(todosItens, ['31'], 'cp', 'contribuição descontada mensal');
       conf.push(conferir('base_inss', 'Base do INSS (rubricas × S-5001)', baseCP, [{ rotulo: 'Base no S-5001', val: bases.cpXml }], tab.tolerancia));
       const base13 = basePorIncidencia(inc('cp'), ['12', '16', '22'], '13º salário', 'BASE_INSS_13');
       const tem13 = (base13.valor ?? 0) > 0;
@@ -488,75 +560,139 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
         }
       }
       if (tem13) {
-        bases.cp13Xml = vxSoma(bases5001(s5001, '1'), 'infoBaseCS com ind13=1 (S-5001)', 'S-5001 não importado');
+        bases.cp13Xml = vxSoma(bases5001(s5001, '1'), 'infoBaseCS com ind13=1 e tpValor 11..16 (S-5001)', 'S-5001 não importado');
         conf.push(conferir('base_inss13', 'Base do INSS 13º (rubricas × S-5001)', base13, [{ rotulo: 'Base 13º no S-5001', val: bases.cp13Xml }], tab.tolerancia));
       }
     }
 
-    // FGTS
+    // FGTS (mensal e 13º anual; exclui tpValor 41..44 do S-5003)
     const baseF = basePorIncidencia(inc('fgts'), indApuracao === '2' ? ['12'] : ['11', '12', '21'], 'base do FGTS', 'BASE_FGTS_RUBRICAS');
     bases.fgtsBaseCalc = vc(baseF.valor, baseF.ref, 'moeda');
-    bases.fgtsBaseXml = vxSoma(somaCampo(s5003, 'remFGTS'), 'remFGTS (S-5003)', 'S-5003 (totalizador do FGTS) não importado');
-    bases.fgtsDepXml = vxSoma(somaCampo(s5003, 'dpsFGTS'), 'dpsFGTS (S-5003)', 'S-5003 não importado');
+    bases.fgtsBaseXml = vxSoma(somaFgts5003(s5003, 'remFGTS'), 'remFGTS (S-5003)', 'S-5003 (totalizador do FGTS) não importado');
+    bases.fgtsDepXml = vxSoma(somaFgts5003(s5003, 'dpsFGTS'), 'dpsFGTS (S-5003)', 'S-5003 não importado');
     const rF = calcularFgts(baseF.valor ?? 0, categoria, per, tab);
     // base incompleta (incidências desconhecidas) torna o depósito recalculado incompleto,
     // em vez de gerar divergência falsa com o S-5003
     if (baseF.ref.incompleto?.length) rF.ref.incompleto = [...(rF.ref.incompleto ?? []), ...baseF.ref.incompleto];
     bases.fgtsCalc = vc(rF.valor, rF.ref, 'moeda');
-    if (indApuracao === '1') {
-      conf.push(conferir('base_fgts', 'Base do FGTS (rubricas × S-5003)', baseF, [{ rotulo: 'remFGTS no S-5003', val: bases.fgtsBaseXml }], tab.tolerancia));
-      conf.push(conferir('fgts', 'Depósito do FGTS (recálculo × S-5003)', rF, [{ rotulo: 'dpsFGTS no S-5003', val: bases.fgtsDepXml }], tab.tolerancia));
-    }
+    conf.push(conferir('base_fgts', 'Base do FGTS (rubricas × S-5003)', baseF, [{ rotulo: 'remFGTS no S-5003', val: bases.fgtsBaseXml }], tab.tolerancia));
+    conf.push(conferir('fgts', 'Depósito do FGTS (recálculo × S-5003)', rF, [{ rotulo: 'dpsFGTS no S-5003', val: bases.fgtsDepXml }], tab.tolerancia));
 
-    // IRRF (conferência por competência). Como no totalizador S-5002 do leiaute S-1.3,
-    // as férias (incidências 13/33/43/48/53) são somadas à remuneração mensal;
-    // o 13º salário (12/32/42/47/52) é apurado em separado.
-    const tipos: Array<{ tipo: TipoIrrf; rend: string[]; ret: string[]; prev: string[]; pens: string[]; priv: string[]; titulo: string }> = [
-      { tipo: 'mensal', rend: ['11', '13'], ret: ['31', '33'], prev: ['41', '43'], pens: ['51', '53'], priv: ['46', '48'], titulo: 'IRRF do mês (remuneração + férias)' },
-      { tipo: '13', rend: ['12'], ret: ['32'], prev: ['42'], pens: ['52'], priv: ['47'], titulo: 'IRRF sobre 13º salário' },
-    ];
+    // IRRF: regime de caixa (dtPgto do S-1210 quando presente), com apuração em separado
+    // para remuneração mensal (11/31/41/46/51), férias (13/33/43/48/53) e 13º (12/32/42/47/52).
     const irItens = inc('ir');
-    // S-5002: IRRF apurado pelo eSocial, por demonstrativo pago (perRef + ideDmDev)
     const idesDm = new Set(dms.map((x) => x.ideDmDev));
-    const dmS5002 = d
-      .doTrabalhador('S-5002', cpf)
+    const evs5002 = s5002PorCpf ? (s5002PorCpf.get(cpf) ?? []) : d.doTrabalhador('S-5002', cpf);
+    const dmS5002 = evs5002
       .flatMap((ev) => sel(ev.raiz, 'ideTrabalhador/dmDev').map((c) => ({ ev, c })))
       .filter(({ c }) => txt(c, 'perRef') === per && idesDm.has(txt(c, 'ideDmDev') ?? ''));
     const s5002Soma = (campo: string): Val => {
       const fontes: RefXml[] = [];
       let total = 0;
       for (const { ev, c } of dmS5002) {
-        const alvo = um(c, `totApurMen/${campo}`);
-        if (alvo?.no.t === undefined) continue;
-        total += Math.round(Number(alvo.no.t) * 100);
-        fontes.push({ tipoEvento: ev.tipo, eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: alvo.caminho });
+        for (const tot of sel(c, 'totApurMen')) {
+          const alvo = um(tot, campo);
+          if (alvo?.no.t === undefined) continue;
+          total += cent(Number(alvo.no.t));
+          fontes.push({ tipoEvento: ev.tipo, eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: alvo.caminho });
+        }
       }
       return vxSoma({ valor: total / 100, fontes }, `${campo} (S-5002)`, 'S-5002 (IRRF por trabalhador) deste pagamento não importado');
     };
-    if (dmS5002.length) {
-      bases.irrfRendS5002 = s5002Soma('vlrRendTrib');
-      bases.irrfS5002 = s5002Soma('vlrCRMen');
-      const rendMensal = basePorIncidencia(irItens, ['11', '13'], 'rendimentos tributáveis do mês (remuneração + férias)', 'RENDIMENTOS_IRRF');
-      conf.push(conferir('rend_irrf', 'Rendimentos tributáveis (rubricas × S-5002)', rendMensal, [{ rotulo: 'vlrRendTrib no S-5002', val: bases.irrfRendS5002 }], tab.tolerancia));
+    const s5002Rend = dmS5002.length ? s5002Soma('vlrRendTrib') : null;
+    const s5002Cr = dmS5002.length ? s5002Soma('vlrCRMen') : null;
+    const s5002Rend13 = dmS5002.length ? s5002Soma('vlrRendTrib13') : null;
+    const s5002Cr13 = dmS5002.length ? s5002Soma('vlrCR13Men') : null;
+    if (s5002Rend && (s5002Rend.v !== null || s5002Cr?.v !== null)) {
+      bases.irrfRendS5002 = s5002Rend;
+      bases.irrfS5002 = s5002Cr!;
+      if (s5002Rend.v !== null) {
+        const rendMensalFerias = basePorIncidencia(irItens, ['11', '13'], 'rendimentos tributáveis do mês (remuneração + férias)', 'RENDIMENTOS_IRRF');
+        conf.push(conferir('rend_irrf', 'Rendimentos tributáveis (rubricas × S-5002)', rendMensalFerias, [{ rotulo: 'vlrRendTrib no S-5002', val: bases.irrfRendS5002 }], tab.tolerancia));
+      }
     }
+    if (s5002Rend13 && (s5002Rend13.v !== null || s5002Cr13?.v !== null)) {
+      bases.irrfRend13S5002 = s5002Rend13;
+      bases.irrf13S5002 = s5002Cr13!;
+      if (s5002Rend13.v !== null) {
+        const rend13 = basePorIncidencia(irItens, ['12'], 'rendimentos tributáveis (13º salário)', 'RENDIMENTOS_IRRF');
+        conf.push(conferir('rend_irrf_13', 'Rendimentos tributáveis 13º (rubricas × S-5002)', rend13, [{ rotulo: 'vlrRendTrib13 no S-5002', val: bases.irrfRend13S5002 }], tab.tolerancia));
+      }
+    }
+
+    const somaDeducaoIr = (cods: string[]) => {
+      let total = 0;
+      for (const i of todosItens) {
+        if (!i.rub.ir || !cods.includes(i.rub.ir) || i.vNum == null) continue;
+        if (i.rub.tp === '3' || i.rub.tp === '4') continue;
+        total += (i.rub.tp === '1' ? -1 : 1) * cent(i.vNum);
+      }
+      return Math.max(0, total / 100);
+    };
+
+    const compCaixaPara = (cods: string[]): { comp: string; usouPgto: boolean } => {
+      for (const dm of dms) {
+        const dt = dm.pagamento?.dtPgto.v;
+        if (typeof dt !== 'string' || dt.length < 7) continue;
+        if (dm.itens.some((i) => i.rub.ir && cods.includes(i.rub.ir))) {
+          return { comp: dt.slice(0, 7), usouPgto: true };
+        }
+      }
+      return { comp: per, usouPgto: false };
+    };
+
+    const rendFerCheck = basePorIncidencia(irItens, ['13'], 'rendimentos tributáveis (férias)', 'RENDIMENTOS_IRRF');
+    const retFerCheck = vxRubricas(todosItens, ['33'], 'ir', 'retenção férias');
+    const temFeriasIr = (rendFerCheck.valor ?? 0) > 0 || retFerCheck.v !== null;
+
+    const tipos: Array<{ tipo: TipoIrrf; rend: string[]; ret: string[]; prev: string[]; pens: string[]; priv: string[]; titulo: string }> = [
+      { tipo: 'mensal', rend: ['11'], ret: ['31'], prev: ['41'], pens: ['51'], priv: ['46'], titulo: 'IRRF sobre remuneração mensal' },
+      ...(temFeriasIr
+        ? [{ tipo: 'ferias' as TipoIrrf, rend: ['13'], ret: ['33'], prev: ['43'], pens: ['53'], priv: ['48'], titulo: 'IRRF sobre férias' }]
+        : []),
+      { tipo: '13', rend: ['12'], ret: ['32'], prev: ['42'], pens: ['52'], priv: ['47'], titulo: 'IRRF sobre 13º salário' },
+    ];
+
+    const resIr: Partial<Record<TipoIrrf, Resultado>> = {};
     for (const t of tipos) {
-      const rend = basePorIncidencia(irItens, t.rend, `rendimentos tributáveis (${t.tipo})`, 'RENDIMENTOS_IRRF');
-      const retido = vxRubricas(todosItens, t.ret, 'ir', `retenção ${t.tipo}`);
+      const rend = t.tipo === 'ferias' ? rendFerCheck : basePorIncidencia(irItens, t.rend, `rendimentos tributáveis (${t.tipo})`, 'RENDIMENTOS_IRRF');
+      const retido = t.tipo === 'ferias' ? retFerCheck : vxRubricas(todosItens, t.ret, 'ir', `retenção ${t.tipo}`);
       if ((rend.valor ?? 0) <= 0 && retido.v === null) continue;
-      const soma = (cods: string[]) => somar(todosItens.filter((i) => i.rub.ir && cods.includes(i.rub.ir)).map((i) => i.vNum));
+      const caixa = compCaixaPara([...t.rend, ...t.ret]);
       const r = calcularIrrf(
-        { competencia: per, tipo: t.tipo, rendimentos: rend.valor ?? 0, previdenciaOficial: soma(t.prev), pensao: soma(t.pens), previdenciaPrivada: soma(t.priv), dependentes: cad.dependentesIrrf },
+        {
+          competencia: caixa.comp,
+          tipo: t.tipo,
+          rendimentos: rend.valor ?? 0,
+          previdenciaOficial: somaDeducaoIr(t.prev),
+          pensao: somaDeducaoIr(t.pens),
+          previdenciaPrivada: somaDeducaoIr(t.priv),
+          dependentes: cad.dependentesIrrf,
+        },
         tab,
       );
       r.ref.incompleto = [
         ...(r.ref.incompleto ?? []),
         ...(rend.ref.incompleto ?? []),
-        'IRRF segue o regime de caixa (data do S-1210); a conferência por competência é aproximada',
+        caixa.usouPgto
+          ? `IRRF segue o regime de caixa (tabela de ${caixa.comp} pela data do S-1210); outros pagamentos no mês podem alterar a base`
+          : 'IRRF segue o regime de caixa (S-1210 ausente: usada a competência da folha como aproximação)',
       ];
+      resIr[t.tipo] = r;
       const refsIr = [{ rotulo: `Retido (codIncIRRF ${t.ret.join('/')})`, val: retido }];
-      if (t.tipo === 'mensal') refsIr.push({ rotulo: 'IRRF apurado pelo eSocial (S-5002, vlrCRMen)', val: s5002Soma('vlrCRMen') });
-      const c = conferir(`irrf_${t.tipo}`, `${t.titulo} (recálculo × rubricas × S-5002)`, r, refsIr, tab.tolerancia);
-      if (retido.v === null && r.valor === 0) {
+      if (t.tipo === 'mensal' && !temFeriasIr) {
+        refsIr.push({ rotulo: 'IRRF apurado pelo eSocial (S-5002, vlrCRMen)', val: bases.irrfS5002 ?? s5002Soma('vlrCRMen') });
+      } else if (t.tipo === '13') {
+        refsIr.push({ rotulo: 'IRRF 13º apurado pelo eSocial (S-5002, vlrCR13Men)', val: bases.irrf13S5002 ?? s5002Soma('vlrCR13Men') });
+      }
+      const sufixoTitulo =
+        t.tipo === 'mensal' && !temFeriasIr
+          ? '(recálculo × rubricas × S-5002)'
+          : t.tipo === '13'
+            ? '(recálculo × rubricas × S-5002)'
+            : '(recálculo × rubricas)';
+      const c = conferir(`irrf_${t.tipo}`, `${t.titulo} ${sufixoTitulo}`, r, refsIr, tab.tolerancia);
+      if (c.status === 'sem_referencia' && r.valor === 0) {
         c.status = 'ok';
         c.obs = 'Sem rubrica de retenção; o recálculo também resulta em imposto zero.';
       }
@@ -565,6 +701,27 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
       bases[`irrf_${t.tipo}_base`] = vc(typeof bcIr === 'number' ? bcIr : null, { ...r.ref, formula: 'Base de cálculo do IRRF (ver memória)' }, 'moeda');
       bases[`irrf_${t.tipo}_calc`] = vc(r.valor, r.ref, 'moeda');
       bases[`irrf_${t.tipo}_retido`] = retido;
+    }
+
+    if (temFeriasIr && bases.irrfS5002 && bases.irrfS5002.v !== null) {
+      const rMen = resIr.mensal;
+      const rFer = resIr.ferias;
+      const incSoma = [...(rMen?.ref.incompleto ?? []), ...(rFer?.ref.incompleto ?? [])];
+      const somaIr: Resultado = {
+        valor: (rMen && rMen.valor == null) || (rFer && rFer.valor == null) ? null : somar([rMen?.valor ?? 0, rFer?.valor ?? 0]),
+        ref: {
+          regra: 'IRRF_MENSAL_MAIS_FERIAS',
+          versao: '1',
+          formula: 'IRRF mensal recalculado + IRRF de férias recalculado (comparado ao vlrCRMen consolidado do S-5002)',
+          parametros: { mensal: rMen?.valor ?? 0, ferias: rFer?.valor ?? 0 },
+          incompleto: incSoma.length ? [...new Set(incSoma)] : undefined,
+        },
+      };
+      conf.push(
+        conferir('irrf_total_s5002', 'IRRF total do mês — remuneração + férias (recálculo × S-5002)', somaIr, [
+          { rotulo: 'IRRF apurado pelo eSocial (S-5002, vlrCRMen)', val: bases.irrfS5002 },
+        ], tab.tolerancia),
+      );
     }
 
     for (const c of conf) {
@@ -578,11 +735,17 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
 
     const nomeTxt = typeof cad.nome.v === 'string' ? cad.nome.v : undefined;
     for (const p of pend) p.nome ??= nomeTxt;
+    const caminhoCpf =
+      primeiroEv?.tipo === 'S-1200'
+        ? 'ideTrabalhador/cpfTrab'
+        : primeiroEv?.tipo === 'S-2399'
+          ? 'ideTrabSemVinculo/cpfTrab'
+          : 'ideVinculo/cpfTrab';
     resultado.push({
       cpf,
       matricula,
       nome: cad.nome,
-      cpfVal: primeiroEv ? vx(primeiroEv, um(primeiroEv.raiz, primeiroEv.tipo === 'S-1200' ? 'ideTrabalhador/cpfTrab' : 'ideVinculo/cpfTrab'), 'cpf') : { v: cpf, o: 'xml', f: 'cpf' },
+      cpfVal: primeiroEv ? vx(primeiroEv, um(primeiroEv.raiz, caminhoCpf), 'cpf') : { v: cpf, o: 'xml', f: 'cpf' },
       matriculaVal:
         matricula && primeiroEv
           ? vx(primeiroEv, desc(primeiroEv.raiz, 'matricula')[0], 'texto')

@@ -19,6 +19,7 @@ import type { TrabalhadorFolha } from '../dominio/folha.js';
 export interface Parametros {
   empresa: string;
   competencia?: string;
+  competenciaBase?: string;
   indApuracao?: string;
   perIni?: string;
   perFim?: string;
@@ -104,7 +105,19 @@ export function aplicarModelo(doc: Documento, modelo?: ModeloRelatorio) {
     }
   }
   if (modelo?.rodape) doc.subtitulo = [doc.subtitulo, modelo.rodape].filter(Boolean).join(' — ');
+  if (doc.parametros.mascararCpf) {
+    doc.pendencias = doc.pendencias.map((p) => {
+      const cpf = mascararCpfTexto(p.cpf, true);
+      return cpf !== p.cpf ? { ...p, cpf } : p;
+    });
+  }
   return doc;
+}
+
+export function mascararCpfTexto(cpf?: string, mascarar?: boolean): string | undefined {
+  if (!cpf || !mascarar) return cpf;
+  const s = cpf.replace(/\D/g, '');
+  return s.length === 11 ? `***.${s.slice(3, 6)}.${s.slice(6, 9)}-**` : cpf;
 }
 
 export function mascararCpf(v: Val, mascarar?: boolean): Val {
@@ -159,8 +172,11 @@ export const col = (id: string, rotulo: string, tipo?: Coluna['tipo'], alinhar?:
 export const linha = (c: Record<string, Celula>, tipo?: Linha['tipo']): Linha => ({ c, tipo });
 
 export function contarPendencias(doc: Documento, pend: Pendencia[]) {
+  const mascarar = !!doc.parametros.mascararCpf;
   const vistos = new Set(doc.pendencias.map((p) => `${p.categoria}|${p.cpf}|${p.mensagem}`));
-  for (const p of pend) {
+  for (const orig of pend) {
+    const cpf = mascararCpfTexto(orig.cpf, mascarar);
+    const p = cpf !== orig.cpf ? { ...orig, cpf } : orig;
     const k = `${p.categoria}|${p.cpf}|${p.mensagem}`;
     if (!vistos.has(k)) {
       vistos.add(k);

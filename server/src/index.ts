@@ -6,16 +6,18 @@
  *   --sem-navegador         → não abre o navegador
  */
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import { criarApp, criarEstado } from './app.js';
 import { carregarConfig } from './config.js';
 import { importarArquivo } from './importacao/importador.js';
-import { lerArquivoDaPasta, lerConfigPasta, listarPasta } from './servicos/pasta.js';
+import { comLockArquivoPasta, lerArquivoDaPasta, lerConfigPasta, listarPasta } from './servicos/pasta.js';
 import { log } from './util/log.js';
 import { validarPendentes } from './xsd/validador.js';
 
 function abrirNavegador(url: string) {
+  const explorerWin = path.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe');
   const [cmd, args] =
-    process.platform === 'win32' ? ['explorer.exe', [url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+    process.platform === 'win32' ? [explorerWin, [url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   try {
     spawn(cmd, args as string[], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
   } catch {
@@ -35,28 +37,47 @@ async function principal() {
 
   // Importação automática da pasta monitorada (somente se o usuário ativar)
   let ocupado = false;
-  setInterval(async () => {
-    if (ocupado) return;
+  let encerrando = false;
+  const timerPasta = setInterval(async () => {
+    if (ocupado || encerrando) return;
     const c = lerConfigPasta(estado.arm);
     if (!c.ativo || !c.autoImportar || !c.caminho) return;
     ocupado = true;
     try {
       const arquivos = await listarPasta(estado.arm, cfg.maxUploadBytes);
+      let importou = false;
       for (const a of arquivos) {
+        if (encerrando) break;
         if (a.jaImportado || (c.ativadoEm && a.modificadoEm < c.ativadoEm)) continue;
-        const dados = await lerArquivoDaPasta(estado.arm, a.nome, cfg.maxUploadBytes);
-        await importarArquivo(estado.arm, cfg, { nomeArquivo: a.nome, dados, origem: 'pasta_monitorada' });
+        const exec = await comLockArquivoPasta(estado.arm, a.nome, async () => {
+          const dados = await lerArquivoDaPasta(estado.arm, a.nome, cfg.maxUploadBytes);
+          await importarArquivo(estado.arm, cfg, { nomeArquivo: a.nome, dados, origem: 'pasta_monitorada' });
+        });
+        if (exec.executado) importou = true;
       }
-      await validarPendentes(estado.arm);
+      if (importou && !encerrando) await validarPendentes(estado.arm);
     } catch (e) {
       log.aviso('Falha ao verificar a pasta monitorada', { erro: (e as Error).message.slice(0, 100) });
     } finally {
       ocupado = false;
     }
-  }, 15_000).unref();
+  }, 15_000);
+  timerPasta.unref();
 
   const encerrar = async () => {
-    await app.close();
+    if (encerrando) return;
+    encerrando = true;
+    clearInterval(timerPasta);
+    try {
+      await app.close();
+    } catch {
+      /* servidor já fechado */
+    }
+    try {
+      estado.arm.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      /* banco já fechado */
+    }
     estado.arm.fechar();
     process.exit(0);
   };

@@ -14,7 +14,7 @@
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white">
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black">
   <img alt="Leiaute eSocial S-1.3" src="https://img.shields.io/badge/eSocial-leiaute%20S--1.3-1d3b8b">
-  <img alt="47 testes" src="https://img.shields.io/badge/testes-47%20passando-067647">
+  <img alt="73 testes" src="https://img.shields.io/badge/testes-73%20passando-067647">
   <img alt="100% local" src="https://img.shields.io/badge/dados-100%25%20locais%20e%20cifrados-5b3fa6">
 </p>
 

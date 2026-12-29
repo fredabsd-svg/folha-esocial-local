@@ -59,7 +59,7 @@ const CSP = [
 
 export async function criarApp(estado: Estado): Promise<FastifyInstance> {
   const { cfg } = estado;
-  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024, trustProxy: false });
+  const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024, trustProxy: false });
 
   const hosts = new Set([`127.0.0.1:${cfg.porta}`, `localhost:${cfg.porta}`]);
   if (cfg.dev) for (const p of [5173, 5174]) for (const h of ['127.0.0.1', 'localhost']) hosts.add(`${h}:${p}`);
@@ -70,13 +70,15 @@ export async function criarApp(estado: Estado): Promise<FastifyInstance> {
     if (!hosts.has(host)) {
       return reply.code(403).send({ erro: 'Acesso permitido somente pelo endereço local deste computador.' });
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.url.startsWith('/api/')) {
+    if (req.url.startsWith('/api/')) {
+      const pathname = req.url.split('?')[0];
       const origem = req.headers.origin;
       const site = req.headers['sec-fetch-site'];
       if ((origem && !origens.has(origem)) || (site && site !== 'same-origin' && site !== 'none')) {
         return reply.code(403).send({ erro: 'Origem não permitida.' });
       }
-      if (req.headers['x-folha-local'] !== '1') {
+      const ehSaude = (req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/saude';
+      if (!ehSaude && req.headers['x-folha-local'] !== '1') {
         return reply.code(403).send({ erro: 'Requisição sem o cabeçalho de segurança da aplicação.' });
       }
     }
@@ -91,7 +93,8 @@ export async function criarApp(estado: Estado): Promise<FastifyInstance> {
     reply.header('Cross-Origin-Resource-Policy', 'same-origin');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (req.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
-    else if (!req.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-cache');
+    else if (req.url.startsWith('/assets/')) reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+    else reply.header('Cache-Control', 'no-cache');
     return payload;
   });
 
@@ -102,10 +105,13 @@ export async function criarApp(estado: Estado): Promise<FastifyInstance> {
   });
 
   app.setErrorHandler((err, _req, reply) => {
-    const e = err as Error & { statusCode?: number };
-    const status = e.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 400;
-    if (status >= 500) log.erro('Erro interno', { tipo: e.name });
-    reply.code(status).send({ erro: e.message || 'Erro ao processar a solicitação.' });
+    const e = err as Error & { statusCode?: number; code?: string };
+    const status = e.statusCode;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      return reply.code(status).send({ erro: e.message || 'Solicitação inválida.' });
+    }
+    log.erro('Erro interno', { tipo: e.name, codigo: e.code });
+    return reply.code(500).send({ erro: 'Erro interno ao processar a solicitação.' });
   });
 
   await app.register(fastifyMultipart, {

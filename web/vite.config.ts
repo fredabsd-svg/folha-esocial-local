@@ -17,5 +17,20 @@ export default defineConfig({
     strictPort: true,
     proxy: { '/api': { target: 'http://127.0.0.1:5178', changeOrigin: false } },
   },
-  build: { outDir: path.join(raiz, 'dist'), emptyOutDir: true, sourcemap: false },
+  build: {
+    target: 'es2022',
+    outDir: path.join(raiz, 'dist'),
+    emptyOutDir: true,
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/') || id.includes('node_modules/scheduler/')) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

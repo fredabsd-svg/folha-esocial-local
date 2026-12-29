@@ -33,6 +33,9 @@ interface Linha {
   tp_amb: string | null;
   nr_recibo: string | null;
   dh_processamento: string | null;
+  situacao_atual: string;
+  motivo_atual: string | null;
+  substituido_atual: number | null;
   situacao: string;
   situacao_motivo: string | null;
   substituido_por: number | null;
@@ -53,6 +56,7 @@ export function resolverSituacoes(db: DB, empChaves?: string[]) {
     .prepare(
       `SELECT e.id, e.evento_id, e.tipo, e.chave_natural, e.ind_retif, e.nr_recibo_retificado,
               e.nr_rec_arq_base, e.tp_amb, r.nr_recibo, r.dh_processamento,
+              e.situacao AS situacao_atual, e.situacao_motivo AS motivo_atual, e.substituido_por AS substituido_atual,
               'ativo' AS situacao, NULL AS situacao_motivo, NULL AS substituido_por
          FROM eventos e LEFT JOIN recibos r ON r.evento_id = e.evento_id ${filtro}`,
     )
@@ -153,7 +157,15 @@ export function resolverSituacoes(db: DB, empChaves?: string[]) {
     'UPDATE eventos SET situacao = ?, situacao_motivo = ?, substituido_por = ? WHERE id = ?',
   );
   db.transaction(() => {
-    for (const l of linhas) upd.run(l.situacao, l.situacao_motivo, l.substituido_por, l.id);
+    for (const l of linhas) {
+      if (
+        l.situacao !== l.situacao_atual ||
+        l.situacao_motivo !== l.motivo_atual ||
+        l.substituido_por !== l.substituido_atual
+      ) {
+        upd.run(l.situacao, l.situacao_motivo, l.substituido_por, l.id);
+      }
+    }
   })();
 
   const resumo: Record<string, number> = {};

@@ -71,8 +71,55 @@ export interface LinhaRubricaRecibo {
 
 export class Dados {
   private cache = new Map<string, EvCarregado[]>();
-  private complementos: Complemento[] | null = null;
+  private cachePeriodo = new Map<string, EvCarregado[]>();
+  private cacheTrab = new Map<string, EvCarregado[]>();
+  private cachePorTipoPer = new Map<string, Map<string, EvCarregado[]>>();
+  private cachePorTipoCpf = new Map<string, Map<string, EvCarregado[]>>();
+  private origensArquivo = new Map<number, { arquivo?: string; importacaoId?: number }>();
+  private complementosMap: Map<string, Complemento> | null = null;
   private rubRecibo: Map<string, LinhaRubricaRecibo[]> | null = null;
+  private memos = new Map<string, unknown>();
+
+  /** Cacheia um resultado derivado pelo tempo de vida desta instância de Dados. */
+  memo<T>(chave: string, fn: () => T): T {
+    if (this.memos.has(chave)) return this.memos.get(chave) as T;
+    const v = fn();
+    this.memos.set(chave, v);
+    return v;
+  }
+
+  private resolverOrigens(pks: number[]): void {
+    const faltantes: number[] = [];
+    const vistos = new Set<number>();
+    for (const pk of pks) {
+      if (this.origensArquivo.has(pk) || vistos.has(pk)) continue;
+      vistos.add(pk);
+      faltantes.push(pk);
+    }
+    if (!faltantes.length) return;
+    for (let i = 0; i < faltantes.length; i += 500) {
+      const lote = faltantes.slice(i, i + 500);
+      const placeholders = lote.map(() => '?').join(',');
+      const rows = this.db
+        .prepare(
+          `SELECT o.evento_pk, o.importacao_id, i.nome_arquivo || ' › ' || a.caminho AS arquivo
+             FROM ocorrencias o
+             JOIN arquivos_xml a ON a.id = o.arquivo_xml_id
+             JOIN importacoes i ON i.id = o.importacao_id
+            WHERE o.evento_pk IN (${placeholders})
+            ORDER BY o.evento_pk, o.importacao_id, o.arquivo_xml_id`,
+        )
+        .all(...lote) as Array<{ evento_pk: number; importacao_id: number; arquivo: string }>;
+      for (const r of rows) {
+        if (!this.origensArquivo.has(r.evento_pk)) {
+          this.origensArquivo.set(r.evento_pk, { arquivo: r.arquivo, importacaoId: r.importacao_id });
+        }
+      }
+      for (const pk of lote) {
+        if (!this.origensArquivo.has(pk)) this.origensArquivo.set(pk, {});
+      }
+    }
+  }
 
   /** Rubricas informadas nos recibos do eSocial (usadas quando falta o S-1010). */
   rubricasDoRecibo(codRubr: string, ideTabRubr: string): LinhaRubricaRecibo[] {
@@ -80,19 +127,28 @@ export class Dados {
       const linhas = this.db
         .prepare(
           `SELECT rr.cod_rubr, rr.ide_tab_rubr, rr.evento_id, rr.nr_recibo_evento, rr.per_apur, rr.nat_rubr, rr.tp_rubr,
-                  rr.inc_cp, rr.inc_irrf, rr.inc_fgts, e.tipo AS tipo_evento,
-                  (SELECT i.nome_arquivo || ' › ' || a.caminho FROM ocorrencias o
-                     JOIN arquivos_xml a ON a.id = o.arquivo_xml_id JOIN importacoes i ON i.id = o.importacao_id
-                    WHERE o.evento_pk = e.id ORDER BY o.importacao_id LIMIT 1) AS arquivo
+                  rr.inc_cp, rr.inc_irrf, rr.inc_fgts, e.tipo AS tipo_evento, e.id AS evento_pk
              FROM rubricas_recibo rr JOIN eventos e ON e.evento_id = rr.evento_id
             WHERE rr.emp_chave = ? AND e.situacao = 'ativo'`,
         )
-        .all(this.empChave) as Array<LinhaRubricaRecibo & { cod_rubr: string; ide_tab_rubr: string }>;
+        .all(this.empChave) as Array<Omit<LinhaRubricaRecibo, 'arquivo'> & { cod_rubr: string; ide_tab_rubr: string; evento_pk: number }>;
+      this.resolverOrigens(linhas.map((l) => l.evento_pk));
       this.rubRecibo = new Map();
       for (const l of linhas) {
         const k = `${l.cod_rubr}|${l.ide_tab_rubr}`;
         if (!this.rubRecibo.has(k)) this.rubRecibo.set(k, []);
-        this.rubRecibo.get(k)!.push(l);
+        this.rubRecibo.get(k)!.push({
+          evento_id: l.evento_id,
+          tipo_evento: l.tipo_evento,
+          nr_recibo_evento: l.nr_recibo_evento,
+          arquivo: this.origensArquivo.get(l.evento_pk)?.arquivo ?? null,
+          per_apur: l.per_apur,
+          nat_rubr: l.nat_rubr,
+          tp_rubr: l.tp_rubr,
+          inc_cp: l.inc_cp,
+          inc_irrf: l.inc_irrf,
+          inc_fgts: l.inc_fgts,
+        });
       }
     }
     return this.rubRecibo.get(`${codRubr}|${ideTabRubr}`) ?? [];
@@ -109,31 +165,35 @@ export class Dados {
     readonly empChave: string,
   ) {}
 
-  private carregar(tipo: string): EvCarregado[] {
-    const chave = tipo;
-    const c = this.cache.get(chave);
-    if (c) return c;
+  private carregarSql(whereExtra: string, params: unknown[]): EvCarregado[] {
     const linhas = this.db
       .prepare(
         `SELECT e.id, e.evento_id, e.tipo, e.tag, e.per_apur, e.cpf, e.matricula, e.data_ref, e.ind_apuracao,
                 e.operacao, e.nr_rec_arq_base, e.arvore_json, r.nr_recibo, r.dh_processamento,
-                (SELECT i.nome_arquivo || ' › ' || a.caminho FROM ocorrencias o
-                   JOIN arquivos_xml a ON a.id = o.arquivo_xml_id JOIN importacoes i ON i.id = o.importacao_id
-                  WHERE o.evento_pk = e.id ORDER BY o.importacao_id LIMIT 1) AS arquivo,
-                (SELECT min(o.importacao_id) FROM ocorrencias o WHERE o.evento_pk = e.id) AS importacao_id
+                e.primeira_importacao_id AS importacao_id, NULL AS arquivo
            FROM eventos e LEFT JOIN recibos r ON r.evento_id = e.evento_id
-          WHERE e.emp_chave = ? AND e.tipo = ? AND e.situacao = 'ativo'`,
+          WHERE e.emp_chave = ? AND e.situacao = 'ativo' ${whereExtra}`,
       )
-      .all(this.empChave, tipo) as LinhaEvento[];
+      .all(this.empChave, ...params) as LinhaEvento[];
+    if (linhas.length) this.resolverOrigens(linhas.map((l) => l.id));
     const evs = linhas.map((l) => this.converter(l));
     evs.sort((a, b) => a.ordem.localeCompare(b.ordem));
-    this.cache.set(chave, evs);
+    return evs;
+  }
+
+  private carregar(tipo: string): EvCarregado[] {
+    const c = this.cache.get(tipo);
+    if (c) return c;
+    const evs = this.carregarSql('AND e.tipo = ?', [tipo]);
+    this.cache.set(tipo, evs);
     return evs;
   }
 
   private converter(l: LinhaEvento): EvCarregado {
     const arvore = JSON.parse(l.arvore_json) as XNode;
     const dh = l.dh_processamento ? l.dh_processamento.replace(/\D/g, '').padEnd(19, '0').slice(0, 19) : '';
+    const carimbo = carimboDoId(l.evento_id);
+    const orig = this.origensArquivo.get(l.id);
     return {
       pk: l.id,
       eventoId: l.evento_id,
@@ -141,8 +201,8 @@ export class Dados {
       tag: l.tag,
       recibo: l.nr_recibo ?? undefined,
       dhProcessamento: l.dh_processamento ?? undefined,
-      arquivo: l.arquivo ?? undefined,
-      importacaoId: l.importacao_id ?? undefined,
+      arquivo: orig?.arquivo ?? l.arquivo ?? undefined,
+      importacaoId: orig?.importacaoId ?? l.importacao_id ?? undefined,
       perApur: l.per_apur ?? undefined,
       cpf: l.cpf ?? undefined,
       matricula: l.matricula ?? undefined,
@@ -150,7 +210,7 @@ export class Dados {
       indApuracao: l.ind_apuracao ?? undefined,
       operacao: l.operacao ?? undefined,
       nrRecArqBase: l.nr_rec_arq_base ?? undefined,
-      ordem: `${dh || carimboDoId(l.evento_id) || '0'}|${carimboDoId(l.evento_id)}|${String(l.id).padStart(12, '0')}`,
+      ordem: `${dh || carimbo || '0'.repeat(19)}|${carimbo}|${String(l.id).padStart(12, '0')}`,
       raiz: ctx(arvore, arvore.n),
     };
   }
@@ -161,13 +221,53 @@ export class Dados {
   }
 
   doPeriodo(tipo: string, perApur: string, indApuracao?: string): EvCarregado[] {
-    return this.carregar(tipo).filter(
-      (e) => e.perApur === perApur && (indApuracao === undefined || (e.indApuracao ?? '1') === indApuracao),
-    );
+    let base: EvCarregado[];
+    if (this.cache.has(tipo)) {
+      let idx = this.cachePorTipoPer.get(tipo);
+      if (!idx) {
+        idx = new Map();
+        for (const e of this.cache.get(tipo)!) {
+          if (!e.perApur) continue;
+          let l = idx.get(e.perApur);
+          if (!l) idx.set(e.perApur, (l = []));
+          l.push(e);
+        }
+        this.cachePorTipoPer.set(tipo, idx);
+      }
+      base = idx.get(perApur) ?? [];
+    } else {
+      const k = `${tipo}|${perApur}`;
+      const c = this.cachePeriodo.get(k);
+      if (c) base = c;
+      else {
+        base = this.carregarSql('AND e.tipo = ? AND e.per_apur = ?', [tipo, perApur]);
+        this.cachePeriodo.set(k, base);
+      }
+    }
+    return indApuracao === undefined ? base : base.filter((e) => (e.indApuracao ?? '1') === indApuracao);
   }
 
   doTrabalhador(tipo: string, cpf: string): EvCarregado[] {
-    return this.carregar(tipo).filter((e) => e.cpf === cpf);
+    if (this.cache.has(tipo)) {
+      let idx = this.cachePorTipoCpf.get(tipo);
+      if (!idx) {
+        idx = new Map();
+        for (const e of this.cache.get(tipo)!) {
+          if (!e.cpf) continue;
+          let l = idx.get(e.cpf);
+          if (!l) idx.set(e.cpf, (l = []));
+          l.push(e);
+        }
+        this.cachePorTipoCpf.set(tipo, idx);
+      }
+      return idx.get(cpf) ?? [];
+    }
+    const k = `${tipo}|${cpf}`;
+    const c = this.cacheTrab.get(k);
+    if (c) return c;
+    const evs = this.carregarSql('AND e.tipo = ? AND e.cpf = ?', [tipo, cpf]);
+    this.cacheTrab.set(k, evs);
+    return evs;
   }
 
   competencias(): string[] {
@@ -186,20 +286,26 @@ export class Dados {
   }
 
   // ---------------------------------------------------------- complementos
-  private carregarComplementos(): Complemento[] {
-    if (!this.complementos) {
-      this.complementos = this.db
+  private carregarComplementos(): Map<string, Complemento> {
+    if (!this.complementosMap) {
+      const lista = this.db
         .prepare(
           `SELECT id, escopo, referencia, campo, valor, origem, informado_em FROM complementos
             WHERE emp_chave = ? AND ativo = 1 ORDER BY id DESC`,
         )
         .all(this.empChave) as Complemento[];
+      const mapa = new Map<string, Complemento>();
+      for (const c of lista) {
+        const k = `${c.escopo}|${c.referencia}|${c.campo}`;
+        if (!mapa.has(k)) mapa.set(k, c);
+      }
+      this.complementosMap = mapa;
     }
-    return this.complementos;
+    return this.complementosMap;
   }
 
   complemento(escopo: string, referencia: string, campo: string): Complemento | undefined {
-    return this.carregarComplementos().find((c) => c.escopo === escopo && c.referencia === referencia && c.campo === campo);
+    return this.carregarComplementos().get(`${escopo}|${referencia}|${campo}`);
   }
 
   empresaCadastro(): { razao_social: string | null; documento_completo: string | null; nome_fantasia: string | null } | undefined {

@@ -5,23 +5,61 @@
  * prévia para conferência profissional.
  */
 import PdfPrinter from 'pdfmake';
-import type { Bloco, Celula, Documento, Formato } from '../compartilhado/tipos.js';
+import type { Bloco, Celula, Coluna, Documento, Formato } from '../compartilhado/tipos.js';
+import { ehVal, textoCelula } from './formatar.js';
 
 // Tipos estruturais mínimos da definição de documento do pdfmake.
 type Content = Record<string, unknown> | string | Content[];
 type TableCell = Record<string, unknown> | string;
 type TDocumentDefinitions = Record<string, unknown>;
-import { ehVal, textoCelula } from './formatar.js';
 
 const fontes = {
   Helvetica: { normal: 'Helvetica', bold: 'Helvetica-Bold', italics: 'Helvetica-Oblique', bolditalics: 'Helvetica-BoldOblique' },
 };
 
-const COR = { calculado: '#5b3fa6', complementado: '#8a5a00', ausente: '#b42318', xml: '#111827', borda: '#d0d5dd', faixa: '#f2f4f7', grupo: '#e8eefc', titulo: '#1d3b8b' };
+const COR = {
+  calculado: '#5b3fa6',
+  complementado: '#8a5a00',
+  ausente: '#b42318',
+  xml: '#111827',
+  borda: '#d0d5dd',
+  faixa: '#f2f4f7',
+  grupo: '#e8eefc',
+  titulo: '#1d3b8b',
+};
+
+const COLUNAS_ESTREITAS = new Set(['cod', 'mat', 'nat', 'nivel', 'categ', 'cpf', 'per', 'cr']);
+const TIPOS_AUTO = new Set(['moeda', 'quantidade', 'numero', 'inteiro', 'data', 'percentual', 'competencia', 'cpf']);
+
+function mascararCpfStr(cpf?: string, mascarar?: boolean): string {
+  if (!cpf) return '';
+  if (!mascarar) return cpf;
+  const s = cpf.replace(/\D/g, '');
+  return s.length === 11 ? `***.${s.slice(3, 6)}.${s.slice(6, 9)}-**` : cpf;
+}
+
+function validarLogoDataUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const m = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/.exec(url.trim());
+  if (!m) return undefined;
+  try {
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length < 8) return undefined;
+    const ehPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    const ehJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    return ehPng || ehJpeg ? url.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function celulaPdf(c: Celula, tipo?: Formato, opts: { bold?: boolean; alinhar?: string } = {}): TableCell {
   const texto = textoCelula(c, tipo);
-  const base: Record<string, unknown> = { text: texto, alignment: opts.alinhar === 'dir' ? 'right' : opts.alinhar === 'centro' ? 'center' : 'left', bold: opts.bold };
+  const base: Record<string, unknown> = {
+    text: texto,
+    alignment: opts.alinhar === 'dir' ? 'right' : opts.alinhar === 'centro' ? 'center' : 'left',
+    bold: opts.bold,
+  };
   if (ehVal(c)) {
     if (c.o === 'ausente') Object.assign(base, { color: COR.ausente, italics: true });
     else if (c.o === 'calculado') base.color = COR.calculado;
@@ -53,13 +91,42 @@ function camposPdf(b: Bloco): Content {
   };
 }
 
+function largurasTabela(colunas: Coluna[]): Array<number | string> {
+  const temExplicita = colunas.some((c) => typeof c.largura === 'number' && c.largura > 0);
+  if (temExplicita) {
+    const soma = colunas.reduce((acc, c) => acc + (typeof c.largura === 'number' && c.largura > 0 ? c.largura : 0), 0);
+    const todasTem = colunas.every((c) => typeof c.largura === 'number' && c.largura > 0);
+    if (todasTem && soma > 0) {
+      return colunas.map((c) => `${((c.largura! / soma) * 100).toFixed(1)}%`);
+    }
+    return colunas.map((c) =>
+      typeof c.largura === 'number' && c.largura > 0
+        ? c.largura
+        : TIPOS_AUTO.has(c.tipo ?? '') || COLUNAS_ESTREITAS.has(c.id)
+          ? 'auto'
+          : '*',
+    );
+  }
+  const widths = colunas.map((c) => (TIPOS_AUTO.has(c.tipo ?? '') || COLUNAS_ESTREITAS.has(c.id) ? 'auto' : '*'));
+  if (!widths.includes('*') && widths.length > 0) widths[widths.length - 1] = '*';
+  return widths;
+}
+
 function tabelaPdf(b: Bloco): Content {
   const t = b.tabela!;
-  const cab: TableCell[] = t.colunas.map((c) => ({ text: c.rotulo, bold: true, fillColor: COR.faixa, alignment: c.alinhar === 'dir' ? 'right' : 'left' }));
+  const cab: TableCell[] = t.colunas.map((c) => ({
+    text: c.rotulo,
+    bold: true,
+    fillColor: COR.faixa,
+    alignment: c.alinhar === 'dir' ? 'right' : c.alinhar === 'centro' ? 'center' : 'left',
+  }));
   const corpo: TableCell[][] = t.linhas.map((l) => {
     const destaque = l.tipo === 'total' || l.tipo === 'subtotal';
     if (l.tipo === 'grupo') {
-      const texto = t.colunas.map((c) => textoCelula(l.c[c.id] ?? null)).filter((x) => x && x !== '—').join(' — ');
+      const texto = t.colunas
+        .map((c) => textoCelula(l.c[c.id] ?? null))
+        .filter((x) => x && x !== '—')
+        .join(' — ');
       return [{ text: texto, bold: true, colSpan: t.colunas.length, fillColor: COR.grupo }, ...t.colunas.slice(1).map(() => ({ text: '' }))];
     }
     return t.colunas.map((c) => {
@@ -70,47 +137,110 @@ function tabelaPdf(b: Bloco): Content {
       return r;
     });
   });
-  const widths = t.colunas.map((c) => (['moeda', 'quantidade', 'numero', 'inteiro', 'data'].includes(c.tipo ?? '') ? 'auto' : '*'));
+  const widths = largurasTabela(t.colunas);
   return {
     table: { headerRows: 1, widths, body: [cab, ...corpo], dontBreakRows: true },
-    layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3, hLineColor: () => COR.borda, vLineColor: () => COR.borda, paddingLeft: () => 2, paddingRight: () => 2, paddingTop: () => 1.5, paddingBottom: () => 1.5 },
+    layout: {
+      hLineWidth: () => 0.3,
+      vLineWidth: () => 0.3,
+      hLineColor: () => COR.borda,
+      vLineColor: () => COR.borda,
+      paddingLeft: () => 2,
+      paddingRight: () => 2,
+      paddingTop: () => 1.5,
+      paddingBottom: () => 1.5,
+    },
     fontSize: t.colunas.length > 8 ? 6.5 : 7.2,
     margin: [0, 2, 0, 6],
   };
 }
 
-function blocoPdf(b: Bloco): Content[] {
-  const out: Content[] = [];
+function assinaturasPdf(assinaturas: string[]): Content {
+  const [declaracao, ...linhas] = assinaturas;
+  return {
+    unbreakable: true,
+    stack: [
+      { text: declaracao, fontSize: 7.5, margin: [0, 6, 0, 14] },
+      {
+        columns: linhas.map((l) => ({
+          stack: [
+            { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 170, y2: 0, lineWidth: 0.5 }] },
+            { text: l, fontSize: 7, margin: [0, 2, 0, 0] },
+          ],
+        })),
+        columnGap: 16,
+        margin: [0, 8, 0, 4],
+      },
+    ],
+  };
+}
+
+function conteudoBloco(b: Bloco): Content[] {
   const conteudo: Content[] = [];
   if (b.titulo) conteudo.push({ text: b.titulo, style: 'bloco' });
   if (b.subtitulo) conteudo.push({ text: b.subtitulo, fontSize: 7.5, color: '#475467' });
   if (b.campos?.length) conteudo.push(camposPdf(b));
   if (b.tabela) conteudo.push(tabelaPdf(b));
   for (const n of b.notas ?? []) conteudo.push({ text: n, fontSize: 6.8, italics: true, color: '#475467', margin: [0, 0, 0, 2] });
-  if (b.assinaturas?.length) {
-    const [declaracao, ...linhas] = b.assinaturas;
-    conteudo.push({ text: declaracao, fontSize: 7.5, margin: [0, 8, 0, 14] });
-    conteudo.push({
-      columns: linhas.map((l) => ({ stack: [{ canvas: [{ type: 'line', x1: 0, y1: 0, x2: 190, y2: 0, lineWidth: 0.5 }] }, { text: l, fontSize: 7, margin: [0, 2, 0, 0] }] })),
-      columnGap: 20,
-      margin: [0, 10, 0, 6],
-    });
+  if (b.assinaturas?.length) conteudo.push(assinaturasPdf(b.assinaturas));
+  return conteudo;
+}
+
+function renderizarBlocosPdf(blocos: Bloco[]): Content[] {
+  const out: Content[] = [];
+  for (let i = 0; i < blocos.length; i++) {
+    const b = blocos[i];
+    const prox = blocos[i + 1];
+    // Unifica bloco principal do holerite (recibo) com seu bloco consecutivo de totais/bases/assinaturas
+    const unificarRecibo =
+      b.destaque === 'recibo' &&
+      prox &&
+      !prox.titulo &&
+      !prox.tabela &&
+      !prox.quebraPagina &&
+      !prox.destaque &&
+      (!!prox.campos?.length || !!prox.assinaturas?.length);
+
+    if (unificarRecibo) {
+      const principal = conteudoBloco(b);
+      const rodape = conteudoBloco(prox);
+      const caixa: Record<string, unknown> = {
+        table: {
+          widths: ['*'],
+          body: [[{ stack: [...principal, { stack: rodape, unbreakable: true }], margin: [4, 4, 4, 4] }]],
+        },
+        layout: { hLineWidth: () => 0.8, vLineWidth: () => 0.8, hLineColor: () => '#98a2b3', vLineColor: () => '#98a2b3' },
+        margin: [0, 4, 0, 6],
+      };
+      if (b.quebraPagina) caixa.pageBreak = 'before';
+      out.push(caixa);
+      i++;
+      continue;
+    }
+
+    const conteudo = conteudoBloco(b);
+    const blocoOut: Content[] = [];
+    if (b.destaque === 'recibo' || b.destaque === 'memoria') {
+      blocoOut.push({
+        table: { widths: ['*'], body: [[{ stack: conteudo, margin: [4, 4, 4, 4] }]] },
+        layout: { hLineWidth: () => 0.8, vLineWidth: () => 0.8, hLineColor: () => '#98a2b3', vLineColor: () => '#98a2b3' },
+        margin: [0, 4, 0, 6],
+      });
+    } else if (!b.tabela && b.assinaturas?.length) {
+      blocoOut.push({ stack: conteudo, unbreakable: true });
+    } else {
+      blocoOut.push(...conteudo);
+    }
+    if (b.quebraPagina && blocoOut.length) (blocoOut[0] as Record<string, unknown>).pageBreak = 'before';
+    out.push(...blocoOut);
   }
-  if (b.destaque === 'recibo' || b.destaque === 'memoria') {
-    out.push({
-      table: { widths: ['*'], body: [[{ stack: conteudo, margin: [4, 4, 4, 4] }]] },
-      layout: { hLineWidth: () => 0.8, vLineWidth: () => 0.8, hLineColor: () => '#98a2b3', vLineColor: () => '#98a2b3' },
-      margin: [0, 4, 0, 6],
-    });
-  } else out.push(...conteudo);
-  if (b.quebraPagina && out.length) (out[0] as Record<string, unknown>).pageBreak = 'before';
   return out;
 }
 
-export function gerarPdf(doc: Documento): Promise<Buffer> {
-  const printer = new PdfPrinter(fontes);
+function construirDefinicao(doc: Documento, logo?: string): TDocumentDefinitions {
   const paisagem = doc.orientacao === 'paisagem';
-  const logo = doc.marca?.logoDataUrl && /^data:image\/(png|jpe?g);base64,/.test(doc.marca.logoDataUrl) ? doc.marca.logoDataUrl : undefined;
+  const mascarar = !!doc.parametros.mascararCpf;
+
   const cabecalhoCampos: Content = {
     table: {
       widths: ['*', '*', '*', '*'],
@@ -130,8 +260,10 @@ export function gerarPdf(doc: Documento): Promise<Buffer> {
     layout: 'noBorders',
     margin: [0, 0, 0, 4],
   };
+
+  const omitirPendencias = doc.tipo === 'eventos_ausentes' || doc.tipo === 'divergencias';
   const pend: Content[] = [];
-  if (doc.pendencias.length) {
+  if (doc.pendencias.length && !omitirPendencias) {
     pend.push({ text: `Pendências (${doc.pendencias.length})`, style: 'bloco', pageBreak: 'before' });
     pend.push({
       table: {
@@ -139,17 +271,26 @@ export function gerarPdf(doc: Documento): Promise<Buffer> {
         widths: ['auto', 'auto', 'auto', '*'],
         body: [
           ['Nível', 'Categoria', 'Trabalhador', 'Descrição'].map((t) => ({ text: t, bold: true, fillColor: COR.faixa })),
-          ...doc.pendencias.map((p) => [p.nivel, p.categoria.replace(/_/g, ' '), p.nome || p.cpf || '', p.mensagem]),
+          ...doc.pendencias.map((p) => [p.nivel, p.categoria.replace(/_/g, ' '), p.nome || mascararCpfStr(p.cpf, mascarar), p.mensagem]),
         ],
       },
       fontSize: 7,
       layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3, hLineColor: () => COR.borda, vLineColor: () => COR.borda },
     });
   }
-  const def: TDocumentDefinitions = {
+
+  const detalhesMarca: Content[] = [];
+  if (doc.marca?.nome) detalhesMarca.push({ text: doc.marca.nome, bold: true, fontSize: 8 });
+  if (doc.marca?.endereco) detalhesMarca.push({ text: doc.marca.endereco, fontSize: 6.2, color: '#475467' });
+  const docContato = [doc.marca?.documento, doc.marca?.contato].filter(Boolean).join(' · ');
+  if (docContato) detalhesMarca.push({ text: docContato, fontSize: 6.5, color: '#475467' });
+
+  const margemTopo = doc.marca?.endereco ? 62 : 54;
+
+  return {
     pageSize: 'A4',
     pageOrientation: paisagem ? 'landscape' : 'portrait',
-    pageMargins: [28, 54, 28, 40],
+    pageMargins: [28, margemTopo, 28, 40],
     info: { title: doc.titulo, creator: 'Folha eSocial Local', producer: 'Folha eSocial Local' },
     defaultStyle: { font: 'Helvetica', fontSize: 7.8 },
     watermark: { text: 'PRÉVIA', color: '#98a2b3', opacity: 0.08, bold: true },
@@ -158,10 +299,10 @@ export function gerarPdf(doc: Documento): Promise<Buffer> {
       bloco: { fontSize: 9, bold: true, color: COR.titulo, margin: [0, 6, 0, 2] },
     },
     header: (pagina: number, total: number) => ({
-      margin: [28, 16, 28, 0],
+      margin: [28, 14, 28, 0],
       columns: [
         logo ? { image: logo, fit: [80, 26], width: 90 } : { text: '', width: 1 },
-        { stack: [{ text: doc.marca?.nome ?? '', bold: true, fontSize: 8 }, { text: [doc.marca?.documento, doc.marca?.contato].filter(Boolean).join(' · '), fontSize: 6.5, color: '#475467' }], width: '*' },
+        { stack: detalhesMarca.length ? detalhesMarca : [{ text: '' }], width: '*' },
         { text: `Página ${pagina} de ${total}`, alignment: 'right', fontSize: 7, color: '#475467', width: 90 },
       ],
     }),
@@ -177,29 +318,73 @@ export function gerarPdf(doc: Documento): Promise<Buffer> {
       ...(doc.subtitulo ? [{ text: doc.subtitulo, fontSize: 8, color: '#475467' } as Content] : []),
       { canvas: [{ type: 'line', x1: 0, y1: 2, x2: paisagem ? 786 : 539, y2: 2, lineWidth: 1, lineColor: COR.titulo }], margin: [0, 2, 0, 4] },
       cabecalhoCampos,
-      { text: doc.aviso, fontSize: 7, bold: true, color: '#7a2e0e', fillColor: '#fef0c7', margin: [0, 0, 0, 6] },
-      ...doc.blocos.flatMap(blocoPdf),
+      {
+        table: {
+          widths: ['*'],
+          body: [[{ text: doc.aviso, fontSize: 7, bold: true, color: '#7a2e0e', fillColor: '#fef0c7', margin: [4, 3, 4, 3] }]],
+        },
+        layout: {
+          hLineWidth: () => 0.5,
+          vLineWidth: () => 0.5,
+          hLineColor: () => '#f79009',
+          vLineColor: () => '#f79009',
+        },
+        margin: [0, 0, 0, 6],
+      },
+      ...renderizarBlocosPdf(doc.blocos),
       ...pend,
       {
+        table: {
+          widths: ['*'],
+          body: [
+            [
+              {
+                fillColor: '#f9fafb',
+                margin: [4, 3, 4, 3],
+                fontSize: 6.6,
+                text: [
+                  { text: 'Legenda de origem: ', bold: true },
+                  { text: '[XML] preto = XML importado · ', color: COR.xml },
+                  { text: '[CALC] roxo = calculado pelo sistema (regra/versão na consulta) · ', color: COR.calculado },
+                  { text: '[COMP] marrom = complementado pelo usuário · ', color: COR.complementado },
+                  { text: '[AUSENTE] vermelho itálico ("ausente") = não encontrado · ', color: COR.ausente, italics: true },
+                  { text: '"—" = não se aplica.' },
+                ],
+              },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4, hLineColor: () => COR.borda, vLineColor: () => COR.borda },
         margin: [0, 10, 0, 0],
-        fontSize: 6.8,
-        text: [
-          { text: 'Legenda de origem: ', bold: true },
-          { text: 'preto = XML importado · ', color: COR.xml },
-          { text: 'roxo = calculado pelo sistema (regra/versão na consulta) · ', color: COR.calculado },
-          { text: 'marrom = complementado pelo usuário · ', color: COR.complementado },
-          { text: '"ausente" = não encontrado nos dados disponíveis · ', color: COR.ausente, italics: true },
-          { text: '"—" = não se aplica.' },
-        ],
       },
     ],
   };
+}
+
+function renderizarPdf(printer: PdfPrinter, def: TDocumentDefinitions): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const pdf = printer.createPdfKitDocument(def as never);
-    const partes: Buffer[] = [];
-    pdf.on('data', (c: Buffer) => partes.push(c));
-    pdf.on('end', () => resolve(Buffer.concat(partes)));
-    pdf.on('error', reject);
-    pdf.end();
+    try {
+      const pdf = printer.createPdfKitDocument(def as never);
+      const partes: Buffer[] = [];
+      pdf.on('data', (c: Buffer) => partes.push(c));
+      pdf.on('end', () => resolve(Buffer.concat(partes)));
+      pdf.on('error', reject);
+      pdf.end();
+    } catch (e) {
+      reject(e);
+    }
   });
+}
+
+export async function gerarPdf(doc: Documento): Promise<Buffer> {
+  const printer = new PdfPrinter(fontes);
+  const logo = validarLogoDataUrl(doc.marca?.logoDataUrl);
+  try {
+    return await renderizarPdf(printer, construirDefinicao(doc, logo));
+  } catch (e) {
+    if (logo) {
+      return renderizarPdf(printer, construirDefinicao(doc, undefined));
+    }
+    throw e;
+  }
 }

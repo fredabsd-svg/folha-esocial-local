@@ -1,39 +1,91 @@
 @echo off
+setlocal EnableDelayedExpansion
 chcp 65001 >nul
 title Folha eSocial Local
-cd /d "%~dp0"
+pushd "%~dp0"
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo Node.js nao encontrado. Instale o Node.js LTS ^(versao 20, 22 ou 24^) em https://nodejs.org e execute novamente.
+  echo Node.js nao encontrado. Instale o Node.js LTS ^(versao 20.19+, 22.x ou 24.x^) em https://nodejs.org e execute novamente.
   pause
+  popd
   exit /b 1
+)
+
+for /f "tokens=1,2 delims=." %%A in ('node -v') do (
+  set "NODE_MAIOR=%%A"
+  set "NODE_MENOR=%%B"
+)
+set "NODE_MAIOR=!NODE_MAIOR:v=!"
+set "NODE_OK=0"
+if "!NODE_MAIOR!"=="20" if !NODE_MENOR! GEQ 19 set "NODE_OK=1"
+if "!NODE_MAIOR!"=="22" set "NODE_OK=1"
+if "!NODE_MAIOR!"=="24" set "NODE_OK=1"
+if "!NODE_OK!"=="0" (
+  echo.
+  echo AVISO: Versao do Node.js detectada: v!NODE_MAIOR!.!NODE_MENOR!
+  echo Versoes recomendadas: Node.js LTS 20.19+, 22.x ou 24.x ^(https://nodejs.org^).
+  echo O sistema tentara continuar, mas podem ocorrer incompatibilidades.
+  echo.
+)
+
+set "RECOMPILAR=0"
+for %%A in (%*) do (
+  if /i "%%~A"=="--recompilar" set "RECOMPILAR=1"
 )
 
 if not exist "node_modules" (
   echo Instalando dependencias ^(primeira execucao^)...
-  call npm install --no-audit --no-fund || goto erro
+  if exist "package-lock.json" (
+    call npm ci --no-audit --no-fund
+    if errorlevel 1 (
+      echo npm ci falhou; tentando npm install...
+      call npm install --no-audit --no-fund || goto erro
+    )
+  ) else (
+    call npm install --no-audit --no-fund || goto erro
+  )
 )
-if not exist "server\dist\index.js" (
-  echo Compilando o sistema...
-  call npm run build || goto erro
-)
-if not exist "web\dist\index.html" (
-  echo Compilando a interface...
-  call npm run build || goto erro
+
+if "!RECOMPILAR!"=="1" goto compilar
+if not exist "server\dist\index.js" goto compilar
+if not exist "web\dist\index.html" goto compilar
+goto verificar_porta
+
+:compilar
+echo Compilando o sistema e a interface...
+call npm run build || goto erro
+
+:verificar_porta
+set "PORTA=%FOLHA_PORTA%"
+if not defined PORTA set "PORTA=5178"
+
+netstat -ano | findstr /R /C:":!PORTA! .*LISTENING" /C:":!PORTA! .*ESCUTANDO" >nul 2>nul
+if not errorlevel 1 (
+  echo.
+  echo AVISO: A porta !PORTA! ja parece estar em uso neste computador.
+  echo Se o Folha eSocial Local ja estiver em execucao, acesse http://127.0.0.1:!PORTA!
+  echo Para usar outra porta, execute: set FOLHA_PORTA=5179 ^&^& iniciar.bat
+  echo.
+  pause
+  goto fim
 )
 
 echo.
-echo Iniciando em http://127.0.0.1:5178  ^(acesso somente neste computador^)
+echo Iniciando em http://127.0.0.1:!PORTA!  ^(acesso somente neste computador^)
 echo Para encerrar, feche esta janela ou pressione Ctrl+C.
 echo.
 node server\dist\index.js
+if errorlevel 1 goto erro
 goto fim
 
 :erro
 echo.
 echo Ocorreu um erro. Verifique as mensagens acima.
 pause
+popd
 exit /b 1
 
 :fim
+popd
+endlocal

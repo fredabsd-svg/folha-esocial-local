@@ -18,12 +18,20 @@ export type ModoChave = 'dpapi' | 'arquivo';
 
 const MAGICO = Buffer.from('FXE1'); // Folha XML eSocial v1
 
+const POWERSHELL_WIN = path.join(
+  process.env.SystemRoot || 'C:\\Windows',
+  'System32',
+  'WindowsPowerShell',
+  'v1.0',
+  'powershell.exe',
+);
+
 function executarPowerShell(script: string, entrada: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const p = execFile(
-      'powershell.exe',
+      POWERSHELL_WIN,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { windowsHide: true, maxBuffer: 1024 * 1024 },
+      { windowsHide: true, maxBuffer: 1024 * 1024, timeout: 15_000 },
       (err, stdout) => (err ? reject(err) : resolve(stdout.trim())),
     );
     p.stdin?.end(entrada);

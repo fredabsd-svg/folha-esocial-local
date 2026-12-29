@@ -88,6 +88,7 @@ export function ehZip(buf: Buffer): boolean {
 interface Estado {
   entradas: number;
   bytes: number;
+  bytesRaiz: number;
 }
 
 /**
@@ -95,7 +96,7 @@ interface Estado {
  * Entradas problemáticas são entregues com `erro`, sem interromper as demais.
  */
 export function lerZip(buf: Buffer, limites: LimitesZip = LIMITES_ZIP_PADRAO, extensoes: string[] = ['xml']) {
-  return percorrerZip(buf, limites, extensoes, '', 1, { entradas: 0, bytes: 0 });
+  return percorrerZip(buf, limites, extensoes, '', 1, { entradas: 0, bytes: 0, bytesRaiz: buf.length });
 }
 
 async function* percorrerZip(
@@ -168,22 +169,38 @@ async function* percorrerZip(
           yield { nome: nomeCompleto, erro: 'Entrada excede o tamanho máximo permitido' };
           continue;
         }
-        const taxa = entrada.compressedSize > 0 ? entrada.uncompressedSize / entrada.compressedSize : 0;
-        if (taxa > limites.maxTaxaCompressao && entrada.uncompressedSize > 1024 * 1024) {
-          yield { nome: nomeCompleto, erro: 'Taxa de compressão suspeita (possível "zip bomb")' };
-          continue;
+        if (entrada.uncompressedSize > 64 * 1024) {
+          const taxaDeclarada = entrada.compressedSize > 0 ? entrada.uncompressedSize / entrada.compressedSize : Infinity;
+          if (taxaDeclarada > limites.maxTaxaCompressao) {
+            yield { nome: nomeCompleto, erro: 'Taxa de compressão suspeita (possível "zip bomb")' };
+            continue;
+          }
         }
         if (estado.bytes + entrada.uncompressedSize > limites.maxBytesTotal) {
           throw new ZipRejeitadoError('ZIP excede o tamanho total descompactado permitido');
         }
+        const maxLeitura = Math.min(limites.maxBytesEntrada, Math.max(0, limites.maxBytesTotal - estado.bytes));
         let dados: Buffer;
         try {
-          dados = await lerEntrada(zip, entrada, limites.maxBytesEntrada);
+          dados = await lerEntrada(zip, entrada, maxLeitura);
         } catch (e) {
           yield { nome: nomeCompleto, erro: `Falha ao descompactar: ${(e as Error).message}` };
           continue;
         }
+        if (dados.length > 64 * 1024) {
+          const taxaReal = entrada.compressedSize > 0 ? dados.length / entrada.compressedSize : Infinity;
+          if (taxaReal > limites.maxTaxaCompressao) {
+            yield { nome: nomeCompleto, erro: 'Taxa de compressão real suspeita (possível "zip bomb")' };
+            continue;
+          }
+        }
         estado.bytes += dados.length;
+        if (estado.bytes > limites.maxBytesTotal) {
+          throw new ZipRejeitadoError('ZIP excede o tamanho total descompactado permitido');
+        }
+        if (estado.bytes > 64 * 1024 && estado.bytesRaiz > 0 && estado.bytes / estado.bytesRaiz > limites.maxTaxaCompressao) {
+          throw new ZipRejeitadoError('Taxa de compressão global suspeita (possível "zip bomb")');
+        }
         if (ext === 'zip' || ehZip(dados)) {
           yield* percorrerZip(dados, limites, extensoes, nomeCompleto, profundidade + 1, estado);
         } else {
