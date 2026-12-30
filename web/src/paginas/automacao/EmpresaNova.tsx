@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, qs } from '../../api';
 import { Campo, Dropzone, Erro, Etiqueta, Skeleton } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { bytes, competencia as fmtComp, dataHora, documentoEmpresa } from '../../formato';
+import { qtd, bytes, competencia as fmtComp, dataHora, documentoEmpresa } from '../../formato';
 import { copiarTexto } from './comum';
 
 interface Etapa {
@@ -247,7 +247,7 @@ export function EmpresaNova({ aoIrGuias }: { aoIrGuias: () => void }) {
               </button>
               {extracao && (
                 <span className="pequeno" role="status">
-                  {extracao.cpfs.length} CPF(s), {extracao.nrRecibos.length} recibo(s), {extracao.cnpjsEncontrados.length} CNPJ(s).
+                  {qtd(extracao.cpfs.length, 'CPF', 'CPFs')}, {qtd(extracao.nrRecibos.length, 'recibo', 'recibos')}, {qtd(extracao.cnpjsEncontrados.length, 'CNPJ', 'CNPJs')}.
                   {extracao.avisos.length ? ` ${extracao.avisos.join(' ')}` : ''}
                 </span>
               )}
@@ -417,7 +417,7 @@ export function EmpresaNova({ aoIrGuias }: { aoIrGuias: () => void }) {
               {regua.dados.blocos.map((b) => (
                 <li key={b.inicio}>
                   <span className="num">{b.inicioBr} a {b.fimBr}</span>
-                  <Etiqueta classe={b.coberto ? 'ok' : 'alerta'}>{b.coberto ? `${b.eventosNoBloco} evento(s)` : 'Falta importar'}</Etiqueta>
+                  <Etiqueta classe={b.coberto ? 'ok' : 'alerta'}>{b.coberto ? `${qtd(b.eventosNoBloco, 'evento', 'eventos')}` : 'Falta importar'}</Etiqueta>
                   <button type="button" className="auto-link" onClick={() => copiar(`${b.inicioBr} a ${b.fimBr}`, 'Datas copiadas.')}>
                     Copiar<span className="sr-only"> período {b.inicioBr} a {b.fimBr}</span>
                   </button>

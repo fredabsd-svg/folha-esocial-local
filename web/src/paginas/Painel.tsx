@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { api, baixarPost, qs } from '../api';
 import { Campo, Erro, Etiqueta, Modal, Skeleton } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { competencia as fmtComp, dataHora, documentoEmpresa, moeda } from '../formato';
+import { qtd, competencia as fmtComp, dataHora, documentoEmpresa, moeda } from '../formato';
 import { GraficoBarrasHorizontais, GraficoEvolucaoFolha, type PontoFolha } from '../graficos';
 import {
   IconeBusca,
@@ -68,6 +68,13 @@ const TIPOS_PACOTE_PADRAO: Array<{ id: string; rotulo: string }> = [
 
 type VisaoPainel = 'ativa' | 'carteira';
 type FiltroCarteira = 'todas' | 'sem_fechamento' | 'faltam_cadastros' | 'xsd_invalido';
+
+const STATUS_IMPORTACAO: Record<string, string> = {
+  concluida: 'Concluída',
+  concluida_com_erros: 'Concluída com erros',
+  rejeitada: 'Rejeitada',
+  processando: 'Processando',
+};
 
 export function Painel({ navegar }: { navegar: (r: string) => void }) {
   const { empresa, competencia, setCompetencia, empresas, notificar, dadosAlterados, versaoDados, setEmpresa } = useApp();
@@ -380,7 +387,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                         </td>
                         <td>
                           <div className="linha" style={{ gap: 'var(--e1)' }}>
-                            {e.conflitos ? <Etiqueta classe="erro">{e.conflitos} conflito(s)</Etiqueta> : null}
+                            {e.conflitos ? <Etiqueta classe="erro">{qtd(e.conflitos, 'conflito', 'conflitos')}</Etiqueta> : null}
                             {e.xsd_invalidos ? <Etiqueta classe="erro">{e.xsd_invalidos} XSD inv.</Etiqueta> : null}
                             {!e.conflitos && !e.xsd_invalidos && <Etiqueta classe="ok">Íntegro</Etiqueta>}
                           </div>
@@ -483,7 +490,6 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                       <th className="dir">Líquido pago</th>
                       <th>Situação</th>
                       <th>Fechamento</th>
-                      <th>Ações</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -495,7 +501,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                           className={`clicavel ${ativa ? 'selecionada' : ''}`}
                           tabIndex={0}
                           onClick={() => setCompetencia(r.competencia)}
-                          onKeyDown={(e) => e.key === 'Enter' && setCompetencia(r.competencia)}
+                          onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && setCompetencia(r.competencia)}
                         >
                           <td className="num">
                             <div className="linha" style={{ gap: 'var(--e2)' }}>
@@ -509,13 +515,24 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                           <td className="dir num">{r.totaisParciais || !r.trabalhadores ? '—' : moeda(r.liquido)}</td>
                           <td className="dir num">{moeda(r.pago)}{r.pago !== null && r.pagamentosIdentificados < r.demonstrativos ? ' (parcial)' : ''}</td>
                           <td>
-                            {!r.trabalhadores ? <Etiqueta classe="neutra">Sem demonstrativos</Etiqueta> : r.divergencias ? (
-                              <Etiqueta classe="erro">{r.divergencias} divergência(s)</Etiqueta>
-                            ) : r.pendencias ? (
-                              <Etiqueta classe="alerta">{r.pendencias} pendência(s)</Etiqueta>
-                            ) : (
-                              r.incompletos || r.totaisParciais || r.conciliados !== r.demonstrativos ? <Etiqueta classe="alerta">Incompleta</Etiqueta> : <Etiqueta classe="ok">Sem pendências</Etiqueta>
-                            )}
+                            <button
+                              type="button"
+                              className="painel-situacao"
+                              title="Abrir as pendências desta competência"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCompetencia(r.competencia);
+                                navegar('pendencias');
+                              }}
+                            >
+                              {!r.trabalhadores ? <Etiqueta classe="neutra">Sem demonstrativos</Etiqueta> : r.divergencias ? (
+                                <Etiqueta classe="erro">{qtd(r.divergencias, 'divergência', 'divergências')}</Etiqueta>
+                              ) : r.pendencias ? (
+                                <Etiqueta classe="alerta">{qtd(r.pendencias, 'pendência', 'pendências')}</Etiqueta>
+                              ) : (
+                                r.incompletos || r.totaisParciais || r.conciliados !== r.demonstrativos ? <Etiqueta classe="alerta">Incompleta</Etiqueta> : <Etiqueta classe="ok">Sem pendências</Etiqueta>
+                              )}
+                            </button>
                           </td>
                           <td>
                             {r.fechamento === 'fechada' ? (
@@ -523,18 +540,6 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                             ) : (
                               <Etiqueta classe="alerta">{r.fechamento === 'reaberta' ? 'Reaberta' : 'Sem S-1299'}</Etiqueta>
                             )}
-                          </td>
-                          <td onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              className="botao pequeno"
-                              onClick={() => {
-                                setCompetencia(r.competencia);
-                                navegar('pendencias');
-                              }}
-                            >
-                              Pendências
-                            </button>
                           </td>
                         </tr>
                       );
@@ -547,7 +552,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
 
           <p className="legenda">
             Base local: <span className="num">{dados.geral.eventos.toLocaleString('pt-BR')}</span> eventos ativos ({dados.geral.eventosInativos} inativos),{' '}
-            {dados.geral.importacoes} importações, {dados.geral.empresas} empresa(s), {dados.geral.relatorios} relatórios gerados.
+            {dados.geral.importacoes} importações, {qtd(dados.geral.empresas, 'empresa', 'empresas')}, {dados.geral.relatorios} relatórios gerados.
           </p>
 
           <div className="visual-acervo">
@@ -601,7 +606,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                       <td className="dir num">{i.qtd_eventos_novos}</td>
                       <td>
                         <Etiqueta classe={i.status === 'concluida' ? 'ok' : i.status === 'rejeitada' ? 'erro' : 'alerta'}>
-                          {i.status.replace(/_/g, ' ')}
+                          {STATUS_IMPORTACAO[i.status] ?? i.status.replace(/_/g, ' ')}
                         </Etiqueta>
                       </td>
                     </tr>

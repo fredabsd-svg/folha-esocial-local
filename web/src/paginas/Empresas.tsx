@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { Campo, Erro, Etiqueta, Modal, Vazio } from '../componentes';
 import { type Empresa, useApp } from '../contexto';
-import { competencia as fmtComp, documentoEmpresa } from '../formato';
+import { qtd, competencia as fmtComp, documentoEmpresa } from '../formato';
 import { IconeEmpresa, IconeLixeira } from '../icones';
 import './Empresas.css';
 
@@ -24,8 +24,8 @@ const SITUACAO = {
 
 function alertasDe(e: Empresa) {
   const a: Array<{ texto: string; classe: string }> = [];
-  if (e.conflitos) a.push({ texto: `${e.conflitos} conflito(s)`, classe: 'erro' });
-  if (e.xsd_invalidos) a.push({ texto: `${e.xsd_invalidos} XSD inválido(s)`, classe: 'erro' });
+  if (e.conflitos) a.push({ texto: `${qtd(e.conflitos, 'conflito', 'conflitos')}`, classe: 'erro' });
+  if (e.xsd_invalidos) a.push({ texto: `${qtd(e.xsd_invalidos, 'XSD inválido', 'XSDs inválidos')}`, classe: 'erro' });
   if (e.estatisticas.ultima && e.tem_s1010 === false) a.push({ texto: 'Falta S-1010 (rubricas)', classe: 'alerta' });
   if (e.estatisticas.ultima && e.tem_s2200 === false) a.push({ texto: 'Falta S-2200 (admissões)', classe: 'alerta' });
   return a;

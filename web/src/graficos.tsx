@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { competencia as fmtComp, moeda } from './formato';
+import { qtd, competencia as fmtComp, moeda } from './formato';
 
 export interface PontoFolha {
   competencia: string;
@@ -216,7 +216,7 @@ export function GraficoEvolucaoFolha({
               </>
             )}
             {itemHover.divergencias > 0 && (
-              <div className="grafico-tooltip-alerta">{itemHover.divergencias} divergência(s) na competência</div>
+              <div className="grafico-tooltip-alerta">{qtd(itemHover.divergencias, 'divergência', 'divergências')} na competência</div>
             )}
           </div>
         )}

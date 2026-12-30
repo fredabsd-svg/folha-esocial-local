@@ -4,7 +4,7 @@ import type { Marca } from '../../../server/src/compartilhado/tipos';
 import { api, baixarPost } from '../api';
 import { Campo, Carregando, Erro, Etiqueta, Modal, ModalConfirmacao, Tabs, Vazio } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { bytes, competencia as fmtComp, converterNumeroBr, dataHora, moeda, STATUS_XSD } from '../formato';
+import { qtd, bytes, competencia as fmtComp, converterNumeroBr, dataHora, moeda, STATUS_XSD } from '../formato';
 import './Configuracoes.css';
 
 type Aba = 'marca' | 'tabelas' | 'xsd' | 'dados' | 'portal' | 'auditoria';
@@ -714,7 +714,7 @@ function DadosCfg() {
           <dt>Proteção</dt>
           <dd>{info.protecao}</dd>
           <dt>Ocupação</dt>
-          <dd className="num">{bytes(info.tamanho.bytes)} em {info.tamanho.arquivos} arquivo(s)</dd>
+          <dd className="num">{bytes(info.tamanho.bytes)} em {qtd(info.tamanho.arquivos, 'arquivo', 'arquivos')}</dd>
           <dt>Conteúdo</dt>
           <dd className="num">
             {Object.entries(info.contagens)

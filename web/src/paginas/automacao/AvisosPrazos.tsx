@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, qs } from '../../api';
 import { Erro, Etiqueta, Skeleton, Vazio } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { competencia as fmtComp, cpf as fmtCpf, data, dataHora } from '../../formato';
+import { qtd, competencia as fmtComp, cpf as fmtCpf, data, dataHora } from '../../formato';
 import { diasAte, patchJson, type RadarFeedResp, type RadarItem } from './comum';
 
 interface BriefingResp {
@@ -103,7 +103,7 @@ export function AvisosPrazos({ aoContar }: { aoContar: (n: number) => void }) {
     setAcao('varrer');
     try {
       const r = await api.post<{ novosAlertas: number }>('/api/radar/executar', { empresa });
-      notificar(r.novosAlertas ? `${r.novosAlertas} aviso(s) novo(s).` : 'Nenhum aviso novo.');
+      notificar(r.novosAlertas ? `${qtd(r.novosAlertas, 'aviso novo', 'avisos novos')}.` : 'Nenhum aviso novo.');
       recarregar();
     } catch (e) {
       notificar((e as Error).message, 'erro');

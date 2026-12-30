@@ -96,7 +96,7 @@ export type EstadoPortal = {
   diagnostico?: string;
 };
 
-export const PRAZO_CONSULTA_MS = 25 * 60_000;
+export const PRAZO_CONSULTA_MS = 40 * 60_000;
 const CHAVE_DIAGNOSTICOS = 'portal_diagnosticos';
 const CHAVE_EM_ANDAMENTO = 'portal_em_andamento';
 
@@ -325,7 +325,7 @@ export class ImportacaoPortal {
       else if (prazoEsgotado)
         atualizar(
           'erro',
-          'A consulta passou de 25 minutos e a janela foi fechada. Retome mais tarde sem enviar outro pedido.',
+          'A consulta passou de 40 minutos e a janela foi fechada. Retome mais tarde sem enviar outro pedido.',
         );
       else if (e instanceof Error && e.name === 'AbortError')
         atualizar('erro', 'A janela do eSocial foi fechada durante a espera. Use Retomar para consultar o mesmo pedido.');

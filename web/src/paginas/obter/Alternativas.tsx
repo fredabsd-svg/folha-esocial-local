@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Carregando, Dropzone, Erro, Etiqueta } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { bytes, dataHora } from '../../formato';
+import { qtd, bytes, dataHora } from '../../formato';
 import type { Portal } from './tipos';
 
 interface Pasta {
@@ -98,7 +98,7 @@ export function PastaMonitorada() {
     setOcupado(true);
     try {
       const r = await api.post<unknown[]>('/api/pasta/importar', { arquivos: sel });
-      notificar(`${r.length} arquivo(s) importado(s) da pasta.`);
+      notificar(`${qtd(r.length, 'arquivo importado', 'arquivos importados')} da pasta.`);
       setSel([]);
       dadosAlterados();
       pasta.recarregar();
@@ -193,7 +193,7 @@ export function PastaMonitorada() {
               </div>
               <div className="linha fim">
                 <button type="button" className="botao primario" disabled={!sel.length || ocupado} onClick={importar}>
-                  {ocupado ? 'Importando…' : `Importar ${sel.length} selecionado(s)`}
+                  {ocupado ? 'Importando…' : `Importar ${qtd(sel.length, 'selecionado', 'selecionados')}`}
                 </button>
               </div>
             </>

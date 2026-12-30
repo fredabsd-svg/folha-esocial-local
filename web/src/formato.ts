@@ -171,3 +171,7 @@ export const STATUS_XSD: Record<string, { rotulo: string; classe: string }> = {
   sem_xsd: { rotulo: 'Sem XSD', classe: 'neutra' },
   erro_validacao: { rotulo: 'Falha na validação', classe: 'alerta' },
 };
+
+/** Quantidade com o substantivo no número certo: "1 evento", "3 eventos". */
+export const qtd = (n: number, singular: string, plural: string): string =>
+  `${n.toLocaleString('pt-BR')} ${n === 1 ? singular : plural}`;

@@ -15,7 +15,7 @@ import {
   Vazio,
 } from '../componentes';
 import { useApp, useCarregar, useRota } from '../contexto';
-import { bytes, competencia as fmtComp, cpf as fmtCpf, dataHora } from '../formato';
+import { qtd, bytes, competencia as fmtComp, cpf as fmtCpf, dataHora } from '../formato';
 import './Relatorios.css';
 import { IconeCarteira, IconeUsuarios, IconeGrafico, IconeEscudo, IconeBaixar, IconeImprimir, IconeLixeira, IconeRelatorio, IconeZip } from '../icones';
 
@@ -461,8 +461,8 @@ function EditorRelatorio({ catalogo, tipo, auto, buscaRel, setBuscaRel }: {
                   ) : doc ? (
                     <>
                       <strong>Prévia pronta</strong>
-                      {doc.estatisticas?.trabalhadores !== undefined && <span>{doc.estatisticas.trabalhadores} trabalhador(es)</span>}
-                      <a href="#/pendencias">{pendencias} pendência(s)</a>
+                      {doc.estatisticas?.trabalhadores !== undefined && <span>{qtd(doc.estatisticas.trabalhadores, 'trabalhador', 'trabalhadores')}</span>}
+                      <a href="#/pendencias">{qtd(pendencias, 'pendência', 'pendências')}</a>
                     </>
                   ) : null}
                 </div>

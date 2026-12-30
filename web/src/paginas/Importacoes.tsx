@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { api, baixarGet } from '../api';
 import { Carregando, Dropzone, Erro, Etiqueta, ModalConfirmacao, Vazio } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { bytes, competencia as fmtComp, dataHora, documentoEmpresa, SITUACAO_EVENTO, STATUS_XSD } from '../formato';
+import { qtd, bytes, competencia as fmtComp, dataHora, documentoEmpresa, SITUACAO_EVENTO, STATUS_XSD } from '../formato';
 import { IconeBaixar, IconeCodigo, IconeLixeira } from '../icones';
 import './Importacoes.css';
 
@@ -601,7 +601,7 @@ function DetalheImportacao({ id }: { id: number }) {
       <ModalConfirmacao
         aberto={confirmar}
         titulo="Excluir importação"
-        mensagem={`Serão apagados o registro da importação nº ${i.id}, seus ${i.qtd_arquivos} XML(s) e os eventos que só vieram nela (até ${i.qtd_eventos}). Relatórios e conferências passam a ser calculados sem eles. Eventos que também estão em outra importação continuam. O arquivo original é apagado se nenhuma outra importação o usar. Não há como desfazer: para recuperar, será preciso enviar o arquivo de novo.`}
+        mensagem={`Serão apagados o registro da importação nº ${i.id}, seus ${qtd(i.qtd_arquivos, 'XML', 'XMLs')} e os eventos que só vieram nela (até ${i.qtd_eventos}). Relatórios e conferências passam a ser calculados sem eles. Eventos que também estão em outra importação continuam. O arquivo original é apagado se nenhuma outra importação o usar. Não há como desfazer: para recuperar, será preciso enviar o arquivo de novo.`}
         textoConfirmar="Excluir importação"
         perigo
         carregando={excluindo}

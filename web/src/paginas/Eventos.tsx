@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, qs } from '../api';
 import { Campo, Carregando, Erro, Etiqueta, Tabs, Vazio } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { competencia as fmtComp, cpf as fmtCpf, data, dataHora, SITUACAO_EVENTO, STATUS_XSD } from '../formato';
+import { qtd, competencia as fmtComp, cpf as fmtCpf, data, dataHora, SITUACAO_EVENTO, STATUS_XSD } from '../formato';
 import { IconeCheck, IconeColapsar, IconeCopiar, IconeExpandir } from '../icones';
 import './Eventos.css';
 
@@ -249,7 +249,7 @@ function ListaEventos() {
         ) : (
           <>
             <div className="cartao-titulo">
-              <h2 className="num">{n(total)} evento(s)</h2>
+              <h2 className="num">{qtd(total, 'evento', 'eventos')}</h2>
               <span className="legenda num">{paginas > 1 ? `Mostrando ${n(inicio)} a ${n(fim)} · ${POR_PAGINA} por página` : 'Todos na tela'}</span>
             </div>
             <div className="tabela-rolagem">

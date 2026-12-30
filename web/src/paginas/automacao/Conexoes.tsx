@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { Aviso, Campo, Erro, Etiqueta, ModalConfirmacao, Skeleton } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { competencia as fmtComp, moeda } from '../../formato';
+import { qtd, competencia as fmtComp, moeda } from '../../formato';
 import { Resultado } from './Resultado';
 
 interface WatcherResp {
@@ -146,7 +146,7 @@ function SecaoWatcher() {
           </Etiqueta>
           {st && (
             <Etiqueta classe="info">
-              {st.arquivosProcessados} arquivo(s) importado(s)
+              {qtd(st.arquivosProcessados, 'arquivo importado', 'arquivos importados')}
             </Etiqueta>
           )}
         </div>

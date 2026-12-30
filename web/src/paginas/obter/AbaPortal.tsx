@@ -15,6 +15,7 @@ import { FormularioBusca, periodoDoFormulario, type Formulario } from './Formula
 import { Historico } from './Historico';
 import { Lacunas } from './Lacunas';
 import { mapearPerfilSalvo, nadaEnviado, podeRetomar, TIPOS, type Andamento, type ConsultaWeb, type Portal, type Solicitacao } from './tipos';
+import { qtd } from '../../formato';
 
 /** Competência do topo da tela, se for um mês; senão, o mês anterior. */
 function competenciaInicial(global: string) {
@@ -261,7 +262,7 @@ export function AbaPortal() {
     for (const x of arr) fd.append('arquivos', x, x.name);
     try {
       const r = await api.enviar<Array<{ importacaoId: number; eventos: { novos: number } }>>('/api/importacoes', fd);
-      notificar(`${r.length} arquivo(s) importado(s): ${r.reduce((a, x) => a + x.eventos.novos, 0)} evento(s) novo(s).`);
+      notificar(`${qtd(r.length, 'arquivo importado', 'arquivos importados')}: ${qtd(r.reduce((a, x) => a + x.eventos.novos, 0), 'evento novo', 'eventos novos')}.`);
       setVinculo(null);
       dadosAlterados();
       sols.recarregar();

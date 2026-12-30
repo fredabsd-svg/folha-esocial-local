@@ -17,6 +17,7 @@ import { MENU } from './menu';
 import { PaletaComandos } from './paleta';
 import { SeletorCompetencia, SeletorEmpresa } from './seletores';
 import { Painel } from './paginas/Painel';
+import { qtd } from './formato';
 
 const CentralAutomacao = lazy(() =>
   import('./paginas/CentralAutomacao').then((m) => ({ default: m.CentralAutomacao })),
@@ -135,7 +136,7 @@ export function App() {
       const arquivo = typeof dados.arquivo === 'string' ? dados.arquivo : '';
       const novos = typeof dados.novos === 'number' ? dados.novos : typeof dados.eventosNovos === 'number' ? dados.eventosNovos : null;
       const msg = arquivo
-        ? `A pasta monitorada importou “${arquivo}”${novos !== null ? ` (${novos} evento(s) novo(s))` : ''}.`
+        ? `A pasta monitorada importou “${arquivo}”${novos !== null ? ` (${qtd(novos, 'evento novo', 'eventos novos')})` : ''}.`
         : 'A pasta monitorada recebeu novos arquivos.';
       notificar(msg, 'sucesso');
       window.dispatchEvent(new CustomEvent('folha:sse', { detail: { tipo: 'importacao_auto', dados } }));
@@ -143,9 +144,9 @@ export function App() {
 
     const onCpfsDescobertos = (ev: MessageEvent) => {
       const dados = parseData(ev);
-      const qtd = typeof dados.quantidade === 'number' ? dados.quantidade : Array.isArray(dados.cpfs) ? dados.cpfs.length : null;
+      const total = typeof dados.quantidade === 'number' ? dados.quantidade : Array.isArray(dados.cpfs) ? dados.cpfs.length : null;
       notificar(
-        qtd ? `Descobertos ${qtd} CPF(s) em arquivos monitorados.` : 'Novos CPFs descobertos em segundo plano.',
+        total ? `Descobertos ${qtd(total, 'CPF', 'CPFs')} em arquivos monitorados.` : 'Novos CPFs descobertos em segundo plano.',
         'info',
       );
       window.dispatchEvent(new CustomEvent('folha:sse', { detail: { tipo: 'cpfs_descobertos', dados } }));

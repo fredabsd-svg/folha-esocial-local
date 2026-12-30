@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { api, qs } from '../../api';
 import { Erro, Etiqueta, SemEmpresa, Skeleton, Vazio } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { competencia as fmtComp, data, moeda } from '../../formato';
+import { qtd, competencia as fmtComp, data, moeda } from '../../formato';
 import { diasAte, textoPrazo } from './comum';
 
 interface Totais {
@@ -228,7 +228,7 @@ export function GuiasDoMes() {
           impede={fechamento.length > 0 || prova.fgts.consolidadoS5013 === null}
           nota={
             multas > 0
-              ? `${multas} desligamento(s) com multa do FGTS: a guia rescisória é separada, emitida no FGTS Digital.`
+              ? `${qtd(multas, 'desligamento', 'desligamentos')} com multa do FGTS: a guia rescisória é separada, emitida no FGTS Digital.`
               : undefined
           }
         />

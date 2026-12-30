@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { RaioXEmpresa } from '../../../../server/src/integracoes/copiloto-dp';
 import { Aviso, CartaoKpi, Erro, Etiqueta, Skeleton } from '../../componentes';
 import { useApp } from '../../contexto';
-import { competencia as fmtComp, dataHora, moeda } from '../../formato';
+import { qtd, competencia as fmtComp, dataHora, moeda } from '../../formato';
 import { IconeAlerta, IconeCheck, IconeEscudo, IconeRadar, IconeSeta, IconeSincronizar, IconeSparkles, IconeUsuarios } from '../../icones';
 import { Selo } from './Markdown';
 
@@ -103,14 +103,14 @@ export function RaioX({
           detalhe={`${ft.ativos} ativos · ${ft.desligados} desligados · ${ft.afastados} afastados${ft.semS2200 ? ` · ${ft.semS2200} sem S-2200` : ''}`}
           destaque={ft.semS2200 > 0 ? 'alerta' : 'primario'} icone={<IconeUsuarios size={17} />} aoClicar={() => ir('trabalhadores')} />
         <CartaoKpi titulo="Rubricas (S-1010)" valor={rub.totalS1010.toLocaleString('pt-BR')}
-          detalhe={`${rub.alertas.length} alerta(s) de incidência · ${semS1010} em uso sem cadastro`}
+          detalhe={`${qtd(rub.alertas.length, 'alerta', 'alertas')} de incidência · ${semS1010} em uso sem cadastro`}
           destaque={rub.alertas.length || semS1010 ? 'alerta' : 'sucesso'} icone={<IconeEscudo size={17} />} />
         <CartaoKpi titulo="Último fechamento (S-1299)"
           valor={!fechamento ? 'Sem S-1299' : /^\d{4}(-\d{2})?$/.test(fechamento) ? fmtComp(fechamento) : dataHora(fechamento)}
           detalhe={monitor.ultimoEnvio ? `Último envio: ${dataHora(monitor.ultimoEnvio)}` : 'Sem envios registrados'}
           destaque={fechamento ? 'sucesso' : 'alerta'} icone={<IconeRadar size={17} />} aoClicar={() => ir('obter/monitor')} />
         <CartaoKpi titulo="Divergências" valor={divergencias.toLocaleString('pt-BR')}
-          detalhe={`${pendencias} pendência(s) de documentos`}
+          detalhe={`${qtd(pendencias, 'pendência', 'pendências')} de documentos`}
           destaque={divergencias ? 'erro' : pendencias ? 'alerta' : 'sucesso'} icone={<IconeAlerta size={17} />} aoClicar={() => ir('pendencias')} />
       </div>
 
@@ -158,7 +158,7 @@ export function RaioX({
           )}
         </div>
         {semS1010 > 0 && (
-          <Aviso tipo="alerta" titulo={`${semS1010} rubrica(s) usadas sem o evento S-1010 na base`}>
+          <Aviso tipo="alerta" titulo={`${qtd(semS1010, 'rubrica usada', 'rubricas usadas')} sem o evento S-1010 na base`}>
             Sem a tabela de rubricas não dá para conferir as incidências. Importe os XMLs S-1010.
           </Aviso>
         )}

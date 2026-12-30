@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, qs } from '../../api';
 import { Aviso, Campo, CartaoKpi, Dropzone, Erro, Etiqueta, ModalConfirmacao, Skeleton } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { bytes, data, dataHora, documentoEmpresa } from '../../formato';
+import { qtd, bytes, data, dataHora, documentoEmpresa } from '../../formato';
 import { IconeChave, IconeEscudo, IconeLixeira, IconeRadar, IconeSincronizar, IconeSparkles } from '../../icones';
 
 type ModoSync = 'empresa_nova' | 'tabelas' | 'periodo' | 'trabalhador' | 'recibos';
@@ -252,7 +252,7 @@ export function AbaConexaoDiretaA1() {
         dadosAlterados();
       }
       if (r.ok) {
-        notificar(`Sincronização concluída: ${r.novosImportados} evento(s) novo(s) importado(s).`);
+        notificar(`Sincronização concluída: ${qtd(r.novosImportados, 'evento novo importado', 'eventos novos importados')}.`);
       } else {
         notificar('Sincronização finalizada com ressalvas ou erros. Verifique os detalhes abaixo.', 'alerta');
       }
@@ -285,7 +285,7 @@ export function AbaConexaoDiretaA1() {
             cert.vencido ? (
               <Etiqueta classe="erro">Vencido</Etiqueta>
             ) : (cert.diasRestantes ?? 999) <= 30 ? (
-              <Etiqueta classe="alerta">Vence em {cert.diasRestantes} dia(s)</Etiqueta>
+              <Etiqueta classe="alerta">Vence em {qtd(cert.diasRestantes ?? 0, 'dia', 'dias')}</Etiqueta>
             ) : (
               <Etiqueta classe="ok">
                 <IconeEscudo size={12} />
@@ -608,7 +608,7 @@ export function AbaConexaoDiretaA1() {
           <Campo
             rotulo="Números de Recibo (até 50 por chamada)"
             id="sync-recibos"
-            ajuda={`${recibosLista.length} recibo(s) identificado(s)${recibosLista.length > 50 ? ' — limite máximo de 50 por chamada!' : ' · 1 por linha ou separados por vírgula.'}`}
+            ajuda={`${qtd(recibosLista.length, 'recibo identificado', 'recibos identificados')}${recibosLista.length > 50 ? ' — limite máximo de 50 por chamada!' : ' · 1 por linha ou separados por vírgula.'}`}
           >
             <textarea
               id="sync-recibos"
@@ -626,7 +626,7 @@ export function AbaConexaoDiretaA1() {
             id="sync-cpfs-extras"
             ajuda={
               cpfsExtrasLista.length > 0
-                ? `${cpfsExtrasLista.length} CPF(s) extra(s) válido(s) será(ão) incluído(s) na sincronização.`
+                ? `${qtd(cpfsExtrasLista.length, 'CPF extra válido', 'CPFs extras válidos')} na sincronização.`
                 : 'Informe CPFs adicionais de sócios, autônomos ou demitidos para consultar junto com a empresa.'
             }
           >
@@ -740,7 +740,7 @@ export function AbaConexaoDiretaA1() {
           )}
 
           {!!resultadoSync.erros?.length && (
-            <Aviso tipo="erro" titulo={`${resultadoSync.erros.length} ocorrência(s) durante a sincronização`}>
+            <Aviso tipo="erro" titulo={`${qtd(resultadoSync.erros.length, 'ocorrência', 'ocorrências')} durante a sincronização`}>
               <ul className="obter-lista">
                 {resultadoSync.erros.map((err, i) => (
                   <li key={i}>{err}</li>

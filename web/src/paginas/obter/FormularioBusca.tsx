@@ -205,7 +205,7 @@ export function FormularioBusca({
         <div className="obter-conta">
           <p>
             <strong>Serão {blocos.length} pedidos, um de cada vez.</strong> O portal aceita até 185 dias por pedido (no
-            máximo {MAX_BLOCOS} por lista). Cada bloco abre uma janela nova e pede o login no Gov.br de novo.
+            máximo {MAX_BLOCOS} por lista). O login no Gov.br é pedido uma vez e a mesma janela atende os blocos seguintes, salvo se a sessão expirar.
           </p>
           <ol>
             {blocos.map((b) => (

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { api, qs } from '../api';
 import { Erro, Etiqueta, SemEmpresa, Skeleton, Valor, Vazio } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { competencia as fmtComp, cpf as fmtCpf } from '../formato';
+import { qtd, competencia as fmtComp, cpf as fmtCpf } from '../formato';
 import { IconeAlerta, IconeRelatorio } from '../icones';
 import {
   ASSUNTOS,
@@ -198,7 +198,7 @@ export function Pendencias() {
 
   const aResolver = contagem.corrigir + contagem.resolver;
   const origem = [
-    contagem.pessoas ? `${contagem.pessoas} trabalhador(es)` : '',
+    contagem.pessoas ? `${qtd(contagem.pessoas, 'trabalhador', 'trabalhadores')}` : '',
     contagem.empresaAcao ? `${contagem.empresaAcao} da empresa ou competência` : '',
   ].filter(Boolean).join(' e ');
 

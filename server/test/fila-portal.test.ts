@@ -164,7 +164,7 @@ describe('lista de blocos', () => {
 });
 
 describe('prazo e janela fechada', () => {
-  it('explica o estouro de 25 minutos em vez de falha genérica', async () => {
+  it('explica o estouro de 40 minutos em vez de falha genérica', async () => {
     const arm = estado.arm;
     const id = Number(
       arm.db
@@ -184,7 +184,7 @@ describe('prazo e janela fechada', () => {
       consulta.iniciar(arm, cfgTeste(), { empresa: EMPRESA, documento, inicio: '2025-01-01', fim: '2025-01-02', somenteConsulta: true }, id, () => {});
       await vi.advanceTimersByTimeAsync(25 * 60_000 + 1);
       await consulta.aguardar();
-      expect(consulta.status?.mensagem).toMatch(/25 minutos/);
+      expect(consulta.status?.mensagem).toMatch(/40 minutos/);
     } finally {
       vi.useRealTimers();
     }

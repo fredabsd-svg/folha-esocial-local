@@ -46,3 +46,7 @@
   .painel-passo { grid-template-columns: 26px minmax(0, 1fr); }
   .painel-passo .botao { grid-column: 2; justify-self: start; min-height: 40px; }
 }
+
+/* A própria situação leva às pendências da competência. */
+.painel-situacao { padding: 4px 0; border: 0; background: none; cursor: pointer; text-align: left; }
+.painel-situacao:hover > * { text-decoration: underline; }

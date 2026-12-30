@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Carregando, Erro, Etiqueta, Vazio } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { cpf as cpfFormatado } from '../formato';
+import { qtd, cpf as cpfFormatado } from '../formato';
 import { lerValorBr } from './complementos-util';
 import './CompletarCadastro.css';
 
@@ -84,7 +84,7 @@ export function CompletarCadastro() {
     setSalvando(true);
     try {
       const r = await api.post<{ gravados: number }>('/api/complementos/lote', { empresa, origem: origem.trim(), itens });
-      notificar(`${r.gravados} informação(ões) gravada(s) como complemento.`);
+      notificar(`${qtd(r.gravados, 'informação gravada', 'informações gravadas')} como complemento.`);
       setEdicao({});
       dadosAlterados();
     } catch (e) {
@@ -98,7 +98,7 @@ export function CompletarCadastro() {
     <section className="cartao pilha" id="completar-cadastro">
       <div className="cartao-titulo">
         <h2>O que falta completar</h2>
-        {alterados > 0 && <Etiqueta classe="info">{alterados} alteração(ões) pendente(s)</Etiqueta>}
+        {alterados > 0 && <Etiqueta classe="info">{qtd(alterados, 'alteração pendente', 'alterações pendentes')}</Etiqueta>}
       </div>
       <p className="legenda">
         Faltam nos XMLs a admissão (S-2200) de alguns trabalhadores ou a tabela de rubricas (S-1010). Informe aqui (ficha de registro ou sistema de
@@ -212,7 +212,7 @@ export function CompletarCadastro() {
       <div className={`${alterados > 0 ? 'barra-salvar-sticky' : 'linha'} cc-gravar`}>
         <div className="campo cc-origem">
           <label htmlFor="lote-origem">
-            Origem destas informações {alterados > 0 ? `(${alterados} alteração(ões) pendente(s))` : ''}
+            Origem destas informações {alterados > 0 ? `(${qtd(alterados, 'alteração pendente', 'alterações pendentes')})` : ''}
           </label>
           <input
             id="lote-origem"
@@ -229,7 +229,7 @@ export function CompletarCadastro() {
             </button>
           )}
           <button type="button" className="botao primario" disabled={!alterados || !origem.trim() || salvando} onClick={salvar}>
-            {salvando ? 'Gravando…' : `Gravar ${alterados || ''} complemento(s)`}
+            {salvando ? 'Gravando…' : alterados ? `Gravar ${qtd(alterados, 'complemento', 'complementos')}` : 'Gravar complementos'}
           </button>
         </div>
       </div>

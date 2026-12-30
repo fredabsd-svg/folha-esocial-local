@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { api, qs } from '../../api';
 import { CartaoKpi, Erro, Etiqueta, SemEmpresa, Skeleton, Vazio } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
-import { competencia as fmtComp, cpf as fmtCpf, dataHora } from '../../formato';
+import { qtd, competencia as fmtComp, cpf as fmtCpf, dataHora } from '../../formato';
 import { GraficoBarrasHorizontais } from '../../graficos';
 import { IconeAlerta, IconeCheck, IconeRadar, IconeSeta, IconeSincronizar } from '../../icones';
 
@@ -123,7 +123,7 @@ export function AbaMonitorEnvios() {
             <CartaoKpi
               titulo="Retificações"
               valor={dados.totais.retificacoes.toLocaleString('pt-BR')}
-              detalhe={dados.totais.semRecibo > 0 ? `${dados.totais.semRecibo} evento(s) sem recibo` : 'Todos com recibo'}
+              detalhe={dados.totais.semRecibo > 0 ? `${qtd(dados.totais.semRecibo, 'evento', 'eventos')} sem recibo` : 'Todos com recibo'}
               destaque={dados.totais.retificacoes > 0 ? 'info' : 'neutro'}
               icone={<IconeSincronizar size={17} />}
             />
@@ -137,7 +137,7 @@ export function AbaMonitorEnvios() {
             <CartaoKpi
               titulo="Último Fechamento (S-1299)"
               valor={formatarUltimoFechamento(dados.totais.ultimoFechamento)}
-              detalhe={`${dados.totais.fechamentos} fechamento(s) nos últimos ${dados.dias} dias`}
+              detalhe={`${qtd(dados.totais.fechamentos, 'fechamento', 'fechamentos')} nos últimos ${dados.dias} dias`}
               destaque={dados.totais.ultimoFechamento ? 'sucesso' : 'alerta'}
               icone={<IconeRadar size={17} />}
             />
