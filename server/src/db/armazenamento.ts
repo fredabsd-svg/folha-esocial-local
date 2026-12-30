@@ -291,6 +291,18 @@ const MIGRACOES: string[] = [
     PRIMARY KEY (mes_ref, servico)
   );
   `,
+  `
+  CREATE TABLE conversas_dp (
+    id TEXT PRIMARY KEY,
+    empresa TEXT NOT NULL REFERENCES empresas(chave) ON DELETE CASCADE ON UPDATE CASCADE,
+    competencia TEXT NOT NULL,
+    titulo TEXT NOT NULL,
+    revisao INTEGER NOT NULL,
+    historico TEXT NOT NULL,
+    atualizada TEXT NOT NULL
+  );
+  CREATE INDEX ix_conversas_dp ON conversas_dp(empresa, competencia, atualizada DESC);
+  `,
 ];
 
 export class Armazenamento {
