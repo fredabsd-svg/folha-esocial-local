@@ -1,9 +1,19 @@
+/**
+ * Motor local do Copiloto (modo padrão, sem chave de API): interpreta a pergunta
+ * em português e responde com os valores das funções de domínio.
+ */
 import type { Armazenamento } from '../db/armazenamento.js';
 import type { Tabelas } from '../calculo/tabelas.js';
-import { Dados, num } from '../dominio/dados.js';
-import { montarFolha } from '../dominio/folha.js';
-import { gerarDocumento } from '../servicos/relatorios.js';
+import { Dados } from '../dominio/dados.js';
 import { definicoes } from '../relatorios/registro.js';
+import type { MensagemChat } from './ia-provedores.js';
+import { compBr, Contexto } from './local/contexto.js';
+import { interpretar, type Interpretacao } from './local/intencoes.js';
+import { redigir, type Resposta } from './local/resposta.js';
+import * as apoio from './local/respostas-apoio.js';
+import * as folha from './local/respostas-folha.js';
+import * as obrigacoes from './local/respostas-obrigacoes.js';
+import * as pessoas from './local/respostas-pessoas.js';
 
 export function diagnosticoLocal(arm: Armazenamento, empresa: string, tab: Tabelas, comp?: string) {
   const periodos = new Dados(arm.db,empresa).competencias();
@@ -17,51 +27,136 @@ export function diagnosticoLocal(arm: Armazenamento, empresa: string, tab: Tabel
   };
 }
 
-export function consultaLocal(arm: Armazenamento, empresa: string, tab: Tabelas, entrada: string, competencia?: string) {
-  const q = entrada.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-  const d = new Dados(arm.db, empresa);
-  const comp = q.match(/\b\d{4}-(?:0[1-9]|1[0-2])\b/)?.[0] || competencia || d.competencias()[0];
-  const indApuracao = comp?.length === 4 ? '2' : '1';
-  const r = (resposta: string,nome: string,rotulo:string,rota:string) => ({
-    resposta, modelo:'Consulta local', provedor:'local', mascarouPii:false,
-    ferramentasUsadas:[{nome,resumo:'Processado localmente',argumentos:{}}],
-    acoesSugeridas:[{rotulo,rota}],
-  });
-  if (/diagnostico|sistema|tabelas|importac|eventos/.test(q)) {
-    const info = diagnosticoLocal(arm,empresa,tab,comp);
-    return r(['## Diagnóstico local', 'Competências disponíveis: ' + (info.competencias.join(', ') || 'nenhuma'),
-      'Tabelas de ' + (comp || 'período ainda não escolhido') + ': ' +
-        Object.entries(info.tabelas ?? {}).map(([k,v]) => k.toUpperCase()+' '+(v || '[AUSENTE]')).join(', '),
-      'Eventos ativos da empresa em todos os períodos [XML]',
-      ...(info.eventosAtivos as {tipo:string;quantidade:number}[]).map(x=>'- '+x.tipo+' · '+x.quantidade),
-      info.relatorios.length + ' relatórios disponíveis.',
-    ].join('\n'),'diagnostico_local','Ver eventos','#/eventos');
-  }
-  if (!comp) return r('Importe os XMLs para começar.','competencias','Importar arquivos','#/importacoes');
-  const tipo = /pendenc|diverg|incomplet/.test(q) ? 'divergencias'
-    : /analitic/.test(q) ? 'folha_analitica' : /rescis/.test(q) ? 'rescisao'
-    : /ferias/.test(q) ? 'ferias' : /recibo/.test(q) ? 'recibo' : /liquidos/.test(q) ? 'liquidos' : '';
-  if (tipo) {
-    const doc = gerarDocumento(arm,tipo,{empresa,competencia:comp,indApuracao,mascararCpf:true});
-    const linhas = doc.blocos.reduce((n,b)=>n+(b.tabela?.linhas.length ?? 0),0);
-    return r(['## '+doc.titulo+' · '+comp,linhas+' linhas nas tabelas da prévia e '+doc.pendencias.length+' pendências registradas.',
-      ...doc.pendencias.slice(0,6).map(p=>'- '+p.mensagem),'Confira os detalhes e exporte o documento na prévia.'].join('\n'),
-      'gerar_previa_relatorio','Abrir prévia','#/relatorios/'+tipo+'/previa/'+comp+'/'+empresa);
-  }
-  if (!/folha|resumo|proventos|descontos|liquido|pagamento|fechamento/.test(q)) {
-    return r('Posso consultar o resumo da folha, divergências, folha analítica, férias, rescisões, recibos e diagnóstico local. Para perguntas abertas, selecione um modelo no conector.','ajuda','Configurar modelo','#/copiloto/config');
-  }
-  const folha = montarFolha(d,tab,comp,indApuracao);
-  const montar = (k:'proventos'|'descontos'|'liquido'|'pago') => {
-    const valores = folha.map(t=>num(t[k]));
-    if (!valores.length || valores.some(v=>v==null) || (k==='pago' && folha.some(t=>t.dms.some(dm=>num(dm.pago)==null)))) return '[AUSENTE] documentação incompleta';
-    return (valores.reduce<number>((s,v)=>s+Math.round(v!*100),0)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+function diagnostico(ctx: Contexto, comp: string | undefined): Resposta {
+  const info = diagnosticoLocal(ctx.arm, ctx.empresa, ctx.tab, comp);
+  const eventos = info.eventosAtivos as Array<{ tipo: string; quantidade: number }>;
+  return {
+    conclusao: `Há ${ctx.competencias.length} competência(s) importada(s): ${ctx.competencias.map(compBr).join(', ') || 'nenhuma'}.`,
+    linhas: [
+      `Tabelas de ${comp ? compBr(comp) : 'período ainda não escolhido'}: ${Object.entries(info.tabelas ?? {}).map(([k, v]) => `${k.toUpperCase()} ${v || '[AUSENTE]'}`).join(', ') || '[AUSENTE]'}`,
+      `${info.relatorios.length} relatórios disponíveis`,
+    ],
+    tabela: { colunas: ['Evento [XML]', 'Quantidade ativa'], linhas: eventos.map((x) => [x.tipo, String(x.quantidade)]) },
+    acoes: [{ rotulo: 'Ver eventos', rota: '#/eventos' }, { rotulo: 'Ver importações', rota: '#/importacoes' }],
+    ferramentas: ['diagnostico_local'],
+    sugestoes: ['Raio-x da empresa', 'Resumo da folha'],
   };
-  const fech = [...d.doPeriodo('S-1299',comp,indApuracao), ...d.doPeriodo('S-1298',comp,indApuracao)].sort((a,b)=>a.ordem.localeCompare(b.ordem)).pop();
-  return r(['## Folha · '+comp,folha.length+' trabalhadores · '+(fech?.tipo==='S-1299'?'Fechada [XML]':fech?'Reaberta [XML]':'Sem S-1299 [AUSENTE]'),
-    '- Proventos [CALC] '+montar('proventos'),'- Descontos [CALC] '+montar('descontos'),
-    '- Líquido [CALC] '+montar('liquido'),'- Pagamentos S-1210 [XML] '+montar('pago'),
-    '- Conferências divergentes: '+folha.reduce((s,t)=>s+t.conferencias.filter(c=>c.status==='divergente').length,0),
-    '- Conferências incompletas ou sem referência: '+folha.reduce((s,t)=>s+t.conferencias.filter(c=>['incompleto','sem_referencia'].includes(c.status)).length,0),
-  ].join('\n'),'consultar_folha_competencia','Abrir resumo','#/relatorios/resumo/previa/'+comp+'/'+empresa);
+}
+
+const PRECISA_DE_PESSOA = ['valor_trabalhador', 'demonstrativo', 'ficha_trabalhador'];
+
+/** Pede que se escolha o trabalhador, ou diz que o nome citado não existe. */
+function escolherPessoa(ctx: Contexto, it: Interpretacao): Resposta {
+  const e = it.entidades;
+  const lista = e.ambiguos ?? ctx.pessoas();
+  const nomes = lista.map((p) => [p.nome ?? '[AUSENTE]', p.matricula ?? '[AUSENTE]']);
+  return {
+    conclusao: e.ambiguos
+      ? `Há ${lista.length} trabalhadores que combinam com o que você escreveu. Qual deles?`
+      : e.nomeDesconhecido
+        ? `Não encontrei trabalhador "${e.nomeDesconhecido}" nesta empresa.`
+        : 'De qual trabalhador? Diga o nome, o CPF ou a matrícula.',
+    tabela: { colunas: ['Trabalhador', 'Matrícula'], linhas: nomes },
+    acoes: [{ rotulo: 'Ver trabalhadores', rota: '#/trabalhadores' }],
+    ferramentas: ['consultar_trabalhador'],
+    sugestoes: lista.slice(0, 3).map((p) => (it.intencao === 'demonstrativo' ? `Holerite de ${p.nome ?? p.matricula}` : `Quanto ganhou ${p.nome ?? p.matricula}?`)),
+  };
+}
+
+async function responder(ctx: Contexto, it: Interpretacao, pergunta: string): Promise<{ r: Resposta; notas: string[] }> {
+  const e = it.entidades;
+  const i = it.intencao;
+  const sem = (r: Resposta) => ({ r, notas: [] as string[] });
+
+  if (i === 'saudacao' || i === 'ajuda') return sem(apoio.ajuda(i === 'saudacao'));
+  if (i === 'conhecimento') return sem(apoio.conhecimento(ctx, it, pergunta));
+  if (i === 'desconhecida') return sem(apoio.naoEntendi(ctx, it, pergunta));
+
+  const ativa = ctx.ativa && ctx.competencias.includes(ctx.ativa) ? ctx.ativa : undefined;
+  const comp = e.competencias[0] ?? ativa ?? ctx.competencias[0];
+  if (i === 'diagnostico') return sem(diagnostico(ctx, comp));
+  if (!comp) {
+    return sem({
+      conclusao: 'Importe os XMLs para começar.',
+      acoes: [{ rotulo: 'Importar arquivos', rota: '#/importacoes' }, { rotulo: 'Obter XMLs', rota: '#/obter' }],
+      ferramentas: ['competencias'],
+      sugestoes: ['O que é o evento S-1299?'],
+    });
+  }
+  // responder sobre outro mês no lugar do pedido induziria a erro
+  if (e.faltantes.length && !e.competencias.length && !e.vencimentoEm) {
+    return sem({
+      conclusao: `Não há dados de ${e.faltantes.map(compBr).join(', ')} nesta empresa [AUSENTE].`,
+      linhas: [`Competências importadas: ${ctx.competencias.map(compBr).join(', ')}.`],
+      fazer: ['Importe os XMLs dessa competência ou pergunte sobre uma das importadas.'],
+      acoes: [{ rotulo: 'Importar arquivos', rota: '#/importacoes' }, { rotulo: 'Obter XMLs', rota: '#/obter' }],
+      ferramentas: ['competencias'],
+      sugestoes: [`Resumo da folha de ${compBr(ctx.competencias[0])}`, 'Diagnóstico da base'],
+    });
+  }
+  const notas = [...e.notas];
+  if (e.faltantes.length && e.competencias.length) notas.push(`Sem dados de ${e.faltantes.map(compBr).join(', ')}; ficaram de fora.`);
+
+  if ((PRECISA_DE_PESSOA.includes(i) && !e.trabalhador) || (e.ambiguos && !['movimentacao', 'ranking'].includes(i))) {
+    return { r: escolherPessoa(ctx, it), notas };
+  }
+  if (e.nomeDesconhecido && !e.trabalhador && i === 'movimentacao' && /\b(do|da) /.test(it.texto)) return { r: escolherPessoa(ctx, it), notas };
+
+  const r = await (async (): Promise<Resposta> => {
+    switch (i) {
+      case 'resumo': return folha.resumo(ctx, it, comp);
+      case 'nao_fecha': return folha.naoFecha(ctx, comp);
+      case 'pendencias': return folha.pendencias(ctx, comp);
+      case 'pagamentos': return folha.pagamentos(ctx, it, comp);
+      case 'tributo': return folha.tributos(ctx, it, comp);
+      case 'comparacao': return folha.comparacao(ctx, it);
+      case 'decimo_terceiro': return folha.decimoTerceiro(ctx, it);
+      case 'anomalias': return folha.anomalias(ctx, comp);
+      case 'valor_trabalhador': return pessoas.valorTrabalhador(ctx, it, comp);
+      case 'demonstrativo': return pessoas.demonstrativo(ctx, it, comp);
+      case 'ficha_trabalhador': return pessoas.ficha(ctx, it);
+      case 'lista_trabalhadores': return pessoas.listaTrabalhadores(ctx, comp);
+      case 'ranking': return pessoas.ranking(ctx, it, comp);
+      case 'movimentacao': return pessoas.movimentacao(ctx, it);
+      case 'rubrica': return pessoas.consultaRubrica(ctx, it, comp);
+      case 'consignado': return pessoas.consignado(ctx, it, comp);
+      case 'guias': return obrigacoes.guias(ctx, it, comp);
+      case 'prova_real': return obrigacoes.provaReal(ctx, comp);
+      case 'auditoria_rubricas': return obrigacoes.auditoriaRubricas(ctx);
+      case 'relatorio': return obrigacoes.relatorio(ctx, it, comp);
+      case 'cobranca': return obrigacoes.cobranca(ctx, it, comp);
+      case 'raio_x': return obrigacoes.raioX(ctx);
+    }
+  })();
+  return { r, notas };
+}
+
+const hojeBrasilia = () => new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+
+/** Só a interpretação, para conferir o entendimento sem montar a resposta. */
+export function interpretarPergunta(arm: Armazenamento, empresa: string, tab: Tabelas, pergunta: string, competencia?: string, historico?: MensagemChat[], hoje = hojeBrasilia()) {
+  return interpretar(new Contexto(arm, empresa, tab, competencia, hoje), pergunta, historico);
+}
+
+export async function consultaLocal(
+  arm: Armazenamento,
+  empresa: string,
+  tab: Tabelas,
+  entrada: string,
+  competencia?: string,
+  historico?: MensagemChat[],
+  hoje = hojeBrasilia(),
+) {
+  const ctx = new Contexto(arm, empresa, tab, competencia || undefined, hoje);
+  const it = interpretar(ctx, entrada, historico);
+  const { r, notas } = await responder(ctx, it, entrada);
+  return {
+    resposta: redigir(r, notas),
+    modelo: 'Consulta local',
+    provedor: 'local',
+    mascarouPii: false,
+    ferramentasUsadas: r.ferramentas.map((nome) => ({ nome, resumo: 'Processado localmente', argumentos: {} })),
+    acoesSugeridas: r.acoes,
+    sugestoes: r.sugestoes.slice(0, 3),
+  };
 }

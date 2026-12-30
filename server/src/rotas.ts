@@ -1269,7 +1269,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const origem = arm();
     try {
       const r = b.local === true
-        ? consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia)
+        ? await consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia, historico)
         : await conversarComCopiloto(origem, tabelasEfetivas(origem), {empresa,competencia,mensagens:historico,modoRaioX,moduloCodigo:b.moduloCodigo});
       if (origem !== arm()) throw new ErroHttp(409,'A base mudou durante a conversa.');
       const conversa = persistir && pergunta ? gravarTurno(db(),escopo,anterior,pergunta.content,{
