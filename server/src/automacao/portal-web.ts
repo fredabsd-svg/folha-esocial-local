@@ -1,6 +1,6 @@
 // Busca do ZIP no eSocial Web Geral. O login é sempre feito pela pessoa; a automação
 // só age em endereços oficiais, confere o empregador e envia no máximo um pedido.
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, BrowserContext, Dialog, Frame, Page } from 'playwright-core';
 import { setTimeout as pausa } from 'node:timers/promises';
 import { AvisoPortal, portalOficial, type FaseWeb, type PedidoWeb, type Progresso } from './portal/regras.js';
 import { avisar, empregadorConfere, type Sessao } from './portal/sessao.js';
@@ -16,7 +16,16 @@ export { AvisoPortal, classificarLinhas, perfilCorreto, portalOficial, validarDa
 export type { FaseWeb, PedidoWeb } from './portal/regras.js';
 export { abrirNavegador } from './portal/navegador.js';
 
+/**
+ * Janela já autenticada. A fila guarda o que `guardarSessao` entrega ao fim de um bloco,
+ * passa em `sessao` no bloco seguinte (mesmo navegador) e fecha o navegador quando terminar.
+ */
+export type SessaoPortal = { contexto: BrowserContext; pagina: Page };
+
 export type OpcoesPortal = {
+  sessao?: SessaoPortal;
+  /** Chamado somente quando o ZIP foi baixado. Sem ele, ninguém reaproveita a janela. */
+  guardarSessao?: (sessao: SessaoPortal) => void;
   /** Intervalos entre consultas; o último se repete. */
   intervalosMs?: number[];
   /** Soma máxima das esperas entre consultas. */
@@ -49,7 +58,9 @@ async function aguardarEmpregador(browser: Browser, s: Sessao, limiteMs: number,
   let anunciada = '';
   while (s.agora() < fim && browser.isConnected() && s.ctx.pages().length) {
     s.sinal.throwIfAborted();
-    for (const p of s.ctx.pages()) {
+    // A aba em uso vem primeiro: em uma janela reaproveitada pode haver abas antigas.
+    const abas = s.ctx.pages();
+    for (const p of [...abas].sort((a, b) => Number(b === s.pagina) - Number(a === s.pagina))) {
       if (!portalOficial(p.url())) continue;
       await fecharAvisos(p).catch(() => false);
       if (await empregadorConfere(p, s.pedido).catch(() => false)) {
@@ -83,24 +94,33 @@ async function aguardarEmpregador(browser: Browser, s: Sessao, limiteMs: number,
   throw new AvisoPortal(`Empregador não confirmado em ${minutos} minutos. ${causa}`);
 }
 
-function preparar(s: Sessao) {
+// Os ouvintes são retirados no fim: a mesma janela pode servir a outro bloco.
+function ouvir(s: Sessao, principal: AbortController) {
+  const desfazer: (() => void)[] = [];
   const observar = (p: Page) => {
     // Alerta é informativo; confirmação ou pergunta nunca é aceita pelo sistema.
-    p.on('dialog', (d) => {
+    const dialogo = (d: Dialog) => {
       if (d.type() === 'alert' || d.type() === 'beforeunload') return void d.accept().catch(() => {});
       s.confirmacaoRecusada = true;
       void d.dismiss().catch(() => {});
-    });
-  };
-  s.ctx.on('page', observar);
-}
-function observarLogin(s: Sessao) {
-  const observar = (p: Page) =>
-    p.on('framenavigated', (quadro) => {
+    };
+    const navegou = (quadro: Frame) => {
       if (p === s.pagina && quadro === p.mainFrame() && hostDeLogin(quadro.url())) s.passouPeloLogin = true;
-    });
+    };
+    const fechou = () => {
+      if (p === s.pagina) principal.abort();
+    };
+    p.on('dialog', dialogo);
+    p.on('framenavigated', navegou);
+    p.on('close', fechou);
+    desfazer.push(() => p.off('dialog', dialogo).off('framenavigated', navegou).off('close', fechou));
+  };
   s.ctx.pages().forEach(observar);
   s.ctx.on('page', observar);
+  return () => {
+    s.ctx.off('page', observar);
+    desfazer.forEach((f) => f());
+  };
 }
 
 export async function executarPortal(
@@ -121,7 +141,8 @@ export async function executarPortal(
     agora = Date.now,
   } = opcoes;
   const esperar = opcoes.esperar ?? ((ms, s) => pausa(ms, undefined, { signal: s }));
-  const ctx = await browser.newContext({ acceptDownloads: true, locale: 'pt-BR', viewport: null });
+  const anterior = opcoes.sessao && !opcoes.sessao.pagina.isClosed() ? opcoes.sessao : undefined;
+  const ctx = anterior?.contexto ?? (await browser.newContext({ acceptDownloads: true, locale: 'pt-BR', viewport: null }));
   ctx.setDefaultTimeout(tempoElementoMs);
   const janelaFechada = new AbortController();
   const s: Sessao = {
@@ -138,24 +159,25 @@ export async function executarPortal(
     confirmacaoRecusada: false,
     passouPeloLogin: false,
   };
-  preparar(s);
+  let parar = () => {};
   try {
-    s.pagina = await ctx.newPage();
-    avisar(
-      s,
-      'login',
-      'Entre pelo Gov.br na janela aberta. Selecione o empregador e o módulo Web Geral. O sistema continuará sozinho.',
-    );
-    await s.pagina.goto(LOGIN, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await aguardarEmpregador(browser, s, limiteLoginMs, false);
+    parar = ouvir(s, janelaFechada);
+    s.pagina = anterior?.pagina ?? (await ctx.newPage());
+    if (anterior) {
+      avisar(s, 'perfil', 'Usando a janela já aberta do eSocial. Conferindo o empregador.');
+      if ((await reconhecerTela(s.pagina)) === 'sessao-expirada')
+        await s.pagina.goto(LOGIN, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    } else {
+      avisar(
+        s,
+        'login',
+        'Entre pelo Gov.br na janela aberta. Selecione o empregador e o módulo Web Geral. O sistema continuará sozinho.',
+      );
+      await s.pagina.goto(LOGIN, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    }
+    await aguardarEmpregador(browser, s, limiteLoginMs, !!anterior);
+    s.passouPeloLogin = false;
 
-    const vigiar = (p: Page) =>
-      p.once('close', () => {
-        if (p === s.pagina) janelaFechada.abort();
-      });
-    ctx.pages().forEach(vigiar);
-    ctx.on('page', vigiar);
-    observarLogin(s);
     s.sinal = AbortSignal.any([sinal, janelaFechada.signal]);
 
     let enviado = pedido.somenteConsulta;
@@ -169,7 +191,9 @@ export async function executarPortal(
         const encontrado = await consultar(s, maxPaginas);
         if (encontrado?.disponivel) {
           avisar(s, 'baixando', 'Baixando o ZIP do período selecionado.');
-          return await baixar(s, encontrado.linha, max);
+          const dados = await baixar(s, encontrado.linha, max);
+          opcoes.guardarSessao?.({ contexto: ctx, pagina: s.pagina });
+          return dados;
         }
         if (!encontrado && !enviado) {
           await solicitar(s, () => (enviado = true));
@@ -223,5 +247,7 @@ export async function executarPortal(
         : new AvisoPortal(orientacao[s.pagina && !s.pagina.isClosed() ? await reconhecerTela(s.pagina) : 'desconhecida']);
     aviso.diagnostico = await gerarDiagnostico(ctx, s.pagina, s.fase);
     throw aviso;
+  } finally {
+    parar();
   }
 }

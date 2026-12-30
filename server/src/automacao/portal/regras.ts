@@ -87,7 +87,9 @@ export function classificarLinhas(linhas: string[][], pedido: PedidoWeb) {
     if (/^baixad[oa]$/.test(situacao)) continue;
     const datas = cols[3].match(/\d{2}\/\d{2}\/\d{4}/g) ?? [];
     if (datas.length !== 2 || datas[0] !== br(pedido.inicio) || datas[1] !== br(pedido.fim)) {
-      pendente = true;
+      // Pedido pronto de outro período não está em processamento e não impede um novo.
+      // Sem as duas datas legíveis ele ainda pode ser o nosso: nesse caso, bloqueia.
+      if (datas.length !== 2 || !/^disponivel( para baixar| para download)?$/.test(situacao)) pendente = true;
       continue;
     }
     if (!/^(disponivel( para baixar| para download)?|solicitad[oa]|em processamento|processando)$/.test(situacao))

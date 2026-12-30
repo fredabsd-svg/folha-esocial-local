@@ -1,7 +1,8 @@
 /**
  * Lista de blocos para períodos longos: um pedido por vez no portal, na ordem,
- * apenas depois que o usuário confirma a lista. Cada bloco abre a própria janela
- * (e pede novo login). A lista fica gravada para retomar o que faltou.
+ * apenas depois que o usuário confirma a lista. A janela autenticada passa de um
+ * bloco para o outro e é fechada ao fim da sequência. A lista fica gravada para
+ * retomar o que faltou.
  */
 import { randomUUID } from 'node:crypto';
 import type { Config } from '../config.js';
@@ -112,7 +113,8 @@ export class FilaPortal {
       .catch(() => {
         // Banco fechado ou registro removido no meio: a lista gravada permite continuar depois.
       })
-      .finally(() => {
+      .finally(async () => {
+        await this.portal.encerrarJanela();
         this.rodando = false;
       });
   }
@@ -148,6 +150,7 @@ export class FilaPortal {
         },
         id,
         (importacaoId) => depois(fila.empresa, importacaoId),
+        { sequencia: true, manterJanela: fila.blocos.some((b) => b !== bloco && !resolvido(b)) },
       );
       const r = await this.portal.aguardar();
       bloco.estado = r?.fase === 'concluido' ? 'concluido' : r?.fase === 'interrompido' ? 'interrompido' : 'erro';

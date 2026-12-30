@@ -94,6 +94,8 @@ const cenarios = {
   manutencao: { paginaConsulta: '<h1>Sistema em manutenção</h1>', semCabecalho: true, erro: /manutenção/ },
   'sem-permissao': { paginaConsulta: '<p>Você não possui permissão para acessar esta funcionalidade.</p>', semCabecalho: true, erro: /permissão/ },
   'janela-fechada': { nunca: true, fechar: true, salvos: 1, erro: /fechada/ },
+  'dois-blocos-um-login': { jaExiste: true, blocos: 2, baixados: 2 },
+  'sessao-expira-entre-blocos': { jaExiste: true, blocos: 2, baixados: 2, expiraEntreBlocos: true },
 };
 
 const pedidos = process.argv.slice(2);
@@ -112,6 +114,7 @@ try {
       consultas = 0,
       logins = 0,
       expirou = false,
+      derrubar = false,
       virtual = 0;
     const ctrl = new AbortController();
     const ctx = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block' });
@@ -145,6 +148,10 @@ try {
       }
       if (nome === 'perfil-diferente') body = body.replace('98.765.432', '11.111.111');
       if (c.semCabecalho && u.pathname === '/consulta') return html(c.paginaConsulta);
+      if (u.pathname === '/consulta' && derrubar) {
+        derrubar = false;
+        return html(irAoLogin);
+      }
       if (u.pathname === '/consulta') {
         body += consulta;
         if (c.modal) body += c.modal;
@@ -194,9 +201,9 @@ try {
     });
     const simulado = { newContext: async () => ctx, isConnected: () => browser.isConnected() };
     try {
-      let erro, dados;
-      try {
-        dados = await executarPortal(
+      let erro, dados, sessao;
+      const rodar = (extras = {}) =>
+        executarPortal(
           simulado,
           { ...pedido, perfil: 'Procurador', somenteConsulta: !!c.somenteConsulta },
           (fase, mensagem, detalhe) => {
@@ -218,8 +225,19 @@ try {
               await new Promise((r) => setTimeout(r, 30));
             },
             ...c.opcoes,
+            ...extras,
           },
         );
+      try {
+        dados = await rodar(c.blocos ? { guardarSessao: (v) => (sessao = v) } : {});
+        if (c.blocos) {
+          assert.ok(sessao, 'o primeiro bloco deve entregar a janela');
+          assert.equal(logins, 1);
+          derrubar = !!c.expiraEntreBlocos;
+          assert.deepEqual(await rodar({ sessao }), zip);
+          assert.equal(logins, c.expiraEntreBlocos ? 2 : 1, 'logins');
+          assert.equal(ctx.pages().length, 1, 'a mesma aba');
+        }
       } catch (e) {
         erro = e;
       }
