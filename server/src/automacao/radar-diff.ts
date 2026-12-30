@@ -113,6 +113,8 @@ function hojeBrasiliaIso(): string {
   return new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
 }
 
+const compBr = (c: string) => (c.length === 4 ? `13º de ${c}` : dtBr(c));
+
 /** Ausente continua ausente: texto vazio ou inválido vira null, nunca 0. */
 function numOuNulo(s?: string | null): number | null {
   if (s === undefined || s === null || s.trim() === '') return null;
@@ -380,7 +382,7 @@ export function executarRadarDiff(
     candidatos.push({
       tipo: 'retificacao_valor',
       severidade: rubricasAlteradas.length ? 'alteracao' : 'info',
-      titulo: `Folha retificada (${ret.per_apur ?? 'sem competência'})`,
+      titulo: `Folha retificada (${ret.per_apur ? compBr(ret.per_apur) : 'sem competência'})`,
       detalhe: `${ret.cpf ? `CPF ${ret.cpf}. ` : ''}${resumoDelta}`,
       competencia: ret.per_apur,
       cpf: ret.cpf,
@@ -400,7 +402,7 @@ export function executarRadarDiff(
     candidatos.push({
       tipo: 'reabertura_orfa',
       severidade: 'critico',
-      titulo: `Folha reaberta sem novo fechamento (${comp})`,
+      titulo: `Folha reaberta sem novo fechamento (${compBr(comp)})`,
       detalhe: `Existe evento S-1298 (reabertura) para a competência ${comp} sem S-1299 posterior. As guias da DCTFWeb/FGTS Digital ficam desatualizadas até novo fechamento.`,
       competencia: comp,
       eventoId: ultReab?.eventoId ?? null,
@@ -435,7 +437,7 @@ export function executarRadarDiff(
         candidatos.push({
           tipo: 'guia_alterada',
           severidade: 'alteracao',
-          titulo: `Valores de guia mudaram (${comp})`,
+          titulo: `Valores de guia mudaram (${compBr(comp)})`,
           detalhe: `Os totais da competência ${comp} mudaram: ${partes.join(' · ')}.`,
           competencia: comp,
           delta: { antes: ant, depois: atual },
@@ -817,7 +819,7 @@ export async function gerarBriefingDiario(
     destaquesFolha.push({
       empresa: emp.nome,
       severidade: reaberta ? 'critico' : 'prazo',
-      titulo: reaberta ? `Folha ${ultima} reaberta` : `Folha ${ultima} sem fechamento`,
+      titulo: reaberta ? `Folha ${compBr(ultima)} reaberta` : `Folha ${compBr(ultima)} sem fechamento`,
       detalhe: reaberta
         ? 'A folha foi reaberta e ainda não há novo fechamento (S-1299) importado.'
         : 'Há movimento, mas o fechamento (S-1299) não foi importado.',

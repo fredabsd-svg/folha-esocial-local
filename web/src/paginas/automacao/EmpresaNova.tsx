@@ -40,7 +40,7 @@ interface Extracao {
 
 interface Regua {
   totalBlocos: number;
-  cobertos: number;
+  blocosCobertos: number;
   blocos: Array<{ inicio: string; fim: string; inicioBr: string; fimBr: string; competenciaRef: string; eventosNoBloco: number; coberto: boolean }>;
 }
 
@@ -396,7 +396,7 @@ export function EmpresaNova({ aoIrGuias }: { aoIrGuias: () => void }) {
         <details className="cartao auto-detalhe">
           <summary>
             Períodos para baixar no portal do eSocial
-            {regua.dados ? ` (${regua.dados.cobertos} de ${regua.dados.totalBlocos} já importados)` : ''}
+            {regua.dados ? ` (${regua.dados.blocosCobertos} de ${regua.dados.totalBlocos} já importados)` : ''}
           </summary>
           <p className="legenda">Intervalos de 35 dias prontos para copiar no pedido de download do portal, para a empresa do topo.</p>
           <label className="auto-meses">

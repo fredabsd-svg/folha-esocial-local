@@ -3,7 +3,7 @@ import { api, qs } from '../../api';
 import { Erro, Etiqueta, Skeleton, Vazio } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
 import { competencia as fmtComp, cpf as fmtCpf, data, dataHora } from '../../formato';
-import { diasAte, patchJson, textoPrazo, type RadarFeedResp, type RadarItem } from './comum';
+import { diasAte, patchJson, type RadarFeedResp, type RadarItem } from './comum';
 
 interface BriefingResp {
   geradoEm: string;
@@ -200,7 +200,7 @@ export function AvisosPrazos({ aoContar }: { aoContar: (n: number) => void }) {
                         {i.severidade === 'critico' && <Etiqueta classe="erro">Crítico</Etiqueta>}
                         {i.prazo_em && (
                           <Etiqueta classe={diasAte(i.prazo_em) < 0 ? 'erro' : 'alerta'}>
-                            {data(i.prazo_em)} · {textoPrazo(i.prazo_em)}
+                            Prazo {data(i.prazo_em)}
                           </Etiqueta>
                         )}
                       </div>
@@ -227,7 +227,7 @@ export function AvisosPrazos({ aoContar }: { aoContar: (n: number) => void }) {
                               Já vi
                             </button>
                           )}
-                          <button type="button" className="botao pequeno primario" disabled={ocupado === i.id} onClick={() => mudarStatus(i.id, 'resolvido')}>
+                          <button type="button" className="botao pequeno" disabled={ocupado === i.id} onClick={() => mudarStatus(i.id, 'resolvido')}>
                             Marcar como resolvido
                           </button>
                         </>

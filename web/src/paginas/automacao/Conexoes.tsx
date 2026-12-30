@@ -695,7 +695,8 @@ function SecaoDataprev() {
             <Campo rotulo="Endereço da API da Dataprev" id="dp-url">
               <input
                 id="dp-url"
-                type="url"
+                type="text"
+                inputMode="url"
                 placeholder="https://apigateway.conectagov.estaleiro.serpro.gov.br/..."
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}

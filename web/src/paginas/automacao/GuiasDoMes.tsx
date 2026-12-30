@@ -3,7 +3,7 @@ import { api, qs } from '../../api';
 import { Erro, Etiqueta, SemEmpresa, Skeleton, Vazio } from '../../componentes';
 import { useApp, useCarregar } from '../../contexto';
 import { competencia as fmtComp, data, moeda } from '../../formato';
-import { textoPrazo } from './comum';
+import { diasAte, textoPrazo } from './comum';
 
 interface Totais {
   delta: number | null;
@@ -116,7 +116,7 @@ function Guia({ nome, valor, parcial, origem, vencimento, bloqueios, impede, not
       </p>
       {parcial && valor !== null && <p className="auto-guia-parcial">{parcial}</p>}
       <p className="auto-guia-vence">
-        Vencimento estimado <strong className="num">{data(vencimento)}</strong> · {textoPrazo(vencimento)}
+        Vencimento estimado <strong className="num">{data(vencimento)}</strong> · {diasAte(vencimento) < 0 ? 'data já passada' : textoPrazo(vencimento)}
       </p>
       {bloqueios.length > 0 && (
         <ul className="auto-guia-lista">
@@ -246,7 +246,7 @@ export function GuiasDoMes() {
             <li key={c.tributo}>
               <strong>{c.tributo}</strong>
               <span>{c.texto}</span>
-              <Etiqueta classe={c.ok ? 'ok' : 'alerta'}>{c.ok ? 'Confere' : 'Ver'}</Etiqueta>
+              <Etiqueta classe={c.ok ? 'ok' : 'alerta'}>{c.ok ? 'Confere' : 'Conferir'}</Etiqueta>
             </li>
           ))}
         </ul>
