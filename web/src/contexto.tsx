@@ -223,10 +223,8 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
 
   const dadosAlterados = useCallback(() => setVersao((v) => v + 1), []);
 
-  const recarregar = useCallback(() => {
-    setVersao((v) => v + 1);
-    recarregarEmpresas().catch(() => undefined);
-  }, [recarregarEmpresas]);
+  // A lista de empresas já é recarregada pelo efeito de versaoDados.
+  const recarregar = dadosAlterados;
 
   useEffect(() => {
     recarregarEmpresas().catch(() => undefined);
@@ -343,9 +341,12 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
   const notificar = useCallback((texto: string, tipo: TipoNotificacao = 'sucesso') => {
     const id = nextToastId.current++;
     setNotificacoes((lista) => [...lista.slice(-3), { id, texto, tipo }]);
+    // Erro fica na tela até ser fechado; os demais saem sozinhos, com tempo de leitura.
+    if (tipo === 'erro') return;
+    const prazo = Math.min(15_000, (tipo === 'alerta' ? 8000 : 5000) + texto.length * 30);
     window.setTimeout(() => {
       setNotificacoes((lista) => lista.filter((n) => n.id !== id));
-    }, 6500);
+    }, prazo);
   }, []);
 
   const empresaObj = useMemo(
@@ -413,8 +414,16 @@ export function useCarregar<T>(fn: () => Promise<T>, deps: unknown[]) {
   const [erro, setErro] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [n, setN] = useState(0);
+  const app = useContext(Contexto);
+  const alvo = `${app?.empresa ?? ''}|${app?.competencia ?? ''}`;
+  const alvoCarregado = useRef(alvo);
   useEffect(() => {
     let vivo = true;
+    // Trocou de empresa ou competência e a busca depende disso: o que está na tela é de outra.
+    if (alvoCarregado.current !== alvo) {
+      alvoCarregado.current = alvo;
+      setDados(null);
+    }
     setCarregando(true);
     setErro(null);
     fn()

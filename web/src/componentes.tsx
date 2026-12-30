@@ -1,10 +1,22 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  cloneElement,
+  isValidElement,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type InputHTMLAttributes,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { Celula, Coluna, Documento, Formato, Linha, Val } from '../../server/src/compartilhado/tipos';
 import { api } from './api';
 import { useApp } from './contexto';
 import {
   competencia as fmtComp,
   converterNumeroBr,
+  cpf,
   dataHora,
   ehVal,
   NOME_ORIGEM,
@@ -12,23 +24,24 @@ import {
   textoCelula,
 } from './formato';
 import { Sparkline } from './graficos';
-import { IconeAlerta, IconeFechar, IconeUpload } from './icones';
+import { IconeAlerta, IconeCheck, IconeFechar, IconeInfo, IconeUpload, IconeVazio } from './icones';
 
 // ------------------------------------------------------------------ focus trap + scroll lock
-let modaisAbertos = 0;
+/** Janelas abertas, da mais antiga à do topo: só a do topo responde a Esc e Tab. */
+const pilhaModais: object[] = [];
 
 const SELETOR_FOCAVEL =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function useFocusTrap(ref: RefObject<HTMLElement | null>, aoFechar: () => void) {
+export function useFocoPreso(ref: RefObject<HTMLElement | null>, aoFechar: () => void) {
   const fecharRef = useRef(aoFechar);
   fecharRef.current = aoFechar;
 
   useEffect(() => {
     const anterior = document.activeElement as HTMLElement | null;
-    modaisAbertos += 1;
-    const prevOverflow = document.body.style.overflow;
-    if (modaisAbertos === 1) document.body.style.overflow = 'hidden';
+    const marca = {};
+    pilhaModais.push(marca);
+    if (pilhaModais.length === 1) document.body.style.overflow = 'hidden';
 
     const el = ref.current;
     if (el && !el.contains(document.activeElement)) {
@@ -38,6 +51,7 @@ function useFocusTrap(ref: RefObject<HTMLElement | null>, aoFechar: () => void) 
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (pilhaModais[pilhaModais.length - 1] !== marca) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         fecharRef.current();
@@ -68,9 +82,9 @@ function useFocusTrap(ref: RefObject<HTMLElement | null>, aoFechar: () => void) 
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      modaisAbertos = Math.max(0, modaisAbertos - 1);
-      if (modaisAbertos === 0) document.body.style.overflow = prevOverflow || '';
-      if (anterior && typeof anterior.focus === 'function') {
+      pilhaModais.splice(pilhaModais.indexOf(marca), 1);
+      if (!pilhaModais.length) document.body.style.overflow = '';
+      if (anterior?.isConnected) {
         anterior.focus();
       }
     };
@@ -82,8 +96,11 @@ export function Valor({ c, f }: { c: Celula | undefined; f?: Formato }) {
   const { abrirOrigem } = useApp();
   if (!ehVal(c)) return <span className="num">{textoCelula(c ?? null, f)}</span>;
   const texto = textoCelula(c, f);
+  const formato = c.f ?? f;
+  const curto = (!!formato && formato !== 'texto') || !texto.includes(' ');
+  const forma = curto ? 'curto' : texto.length > 14 ? 'longo' : '';
   return (
-    <span className={`valor ${c.o}`}>
+    <span className={`valor ${c.o} ${forma}`.trim()}>
       <span className="texto num">{texto}</span>
       <button
         type="button"
@@ -93,6 +110,10 @@ export function Valor({ c, f }: { c: Celula | undefined; f?: Formato }) {
         onClick={(e) => {
           e.stopPropagation();
           abrirOrigem(c);
+        }}
+        // Dentro de linha clicável, Enter no selo abre a origem e não a linha.
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
         }}
       >
         {ROTULO_ORIGEM[c.o]}
@@ -259,11 +280,24 @@ function FragmentoParam({ k, v }: { k: string; v: unknown }) {
 }
 
 // ------------------------------------------------------------------ gaveta e modais com focus trap
+export function useCliqueNoFundo(aoFechar: () => void) {
+  const noFundo = useRef(false);
+  return {
+    onMouseDown: (e: { target: EventTarget; currentTarget: EventTarget }) => {
+      noFundo.current = e.target === e.currentTarget;
+    },
+    onClick: (e: { target: EventTarget; currentTarget: EventTarget }) => {
+      if (noFundo.current && e.target === e.currentTarget) aoFechar();
+    },
+  };
+}
+
 function GavetaConteudo({ titulo, aoFechar, children }: { titulo: string; aoFechar: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
-  useFocusTrap(ref, aoFechar);
+  useFocoPreso(ref, aoFechar);
+  const fundo = useCliqueNoFundo(aoFechar);
   return (
-    <div className="fundo-modal" onClick={aoFechar}>
+    <div className="fundo-modal" {...fundo}>
       <div
         className="gaveta"
         role="dialog"
@@ -271,7 +305,6 @@ function GavetaConteudo({ titulo, aoFechar, children }: { titulo: string; aoFech
         aria-label={titulo}
         tabIndex={-1}
         ref={ref}
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="cabecalho-gaveta">
           <h2>{titulo}</h2>
@@ -317,9 +350,10 @@ function ModalConteudo({
   largura?: 'padrao' | 'largo';
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useFocusTrap(ref, aoFechar);
+  useFocoPreso(ref, aoFechar);
+  const fundo = useCliqueNoFundo(aoFechar);
   return (
-    <div className="fundo-modal centro" onClick={aoFechar}>
+    <div className="fundo-modal centro" {...fundo}>
       <div
         className={`modal ${largura === 'largo' ? 'largo' : ''}`}
         role="dialog"
@@ -327,7 +361,6 @@ function ModalConteudo({
         aria-label={titulo}
         tabIndex={-1}
         ref={ref}
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="cabecalho-gaveta">
           <h2>{titulo}</h2>
@@ -501,6 +534,9 @@ export function Aviso({
 }) {
   return (
     <div className={`aviso ${tipo} ${className}`.trim()} role={tipo === 'erro' ? 'alert' : 'status'}>
+      {tipo === 'info' && <IconeInfo size={17} />}
+      {(tipo === 'alerta' || tipo === 'erro') && <IconeAlerta size={17} />}
+      {tipo === 'sucesso' && <IconeCheck size={17} />}
       <div className="aviso-corpo">
         {titulo && <strong>{titulo}</strong>}
         <div>{children}</div>
@@ -656,11 +692,12 @@ export function Carregando({ texto = 'Carregando…' }: { texto?: string }) {
 export function Erro({ texto, aoTentar }: { texto: string; aoTentar?: () => void }) {
   return (
     <div className="aviso erro" role="alert">
-      <div>
+      <IconeAlerta size={17} />
+      <div className="aviso-corpo">
         <strong>Não foi possível concluir</strong>
         {texto}
         {aoTentar && (
-          <div style={{ marginTop: 8 }}>
+          <div className="erro-acao">
             <button type="button" className="botao pequeno" onClick={aoTentar}>
               Tentar novamente
             </button>
@@ -686,11 +723,11 @@ export function Vazio({
 }) {
   return (
     <div className="vazio">
-      {icone && <div className="vazio-icone">{icone}</div>}
+      <div className="vazio-icone">{icone ?? <IconeVazio size={22} />}</div>
       <strong>{titulo}</strong>
       {descricao && <p>{descricao}</p>}
       {children}
-      {acao && <div style={{ marginTop: 8 }}>{acao}</div>}
+      {acao && <div className="vazio-acao">{acao}</div>}
     </div>
   );
 }
@@ -699,22 +736,77 @@ export function Etiqueta({ classe, children }: { classe: string; children: React
   return <span className={`etiqueta ${classe}`}>{children}</span>;
 }
 
+type PropsEntradaArquivo = Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>;
+
+/** Escolha de arquivo com texto em português, qualquer que seja o idioma do navegador. */
+export function EntradaArquivo({ id, onChange, ...props }: PropsEntradaArquivo) {
+  const idProprio = useId();
+  const [nomes, setNomes] = useState('');
+  const alvo = id ?? idProprio;
+  return (
+    <div className="arquivo-entrada">
+      <input
+        {...props}
+        id={alvo}
+        type="file"
+        onChange={(e) => {
+          setNomes(Array.from(e.target.files ?? [], (f) => f.name).join(', '));
+          onChange?.(e);
+        }}
+      />
+      <label htmlFor={alvo} className="botao">
+        <IconeUpload size={15} />
+        {props.multiple ? 'Escolher arquivos' : 'Escolher arquivo'}
+      </label>
+      <span className="arquivo-nome" aria-live="polite">
+        {nomes || 'Nenhum arquivo escolhido'}
+      </span>
+    </div>
+  );
+}
+
 export function Campo({
   rotulo,
   id,
   ajuda,
+  erro,
   children,
 }: {
   rotulo: string;
   id?: string;
   ajuda?: string;
+  erro?: string | null;
   children: ReactNode;
 }) {
+  const idBase = useId();
+  const idAjuda = ajuda ? `${idBase}-ajuda` : undefined;
+  const idErro = erro ? `${idBase}-erro` : undefined;
+  let conteudo = children;
+  if (isValidElement(children) && typeof children.type === 'string') {
+    const el = children as ReactElement<InputHTMLAttributes<HTMLInputElement>>;
+    if (el.type === 'input' && el.props.type === 'file') {
+      conteudo = <EntradaArquivo {...el.props} aria-describedby={idErro ?? idAjuda} />;
+    } else if (['input', 'select', 'textarea'].includes(el.type as string) && (idAjuda || idErro)) {
+      conteudo = cloneElement(el, {
+        'aria-describedby': [el.props['aria-describedby'], idAjuda, idErro].filter(Boolean).join(' '),
+        'aria-invalid': erro ? true : el.props['aria-invalid'],
+      });
+    }
+  }
   return (
     <div className="campo">
       <label htmlFor={id}>{rotulo}</label>
-      {children}
-      {ajuda && <span className="ajuda">{ajuda}</span>}
+      {conteudo}
+      {ajuda && (
+        <span className="ajuda" id={idAjuda}>
+          {ajuda}
+        </span>
+      )}
+      {erro && (
+        <span className="erro-campo" id={idErro} role="alert">
+          {erro}
+        </span>
+      )}
     </div>
   );
 }
@@ -731,6 +823,11 @@ export function SemEmpresa() {
 }
 
 // ------------------------------------------------------------------ tabela de documento
+const SEM_QUEBRA: ReadonlySet<Formato> = new Set<Formato>(['moeda', 'numero', 'quantidade', 'percentual', 'data', 'competencia', 'cpf', 'cnpj']);
+
+const classeColuna = (c: Coluna) =>
+  [c.alinhar === 'dir' ? 'dir' : '', c.tipo && SEM_QUEBRA.has(c.tipo) ? 'nq' : ''].filter(Boolean).join(' ');
+
 export function TabelaDoc({
   colunas,
   linhas,
@@ -774,7 +871,7 @@ export function TabelaDoc({
                 {colunas.map((c) => {
                   const cel = l.c[c.id];
                   return (
-                    <td key={c.id} className={c.alinhar === 'dir' ? 'dir' : ''}>
+                    <td key={c.id} className={classeColuna(c)}>
                       {cel === undefined || (cel === null && destaque) ? '' : <Valor c={cel} f={c.tipo} />}
                     </td>
                   );
@@ -879,12 +976,11 @@ const CATEGORIA: Record<string, string> = {
 
 export function ListaPendencias({ pendencias }: { pendencias: Documento['pendencias'] }) {
   const [filtro, setFiltro] = useState('');
-  const lista = useMemo(() => pendencias.filter((p) => !filtro || p.nivel === filtro), [pendencias, filtro]);
   return (
     <section className="bloco">
       <div className="cartao-titulo">
         <h2>Pendências ({pendencias.length})</h2>
-        <div className="linha">
+        <div className="linha nao-imprimir">
           <label className="sr-only" htmlFor="filtro-pend">
             Filtrar por nível
           </label>
@@ -908,14 +1004,15 @@ export function ListaPendencias({ pendencias }: { pendencias: Documento['pendenc
             </tr>
           </thead>
           <tbody>
-            {lista.map((p, i) => (
-              <tr key={i}>
+            {/* O filtro vale só na tela: o papel sai com todas as pendências. */}
+            {pendencias.map((p, i) => (
+              <tr key={i} className={filtro && p.nivel !== filtro ? 'fora-do-filtro' : undefined}>
                 <td>
                   <Etiqueta classe={NIVEL[p.nivel]?.classe ?? 'neutra'}>{NIVEL[p.nivel]?.rotulo ?? p.nivel}</Etiqueta>
                 </td>
                 <td>{CATEGORIA[p.categoria] ?? p.categoria}</td>
-                <td>{p.nome || p.cpf || '—'}</td>
-                <td>{fmtComp(p.competencia) || '—'}</td>
+                <td className={p.nome ? 'col-nome' : 'nq'}>{p.nome || cpf(p.cpf) || '—'}</td>
+                <td className="nq">{fmtComp(p.competencia) || '—'}</td>
                 <td>{p.mensagem}</td>
               </tr>
             ))}
@@ -945,6 +1042,7 @@ export function ModalComplemento() {
   const ehNumerico = p.formato === 'moeda' || p.formato === 'inteiro' || p.formato === 'numero' || p.formato === 'quantidade';
 
   const salvar = async () => {
+    if (!valor.trim() || !origem.trim() || salvando) return;
     setErro('');
     let v = valor.trim();
     if (ehNumerico) {
@@ -979,30 +1077,33 @@ export function ModalComplemento() {
         O valor será identificado nos relatórios como <strong>complementado pelo usuário</strong>, com a origem e a data
         informadas. Ele não altera nenhum XML.
       </Aviso>
-      <Campo rotulo={p.rotulo} id="comp-valor" ajuda={ehNumerico ? 'Aceita formato brasileiro (1.234,56) ou ponto decimal (1234.56).' : undefined}>
-        <input id="comp-valor" type={tipo} value={valor} onChange={(e) => setValor(e.target.value)} autoFocus />
-      </Campo>
-      <Campo
-        rotulo="Origem da informação"
-        id="comp-origem"
-        ajuda="Ex.: “Aviso de férias assinado, arquivo do cliente”, “Extrato FGTS Digital de 20/08/2026”."
+      <form
+        className="pilha"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void salvar();
+        }}
       >
-        <input id="comp-origem" type="text" value={origem} onChange={(e) => setOrigem(e.target.value)} />
-      </Campo>
-      {erro && <Erro texto={erro} />}
-      <div className="linha fim">
-        <button type="button" className="botao" onClick={() => pedirComplemento(null)}>
-          Cancelar
-        </button>
-        <button
-          type="button"
-          className="botao primario"
-          disabled={!valor.trim() || !origem.trim() || salvando}
-          onClick={salvar}
+        <Campo rotulo={p.rotulo} id="comp-valor" ajuda={ehNumerico ? 'Aceita formato brasileiro (1.234,56) ou ponto decimal (1234.56).' : undefined}>
+          <input id="comp-valor" type={tipo} value={valor} onChange={(e) => setValor(e.target.value)} autoFocus />
+        </Campo>
+        <Campo
+          rotulo="Origem da informação"
+          id="comp-origem"
+          ajuda="Ex.: “Aviso de férias assinado, arquivo do cliente”, “Extrato FGTS Digital de 20/08/2026”."
         >
-          {salvando ? 'Salvando…' : 'Salvar complemento'}
-        </button>
-      </div>
+          <input id="comp-origem" type="text" value={origem} onChange={(e) => setOrigem(e.target.value)} />
+        </Campo>
+        {erro && <Erro texto={erro} />}
+        <div className="linha fim">
+          <button type="button" className="botao" onClick={() => pedirComplemento(null)}>
+            Cancelar
+          </button>
+          <button type="submit" className="botao primario" disabled={!valor.trim() || !origem.trim() || salvando}>
+            {salvando ? 'Salvando…' : 'Salvar complemento'}
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }
@@ -1043,6 +1144,13 @@ export function Tabs<T extends string>({
   aoMudar: (a: T) => void;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    const el = refs.current[abas.findIndex((a) => a.id === ativa)];
+    const lista = el?.parentElement;
+    if (!el || !lista || lista.scrollWidth <= lista.clientWidth) return;
+    lista.scrollLeft = el.offsetLeft - lista.offsetLeft - (lista.clientWidth - el.offsetWidth) / 2;
+  }, [ativa, abas]);
 
   const mover = (novoIdx: number) => {
     const alvo = abas[novoIdx];
