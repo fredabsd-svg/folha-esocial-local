@@ -54,6 +54,8 @@ export function salvarConfigPasta(arm: Armazenamento, c: Partial<ConfigPasta>): 
   const novo: ConfigPasta = { ...atual };
   if (c.caminho !== undefined) {
     const bruto = String(c.caminho).trim();
+    // Sem isto, um caminho vazio ou relativo apontaria para a pasta do próprio programa.
+    if (!bruto || !path.isAbsolute(bruto)) throw new Error('Informe o caminho completo da pasta.');
     if (/^(\\\\|\/\/)/.test(bruto)) throw new Error('Caminhos de rede (UNC) não são permitidos.');
     const p = path.resolve(bruto);
     if (!existsSync(p) || !statSync(p).isDirectory()) throw new Error('A pasta informada não existe.');
@@ -63,12 +65,17 @@ export function salvarConfigPasta(arm: Armazenamento, c: Partial<ConfigPasta>): 
       throw new Error('Escolha uma pasta fora do diretório de dados do sistema.');
     }
     novo.caminho = realPasta;
+    // Numa pasta nova, só os arquivos que chegarem a partir de agora entram sozinhos.
+    if (realPasta !== atual.caminho) novo.ativadoEm = new Date().toISOString();
   }
   if (c.ativo !== undefined) {
     novo.ativo = !!c.ativo;
     if (novo.ativo && !atual.ativo) novo.ativadoEm = new Date().toISOString();
   }
-  if (c.autoImportar !== undefined) novo.autoImportar = !!c.autoImportar;
+  if (c.autoImportar !== undefined) {
+    novo.autoImportar = !!c.autoImportar;
+    if (novo.autoImportar && !atual.autoImportar) novo.ativadoEm = new Date().toISOString();
+  }
   if (novo.ativo && !novo.caminho) throw new Error('Informe a pasta antes de ativar.');
   arm.salvarConfig('pasta_monitorada', novo);
   return novo;
