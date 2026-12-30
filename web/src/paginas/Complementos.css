@@ -1,0 +1,14 @@
+.comp-form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:var(--e3) var(--e4);align-items:start}
+.comp-form select, .comp-form input {width:100%;min-width:0}
+.comp-form > button {align-self:start;margin-top:21px;justify-content:center}
+.comp-tabela td {vertical-align:top}
+.comp-ref {overflow-wrap:anywhere;min-width:150px}
+
+@media screen and (max-width:650px) {
+  .comp-form > button {margin-top:0}
+  .comp-form select, .comp-form input, .comp-form > button, .comp-tabela .botao {min-height:40px}
+  .comp-tabela thead {display:none}
+  .comp-tabela, .comp-tabela tbody, .comp-tabela tr {display:block;width:100%}
+  .comp-tabela tr {border-bottom:1px solid var(--cor-borda-suave);padding:8px 0}
+  table.dados.comp-tabela td {display:block;border:0;padding:3px 10px;min-width:0;text-align:left}
+}
