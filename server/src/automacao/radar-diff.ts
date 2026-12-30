@@ -4,7 +4,7 @@
  * Compara o estado atual da empresa contra o snapshot anterior (`radar_snapshots`)
  * e inspeciona eventos ativos críticos para gerar alertas deduplicados (`radar_alertas`)
  * segundo 8 regras trabalhistas/previdenciárias determinísticas:
- *   1. rescisao_prazo    — S-2299/S-2399 com prazo CLT art. 477 §6º (dtDeslig + 10d)
+ *   1. rescisao_prazo    — S-2299 (exceto transferências) com prazo CLT art. 477 §6º (dtDeslig + 10d)
  *   2. retificacao_valor — S-1200 retificador (ind_retif='2') com delta financeiro real
  *   3. reabertura_orfa   — S-1298 sem S-1299 posterior
  *   4. guia_alterada     — alteração em S-5011/S-5012/S-5013 vs. snapshot anterior
@@ -16,12 +16,14 @@
  * Também gera o Briefing Diário (`briefings_diarios`), 100% determinístico/offline
  * com enriquecimento opcional por IA (sempre passando por `mascararPii`).
  */
+import { createHash } from 'node:crypto';
 import { arred, diasEntre, fmtMoeda, somar, somarDias } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento, DB } from '../db/armazenamento.js';
 import { versoesTabela } from '../dominio/cadastros.js';
 import { Dados } from '../dominio/dados.js';
 import { dtBr } from '../dominio/folha.js';
+import { consolidarFgts5013 } from '../dominio/totalizadores.js';
 import { lerIaCofre } from '../integracoes/cofre.js';
 import { mascararPii } from '../integracoes/copiloto-dp.js';
 import { executarChatComFerramentas } from '../integracoes/ia-provedores.js';
@@ -59,9 +61,11 @@ interface SnapshotRubrica {
 }
 
 interface SnapshotRadar {
+  /** 2: totalizador ausente é guardado como null (antes era 0). */
+  versao?: number;
   criadoEm: string;
   fechamentos: Record<string, 'fechada' | 'reaberta' | 'aberta'>;
-  totaisGuias: Record<string, { s5011: number; s5012: number; s5013: number }>;
+  totaisGuias: Record<string, TotaisGuia>;
   rubricas: Record<string, SnapshotRubrica>;
   contagens: {
     eventosAtivos: number;
@@ -75,6 +79,12 @@ interface SnapshotRadar {
     ferias: string[];
     exclusoes: string[];
   };
+}
+
+interface TotaisGuia {
+  s5011: number | null;
+  s5012: number | null;
+  s5013: number | null;
 }
 
 interface NovoAlertaInput {
@@ -103,37 +113,58 @@ function hojeBrasiliaIso(): string {
   return new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
 }
 
-function numSeguro(s?: string | null): number {
-  if (s === undefined || s === null || s === '') return 0;
-  const n = Number(String(s).replace(',', '.'));
-  return Number.isFinite(n) ? n : 0;
+/** Ausente continua ausente: texto vazio ou inválido vira null, nunca 0. */
+function numOuNulo(s?: string | null): number | null {
+  if (s === undefined || s === null || s.trim() === '') return null;
+  const n = Number(s.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
 }
 
-function somarItensS1200(arvoreJson: string): {
-  totalBruto: number;
-  porRubrica: Record<string, number>;
-  qtdItens: number;
-} {
+function somarPresentes(valores: Array<number | null>): number | null {
+  const presentes = valores.filter((v): v is number => v !== null);
+  return presentes.length ? somar(presentes) : null;
+}
+
+/** Itens do S-1200 por rubrica; null quando o XML guardado não pode ser lido. */
+function itensS1200(arvoreJson: string): Record<string, number> | null {
   try {
     const no = JSON.parse(arvoreJson) as XNode;
-    const raiz = ctx(no, no.n);
     const porRubrica: Record<string, number> = {};
-    const valores: number[] = [];
-    for (const it of desc(raiz, 'itensRemun')) {
+    for (const it of desc(ctx(no, no.n), 'itensRemun')) {
       const cod = txt(it, 'codRubr') ?? '?';
-      const vr = numSeguro(txt(it, 'vrRubr'));
-      valores.push(vr);
-      porRubrica[cod] = arred((porRubrica[cod] ?? 0) + vr);
+      const vr = numOuNulo(txt(it, 'vrRubr'));
+      if (vr !== null) porRubrica[cod] = somar([porRubrica[cod] ?? 0, vr]);
     }
-    return { totalBruto: somar(valores), porRubrica, qtdItens: valores.length };
+    return porRubrica;
   } catch {
-    return { totalBruto: 0, porRubrica: {}, qtdItens: 0 };
+    return null;
   }
+}
+
+/** Transferências não encerram o contrato: não há prazo do art. 477 da CLT (Tabela 19). */
+const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '43']);
+
+/** S-2299 que de fato encerra contrato. S-2399 (autônomo, sócio, estagiário) não segue o art. 477. */
+function desligamentosComPrazo(d: Dados) {
+  return d.todos('S-2299').filter((ev) => !MOTIVOS_SEM_RESCISAO.has(txt(ev.raiz, 'infoDeslig/mtvDeslig') ?? ''));
+}
+
+function fimDeSemana(iso: string): boolean {
+  const dia = new Date(`${iso}T00:00:00Z`).getUTCDay();
+  return dia === 0 || dia === 6;
+}
+
+/** Calculado na leitura: um título gravado com "vence em 5 dias" ficaria errado no dia seguinte. */
+function tituloDePrazo(tipo: string, prazoEm: string, hoje: string): string {
+  const dias = diasEntre(hoje, prazoEm);
+  const quando =
+    dias < 0 ? `venceu há ${-dias} dia(s)` : dias === 0 ? 'vence hoje' : `vence em ${dias} dia(s)`;
+  return `${tipo === 'ferias_prazo' ? 'Pagamento de férias' : 'Pagamento de rescisão'}: ${quando}`;
 }
 
 function construirSnapshot(arm: Armazenamento, d: Dados): SnapshotRadar {
   const fechamentos: Record<string, 'fechada' | 'reaberta' | 'aberta'> = {};
-  const totaisGuias: Record<string, { s5011: number; s5012: number; s5013: number }> = {};
+  const totaisGuias: Record<string, TotaisGuia> = {};
 
   const compsSet = new Set<string>(d.competencias());
   for (const tipo of ['S-1298', 'S-1299', 'S-5011', 'S-5012', 'S-5013'] as const) {
@@ -149,42 +180,25 @@ function construirSnapshot(arm: Armazenamento, d: Dados): SnapshotRadar {
     const ult = [...fech, ...reab].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
     fechamentos[comp] = ult ? (ult.tipo === 'S-1299' ? 'fechada' : 'reaberta') : 'aberta';
 
-    // S-5011
-    const v5011: number[] = [];
-    for (const ev of d.doPeriodo('S-5011', comp, ind)) {
-      for (const cr of desc(ev.raiz, 'infoCRContrib')) {
-        v5011.push(numSeguro(txt(cr, 'vrCR')));
-      }
+    const s5011 = d.doPeriodo('S-5011', comp, ind);
+    const s5012 = d.doPeriodo('S-5012', comp);
+    const s5013 = d.doPeriodo('S-5013', comp);
+    const v5011: Array<number | null> = [];
+    for (const ev of s5011) {
+      for (const cr of desc(ev.raiz, 'infoCRContrib')) v5011.push(numOuNulo(txt(cr, 'vrCR')));
     }
-    // S-5012
-    const v5012: number[] = [];
-    for (const ev of d.doPeriodo('S-5012', comp)) {
-      for (const cr of desc(ev.raiz, 'infoCRContrib')) v5012.push(numSeguro(txt(cr, 'vrCR')));
-      for (const cr of desc(ev.raiz, 'infoCRMen')) v5012.push(numSeguro(txt(cr, 'vrCRMen')));
-      for (const cr of desc(ev.raiz, 'infoCRDia')) v5012.push(numSeguro(txt(cr, 'vrCRDia')));
+    const v5012: Array<number | null> = [];
+    for (const ev of s5012) {
+      for (const cr of desc(ev.raiz, 'infoCRContrib')) v5012.push(numOuNulo(txt(cr, 'vrCR')));
+      for (const cr of desc(ev.raiz, 'infoCRMen')) v5012.push(numOuNulo(txt(cr, 'vrCRMen')));
+      for (const cr of desc(ev.raiz, 'infoCRDia')) v5012.push(numOuNulo(txt(cr, 'vrCRDia')));
     }
-    // S-5013
-    const dps5013: number[] = [];
-    const baseVr5013: number[] = [];
-    for (const ev of d.doPeriodo('S-5013', comp)) {
-      for (const g of desc(ev.raiz, 'infoDpsFGTS')) {
-        for (const it of desc(g, 'dpsPerApur')) {
-          const s = txt(it, 'vrFGTS') ?? txt(it, 'dpsFGTS');
-          if (s !== undefined) dps5013.push(numSeguro(s));
-        }
-      }
-      for (const g of desc(ev.raiz, 'infoBaseFGTS')) {
-        for (const it of desc(g, 'basePerApur')) {
-          const s = txt(it, 'vrFGTS') ?? txt(it, 'dpsFGTS');
-          if (s !== undefined) baseVr5013.push(numSeguro(s));
-        }
-      }
-    }
-    const tot5013 = dps5013.length ? somar(dps5013) : baseVr5013.length ? somar(baseVr5013) : 0;
-    const tot5011 = somar(v5011);
-    const tot5012 = somar(v5012);
-    if (tot5011 > 0 || tot5012 > 0 || tot5013 > 0 || d.doPeriodo('S-5011', comp, ind).length || d.doPeriodo('S-5012', comp).length || d.doPeriodo('S-5013', comp).length) {
-      totaisGuias[comp] = { s5011: tot5011, s5012: tot5012, s5013: tot5013 };
+    if (s5011.length || s5012.length || s5013.length) {
+      totaisGuias[comp] = {
+        s5011: somarPresentes(v5011),
+        s5012: somarPresentes(v5012),
+        s5013: consolidarFgts5013(s5013).deposito,
+      };
     }
   }
 
@@ -217,6 +231,7 @@ function construirSnapshot(arm: Armazenamento, d: Dados): SnapshotRadar {
   const exclusoes = [...d.todos('S-3000'), ...d.todos('S-3500')];
 
   return {
+    versao: 2,
     criadoEm: new Date().toISOString(),
     fechamentos,
     totaisGuias,
@@ -253,8 +268,8 @@ export function executarRadarDiff(
 
   // Último snapshot para diff semântico
   const snapAnteriorRow = arm.db
-    .prepare(`SELECT resumo_json FROM radar_snapshots WHERE emp_chave = ? ORDER BY id DESC LIMIT 1`)
-    .get(empChave) as { resumo_json: string } | undefined;
+    .prepare(`SELECT id, resumo_json FROM radar_snapshots WHERE emp_chave = ? ORDER BY id DESC LIMIT 1`)
+    .get(empChave) as { id: number; resumo_json: string } | undefined;
 
   let snapAnterior: SnapshotRadar | null = null;
   if (snapAnteriorRow?.resumo_json) {
@@ -270,12 +285,10 @@ export function executarRadarDiff(
   const ultimaComp = compsOrdenadas[0] ?? null;
   const candidatos: NovoAlertaInput[] = [];
 
-  // Regra 1: rescisao_prazo (S-2299 / S-2399 com prazo_em = dtDeslig + 10d)
-  for (const ev of [...d.todos('S-2299'), ...d.todos('S-2399')]) {
-    const dtDeslig =
-      ev.tipo === 'S-2299'
-        ? txt(ev.raiz, 'infoDeslig/dtDeslig') ?? ev.dataRef
-        : txt(ev.raiz, 'infoTSVTermino/dtTerm') ?? ev.dataRef;
+  // Regra 1: rescisao_prazo (S-2299, prazo_em = dtDeslig + 10 dias corridos)
+  const desligamentos = desligamentosComPrazo(d);
+  for (const ev of desligamentos) {
+    const dtDeslig = txt(ev.raiz, 'infoDeslig/dtDeslig') ?? ev.dataRef;
     if (!dtDeslig || !/^\d{4}-\d{2}-\d{2}/.test(dtDeslig)) continue;
     const dataIso = dtDeslig.slice(0, 10);
     const prazoEm = somarDias(dataIso, 10);
@@ -285,23 +298,18 @@ export function executarRadarDiff(
     const relevante = veioNestaImp || diasRest >= -45 || (ultimaComp !== null && compEv === ultimaComp);
     if (!relevante) continue;
 
-    const statusPrazo =
-      diasRest < 0
-        ? `VENCIDO há ${Math.abs(diasRest)} dia(s)`
-        : diasRest === 0
-          ? 'VENCE HOJE'
-          : `vence em ${diasRest} dia(s)`;
-
     candidatos.push({
       tipo: 'rescisao_prazo',
       severidade: 'prazo',
-      titulo: `Prazo rescisório (${ev.tipo}) — ${statusPrazo}`,
-      detalhe: `Desligamento em ${dtBr(dataIso)} (${ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId}). Prazo legal de pagamento (CLT art. 477 §6º): ${dtBr(prazoEm)}.`,
+      titulo: `Pagamento de rescisão até ${dtBr(prazoEm)}`,
+      detalhe:
+        `Desligamento em ${dtBr(dataIso)} (${ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId}). Prazo legal de pagamento (CLT art. 477 §6º): ${dtBr(prazoEm)}.` +
+        (fimDeSemana(prazoEm) ? ' Cai em fim de semana: programe o pagamento para antes.' : ''),
       competencia: compEv,
       cpf: ev.cpf ?? null,
       eventoId: ev.eventoId,
       prazoEm,
-      delta: { dtDeslig: dataIso, prazoEm, diasRestantes: diasRest, tipoEvento: ev.tipo },
+      delta: { dtDeslig: dataIso, prazoEm, tipoEvento: ev.tipo },
       rotaAcao: '#/relatorios/rescisao',
       dedupChave: `rescisao_prazo:${empChave}:${ev.eventoId}`,
     });
@@ -342,43 +350,42 @@ export function executarRadarDiff(
         | { id: number; evento_id: string; arvore_json: string }
         | undefined;
     }
-    const depois = somarItensS1200(ret.arvore_json);
-    const antes = ant ? somarItensS1200(ant.arvore_json) : null;
-    const deltaBruto = antes ? arred(depois.totalBruto - antes.totalBruto) : null;
+    const depois = itensS1200(ret.arvore_json);
+    const antes = ant ? itensS1200(ant.arvore_json) : null;
 
-    const rubricasAlteradas: Array<{ codRubr: string; antes: number; depois: number; delta: number }> = [];
-    if (antes) {
-      const todasChaves = new Set([...Object.keys(antes.porRubrica), ...Object.keys(depois.porRubrica)]);
-      for (const cod of todasChaves) {
-        const va = antes.porRubrica[cod] ?? 0;
-        const vd = depois.porRubrica[cod] ?? 0;
-        const diff = arred(vd - va);
-        if (Math.abs(diff) > 0.009) {
-          rubricasAlteradas.push({ codRubr: cod, antes: va, depois: vd, delta: diff });
+    // Somar proventos com descontos não diz nada: mostra rubrica a rubrica.
+    const rubricasAlteradas: Array<{ codRubr: string; antes: number | null; depois: number | null }> = [];
+    if (antes && depois) {
+      for (const cod of new Set([...Object.keys(antes), ...Object.keys(depois)])) {
+        const va = antes[cod] ?? null;
+        const vd = depois[cod] ?? null;
+        if (va === null || vd === null || Math.abs(arred(vd - va)) > 0.009) {
+          rubricasAlteradas.push({ codRubr: cod, antes: va, depois: vd });
         }
       }
     }
 
-    const resumoDelta =
-      antes && deltaBruto !== null
-        ? `Total de rubricas variou de R$ ${fmtMoeda(antes.totalBruto)} para R$ ${fmtMoeda(depois.totalBruto)} (Δ ${deltaBruto >= 0 ? '+' : ''}R$ ${fmtMoeda(deltaBruto)}; ${rubricasAlteradas.length} rubrica(s) alterada(s)).`
-        : `S-1200 retificador importado (soma de rubricas R$ ${fmtMoeda(depois.totalBruto)}); evento original não consta na base local para comparação direta.`;
+    const valor = (v: number | null) => (v === null ? 'não constava' : `R$ ${fmtMoeda(v)}`);
+    const resumoDelta = !antes || !depois
+      ? 'Não há o demonstrativo original na base para comparar os valores.'
+      : rubricasAlteradas.length === 0
+        ? 'Nenhum valor de rubrica mudou em relação ao original.'
+        : `${rubricasAlteradas.length} rubrica(s) mudaram: ` +
+          rubricasAlteradas
+            .slice(0, 3)
+            .map((r) => `${r.codRubr} (${valor(r.antes)} → ${r.depois === null ? 'removida' : valor(r.depois)})`)
+            .join('; ') +
+          (rubricasAlteradas.length > 3 ? '; e outras.' : '.');
 
     candidatos.push({
       tipo: 'retificacao_valor',
-      severidade: deltaBruto !== null && Math.abs(deltaBruto) >= 0.01 ? 'alteracao' : 'info',
-      titulo: `Retificação S-1200 (${ret.per_apur ?? '—'})${deltaBruto !== null && Math.abs(deltaBruto) >= 0.01 ? ` · Δ ${deltaBruto >= 0 ? '+' : ''}R$ ${fmtMoeda(deltaBruto)}` : ''}`,
-      detalhe: `${ret.cpf ? `CPF ${ret.cpf} — ` : ''}${resumoDelta}`,
+      severidade: rubricasAlteradas.length ? 'alteracao' : 'info',
+      titulo: `Folha retificada (${ret.per_apur ?? 'sem competência'})`,
+      detalhe: `${ret.cpf ? `CPF ${ret.cpf}. ` : ''}${resumoDelta}`,
       competencia: ret.per_apur,
       cpf: ret.cpf,
       eventoId: ret.evento_id,
-      delta: {
-        eventoAnteriorId: ant?.evento_id ?? null,
-        totalAntes: antes?.totalBruto ?? null,
-        totalDepois: depois.totalBruto,
-        deltaTotal: deltaBruto,
-        rubricasAlteradas: rubricasAlteradas.slice(0, 20),
-      },
+      delta: { eventoAnteriorId: ant?.evento_id ?? null, rubricasAlteradas: rubricasAlteradas.slice(0, 20) },
       rotaAcao: '#/eventos',
       dedupChave: `retificacao_valor:${empChave}:${ret.evento_id}`,
     });
@@ -407,33 +414,33 @@ export function executarRadarDiff(
     for (const [comp, atual] of Object.entries(snapAtual.totaisGuias)) {
       const ant = snapAnterior.totaisGuias[comp];
       if (!ant) continue;
-      const d5011 = arred(atual.s5011 - ant.s5011);
-      const d5012 = arred(atual.s5012 - ant.s5012);
-      const d5013 = arred(atual.s5013 - ant.s5013);
-      if (Math.abs(d5011) > 0.01 || Math.abs(d5012) > 0.01 || Math.abs(d5013) > 0.01) {
-        const partes: string[] = [];
-        if (Math.abs(d5011) > 0.01) {
-          partes.push(`INSS S-5011: R$ ${fmtMoeda(ant.s5011)} → R$ ${fmtMoeda(atual.s5011)} (${d5011 >= 0 ? '+' : ''}R$ ${fmtMoeda(d5011)})`);
+      // Snapshots antigos gravavam 0 para totalizador ausente.
+      const antigo = (snapAnterior.versao ?? 1) < 2;
+      const partes: string[] = [];
+      for (const [campo, rotulo] of [
+        ['s5011', 'INSS (S-5011)'],
+        ['s5012', 'IRRF (S-5012)'],
+        ['s5013', 'FGTS (S-5013)'],
+      ] as const) {
+        const antes = antigo && ant[campo] === 0 ? null : ant[campo];
+        const depois = atual[campo];
+        // Totalizador que chega pela primeira vez não é alteração de guia.
+        if (antes === null) continue;
+        if (depois === null) partes.push(`${rotulo}: R$ ${fmtMoeda(antes)} → não consta mais`);
+        else if (Math.abs(arred(depois - antes)) > 0.01) {
+          partes.push(`${rotulo}: R$ ${fmtMoeda(antes)} → R$ ${fmtMoeda(depois)}`);
         }
-        if (Math.abs(d5012) > 0.01) {
-          partes.push(`IRRF S-5012: R$ ${fmtMoeda(ant.s5012)} → R$ ${fmtMoeda(atual.s5012)} (${d5012 >= 0 ? '+' : ''}R$ ${fmtMoeda(d5012)})`);
-        }
-        if (Math.abs(d5013) > 0.01) {
-          partes.push(`FGTS S-5013: R$ ${fmtMoeda(ant.s5013)} → R$ ${fmtMoeda(atual.s5013)} (${d5013 >= 0 ? '+' : ''}R$ ${fmtMoeda(d5013)})`);
-        }
+      }
+      if (partes.length) {
         candidatos.push({
           tipo: 'guia_alterada',
           severidade: 'alteracao',
-          titulo: `Totalizadores de guias alterados (${comp})`,
-          detalhe: `Houve alteração nos totalizadores consolidados da competência ${comp}: ${partes.join(' · ')}.`,
+          titulo: `Valores de guia mudaram (${comp})`,
+          detalhe: `Os totais da competência ${comp} mudaram: ${partes.join(' · ')}.`,
           competencia: comp,
-          delta: {
-            antes: ant,
-            depois: atual,
-            diferencas: { s5011: d5011, s5012: d5012, s5013: d5013 },
-          },
+          delta: { antes: ant, depois: atual },
           rotaAcao: '#/relatorios/resumo',
-          dedupChave: `guia_alterada:${empChave}:${comp}:${atual.s5011.toFixed(2)}:${atual.s5012.toFixed(2)}:${atual.s5013.toFixed(2)}`,
+          dedupChave: `guia_alterada:${empChave}:${comp}:${snapAnteriorRow?.id ?? 0}`,
         });
       }
     }
@@ -503,23 +510,18 @@ export function executarRadarDiff(
     const relevante = veioNestaImp || diasRest >= -45 || (ultimaComp !== null && compEv === ultimaComp);
     if (!relevante) continue;
 
-    const statusPrazo =
-      diasRest < 0
-        ? `prazo encerrado há ${Math.abs(diasRest)} dia(s)`
-        : diasRest === 0
-          ? 'VENCE HOJE'
-          : `vence em ${diasRest} dia(s)`;
-
     candidatos.push({
       tipo: 'ferias_prazo',
       severidade: 'prazo',
-      titulo: `Pagamento de férias (S-2230) — ${statusPrazo}`,
-      detalhe: `Gozo de férias inicia em ${dtBr(dataIso)} (${ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId}). Pagamento legal até 2 dias antes (CLT art. 145): ${dtBr(prazoEm)}.`,
+      titulo: `Pagamento de férias até ${dtBr(prazoEm)}`,
+      detalhe:
+        `Férias começam em ${dtBr(dataIso)} (${ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId}). Pagamento até 2 dias antes (CLT art. 145): ${dtBr(prazoEm)}.` +
+        (fimDeSemana(prazoEm) ? ' Cai em fim de semana: programe o pagamento para antes.' : ''),
       competencia: compEv,
       cpf: ev.cpf ?? null,
       eventoId: ev.eventoId,
       prazoEm,
-      delta: { dtIniFerias: dataIso, prazoEm, diasRestantes: diasRest },
+      delta: { dtIniFerias: dataIso, prazoEm },
       rotaAcao: '#/relatorios/ferias',
       dedupChave: `ferias_prazo:${empChave}:${ev.eventoId}`,
     });
@@ -555,42 +557,43 @@ export function executarRadarDiff(
     });
   }
 
-  const semReciboRow = impId !== null
-    ? (arm.db
-        .prepare(
-          `SELECT COUNT(DISTINCT e.evento_id) AS n
-             FROM ocorrencias o
-             JOIN eventos e ON e.id = o.evento_pk
-             LEFT JOIN recibos r ON r.evento_id = e.evento_id
-            WHERE o.importacao_id = ? AND e.emp_chave = ? AND e.situacao = 'ativo'
-              AND r.evento_id IS NULL AND e.tipo NOT LIKE 'S-50%' AND e.tipo NOT LIKE 'S-55%'`,
-        )
-        .get(impId, empChave) as { n: number } | undefined)
-    : (arm.db
-        .prepare(
-          `SELECT COUNT(*) AS n
-             FROM eventos e
-             LEFT JOIN recibos r ON r.evento_id = e.evento_id
-            WHERE e.emp_chave = ? AND e.situacao = 'ativo'
-              AND r.evento_id IS NULL AND e.tipo NOT LIKE 'S-50%' AND e.tipo NOT LIKE 'S-55%'`,
-        )
-        .get(empChave) as { n: number } | undefined);
-
-  const qtdSemRecibo = semReciboRow?.n ?? 0;
-  if (qtdSemRecibo > 0) {
+  // Conta a base inteira (não só a importação), para um único aviso por empresa.
+  const semRecibo = arm.db
+    .prepare(
+      `SELECT COUNT(*) AS n
+         FROM eventos e
+        WHERE e.emp_chave = ? AND e.situacao = 'ativo' AND e.tipo NOT LIKE 'S-50%' AND e.tipo NOT LIKE 'S-55%'
+          AND NOT EXISTS (SELECT 1 FROM recibos r WHERE r.evento_id = e.evento_id)`,
+    )
+    .get(empChave) as { n: number };
+  if (semRecibo.n > 0) {
     candidatos.push({
       tipo: 'anomalia',
       severidade: 'info',
-      titulo: `${qtdSemRecibo} evento(s) ativo(s) sem recibo do eSocial`,
-      detalhe:
-        impId !== null
-          ? `A importação nº ${impId} trouxe ${qtdSemRecibo} evento(s) sem protocolo/recibo (nrRecibo). Importe os XMLs de retorno/recibo para garantir rastreabilidade oficial.`
-          : `Há ${qtdSemRecibo} evento(s) ativo(s) na base sem recibo oficial (nrRecibo) vinculado.`,
-      delta: { semRecibo: qtdSemRecibo, importacaoId: impId },
+      titulo: `${semRecibo.n} evento(s) sem recibo do eSocial`,
+      detalhe: 'Importe os XMLs de retorno (com o número do recibo) para comprovar o envio desses eventos.',
+      delta: { semRecibo: semRecibo.n },
       rotaAcao: '#/pendencias',
-      dedupChave: `anomalia_sem_recibo:${empChave}:${impId ?? 'base'}:${qtdSemRecibo}`,
+      dedupChave: `anomalia_sem_recibo:${empChave}:${semRecibo.n}`,
     });
   }
+
+  // Avisos abertos cuja causa deixou de existir são encerrados sozinhos.
+  const chaves = new Set(candidatos.map((c) => c.dedupChave));
+  const rescisoesVivas = new Set(desligamentos.map((e) => e.eventoId));
+  const feriasVivas = new Set(d.todos('S-2230').map((e) => e.eventoId));
+  const abertos = arm.db
+    .prepare(
+      `SELECT id, tipo, evento_id, dedup_chave FROM radar_alertas WHERE emp_chave = ? AND status IN ('novo','visto')`,
+    )
+    .all(empChave) as Array<{ id: number; tipo: string; evento_id: string | null; dedup_chave: string }>;
+  const encerrar = abertos.filter((a) => {
+    if (a.tipo === 'reabertura_orfa' || a.tipo === 'anomalia') return !chaves.has(a.dedup_chave);
+    // Prazo antigo continua aberto até o usuário resolver: só some se o evento deixou de valer.
+    if (a.tipo === 'rescisao_prazo') return !a.evento_id || !rescisoesVivas.has(a.evento_id);
+    if (a.tipo === 'ferias_prazo') return !a.evento_id || !feriasVivas.has(a.evento_id);
+    return false;
+  });
 
   // Persistir alertas deduplicados + snapshot em transação atômica
   const insAlerta = arm.db.prepare(
@@ -610,7 +613,10 @@ export function executarRadarDiff(
 
   const alertasInseridos: AlertaRadar[] = [];
 
+  const encerrarAlerta = arm.db.prepare(`UPDATE radar_alertas SET status = 'resolvido' WHERE id = ?`);
+
   arm.db.transaction(() => {
+    for (const a of encerrar) encerrarAlerta.run(a.id);
     for (const c of candidatos) {
       const r = insAlerta.run(
         empChave,
@@ -705,6 +711,13 @@ export function listarFeedRadar(
     )
     .all(...params, limite) as AlertaRadar[];
 
+  const hoje = hojeBrasiliaIso();
+  for (const a of itens) {
+    if (a.prazo_em && (a.tipo === 'rescisao_prazo' || a.tipo === 'ferias_prazo')) {
+      a.titulo = tituloDePrazo(a.tipo, a.prazo_em, hoje);
+    }
+  }
+
   const empWhere = filtros.empresa?.trim() ? 'AND emp_chave = ?' : '';
   const empParams = filtros.empresa?.trim() ? [filtros.empresa.trim()] : [];
 
@@ -738,181 +751,169 @@ export function atualizarStatusAlerta(
   return r.changes > 0;
 }
 
+interface DestaqueBriefing {
+  empresa: string;
+  severidade: string;
+  titulo: string;
+  detalhe: string;
+  rota?: string;
+  prazo?: string;
+}
+
+interface EstatisticasBriefing {
+  empresas: number;
+  alertasNovos: number;
+  criticos: number;
+  prazosProximos: number;
+  folhasAbertas: number;
+}
+
+export interface BriefingDiario {
+  dataRef: string;
+  usouIa: boolean;
+  geradoEm: string;
+  /** Sempre calculado localmente. */
+  resumoExecutivo: string;
+  /** Texto gerado por IA, quando pedido; a tela o mostra identificado como tal. */
+  textoIa?: string;
+  estatisticas: EstatisticasBriefing;
+  destaques: DestaqueBriefing[];
+}
+
+/** Recusa texto que traga valor em reais ou data que não estava nos dados enviados. */
+export function textoIaFielAosDados(texto: string, dados: string): boolean {
+  const trechos = texto.match(/R\$\s?\d[\d.]*(,\d{2})?|\d{2}\/\d{2}\/\d{4}/g) ?? [];
+  const limpo = dados.replace(/\s/g, '');
+  return trechos.every((t) => limpo.includes(t.replace(/\s/g, '').replace(/\.$/, '')));
+}
+
 export async function gerarBriefingDiario(
   arm: Armazenamento,
   _tab: Tabelas,
   opcoes: { forcar?: boolean; usarIa?: boolean } = {},
-): Promise<{
-  dataRef: string;
-  usouIa: boolean;
-  geradoEm: string;
-  resumoExecutivo: string;
-  estatisticas: {
-    empresas: number;
-    alertasNovos: number;
-    criticos: number;
-    prazosProximos: number;
-    folhasAbertas: number;
-  };
-  destaques: Array<{ empresa: string; severidade: string; titulo: string; detalhe: string; rota?: string }>;
-}> {
+): Promise<BriefingDiario> {
   const dataRef = hojeBrasiliaIso();
   const temTabelaBriefing = tabelaExiste(arm.db, 'briefings_diarios');
 
-  // Cache diário (reaproveitado se não forçado e se já atende ao pedido de IA)
-  if (!opcoes.forcar && temTabelaBriefing) {
-    const cache = arm.db
-      .prepare(`SELECT conteudo_json, usou_ia, gerado_em FROM briefings_diarios WHERE data_ref = ?`)
-      .get(dataRef) as { conteudo_json: string; usou_ia: number; gerado_em: string } | undefined;
-    if (cache?.conteudo_json && (!opcoes.usarIa || cache.usou_ia === 1)) {
-      try {
-        const parsed = JSON.parse(cache.conteudo_json) as {
-          resumoExecutivo: string;
-          estatisticas: {
-            empresas: number;
-            alertasNovos: number;
-            criticos: number;
-            prazosProximos: number;
-            folhasAbertas: number;
-          };
-          destaques: Array<{ empresa: string; severidade: string; titulo: string; detalhe: string; rota?: string }>;
-        };
-        return {
-          dataRef,
-          usouIa: Boolean(cache.usou_ia),
-          geradoEm: cache.gerado_em,
-          resumoExecutivo: parsed.resumoExecutivo,
-          estatisticas: parsed.estatisticas,
-          destaques: parsed.destaques,
-        };
-      } catch {
-        /* cache corrompido: recalcula */
-      }
-    }
-  }
-
-  // Coleta determinística multi-empresa
+  // A contagem é sempre refeita (um aviso resolvido não pode continuar aparecendo).
+  // Só o texto de IA é reaproveitado, e apenas se os dados forem os mesmos.
   const empresasRows = arm.db
     .prepare(`SELECT chave, COALESCE(razao_social, nome_fantasia, chave) AS nome FROM empresas ORDER BY chave`)
     .all() as Array<{ chave: string; nome: string }>;
 
-  let folhasAbertas = 0;
-  const destaquesFolha: Array<{ empresa: string; severidade: string; titulo: string; detalhe: string; rota?: string }> = [];
-
+  const mesAtual = dataRef.slice(0, 7);
+  const destaquesFolha: DestaqueBriefing[] = [];
   for (const emp of empresasRows) {
     const d = new Dados(arm.db, emp.chave);
-    const comps = d.competencias();
-    const ultima = comps[0];
+    const ultima = d.competencias()[0];
     if (!ultima) continue;
     const ind = /^\d{4}$/.test(ultima) ? '2' : '1';
     const ultFech = [...d.doPeriodo('S-1299', ultima, ind), ...d.doPeriodo('S-1298', ultima, ind)]
       .sort((a, b) => a.ordem.localeCompare(b.ordem))
       .pop();
-    if (!ultFech || ultFech.tipo !== 'S-1299') {
-      folhasAbertas++;
-      destaquesFolha.push({
-        empresa: emp.nome,
-        severidade: ultFech?.tipo === 'S-1298' ? 'critico' : 'prazo',
-        titulo:
-          ultFech?.tipo === 'S-1298'
-            ? `Folha ${ultima} reaberta (S-1298)`
-            : `Folha ${ultima} sem fechamento S-1299`,
-        detalhe:
-          ultFech?.tipo === 'S-1298'
-            ? `A última competência (${ultima}) foi reaberta e aguarda novo S-1299.`
-            : `A competência ${ultima} possui movimento mas ainda não conta com evento S-1299 importado.`,
-        rota: '#/painel',
-      });
-    }
-  }
-
-  const feed = listarFeedRadar(arm, { status: 'novo', limite: 200 });
-  const prazosProximos = feed.itens.filter((a) => {
-    if (!a.prazo_em) return false;
-    const dias = diasEntre(dataRef, a.prazo_em);
-    return dias <= 7;
-  }).length;
-
-  const destaques: Array<{ empresa: string; severidade: string; titulo: string; detalhe: string; rota?: string }> = [];
-  for (const a of feed.itens.slice(0, 10)) {
-    destaques.push({
-      empresa: a.empresa_nome || a.emp_chave,
-      severidade: a.severidade,
-      titulo: a.titulo,
-      detalhe: a.detalhe,
-      ...(a.rota_acao ? { rota: a.rota_acao } : {}),
+    const reaberta = ultFech?.tipo === 'S-1298';
+    // O mês em andamento ainda não tem como estar fechado.
+    if (ultFech?.tipo === 'S-1299' || (!reaberta && ultima >= mesAtual)) continue;
+    destaquesFolha.push({
+      empresa: emp.nome,
+      severidade: reaberta ? 'critico' : 'prazo',
+      titulo: reaberta ? `Folha ${ultima} reaberta` : `Folha ${ultima} sem fechamento`,
+      detalhe: reaberta
+        ? 'A folha foi reaberta e ainda não há novo fechamento (S-1299) importado.'
+        : 'Há movimento, mas o fechamento (S-1299) não foi importado.',
+      rota: '#/painel',
     });
   }
+
+  const feed = listarFeedRadar(arm, { status: 'novo', limite: 500 });
+  const urgencia = (a: AlertaRadar) => (a.severidade === 'critico' ? 0 : a.prazo_em ? 1 : 2);
+  const ordenados = [...feed.itens].sort(
+    (a, b) => urgencia(a) - urgencia(b) || (a.prazo_em ?? '9999').localeCompare(b.prazo_em ?? '9999'),
+  );
+  const prazosProximos = feed.itens.filter((a) => a.prazo_em && diasEntre(dataRef, a.prazo_em) <= 7).length;
+
+  const destaques: DestaqueBriefing[] = ordenados.slice(0, 10).map((a) => ({
+    empresa: a.empresa_nome || a.emp_chave,
+    severidade: a.severidade,
+    titulo: a.titulo,
+    detalhe: a.detalhe,
+    ...(a.rota_acao ? { rota: a.rota_acao } : {}),
+    ...(a.prazo_em ? { prazo: dtBr(a.prazo_em) } : {}),
+  }));
   for (const df of destaquesFolha) {
     if (destaques.length >= 12) break;
-    if (!destaques.some((x) => x.empresa === df.empresa && x.titulo === df.titulo)) {
-      destaques.push(df);
-    }
+    destaques.push(df);
   }
 
-  const estatisticas = {
+  const estatisticas: EstatisticasBriefing = {
     empresas: empresasRows.length,
     alertasNovos: feed.totalNovos,
     criticos: feed.criticos,
     prazosProximos,
-    folhasAbertas,
+    folhasAbertas: destaquesFolha.length,
   };
 
-  // Resumo determinístico (100% offline)
-  const partesResumo: string[] = [];
+  let resumoExecutivo: string;
   if (estatisticas.empresas === 0) {
-    partesResumo.push('Nenhuma empresa importada na base local ainda. Importe XMLs ou inicie uma assunção de empresa para ativar o monitoramento.');
+    resumoExecutivo = 'Ainda não há empresa na base. Importe os XMLs do eSocial para começar a receber avisos.';
   } else {
-    partesResumo.push(
-      `Carteira monitorada em ${dtBr(dataRef)}: ${estatisticas.empresas} empresa(s), ${estatisticas.alertasNovos} alerta(s) novo(s) (${estatisticas.criticos} crítico(s)), ${estatisticas.prazosProximos} prazo(s) próximo(s)/vencido(s) e ${estatisticas.folhasAbertas} folha(s) sem fechamento S-1299.`,
-    );
-    if (estatisticas.criticos > 0 || estatisticas.prazosProximos > 0) {
-      const top3 = destaques
-        .slice(0, 3)
-        .map((x) => `${x.empresa}: ${x.titulo}`)
-        .join(' | ');
-      partesResumo.push(`Prioridades imediatas: ${top3}.`);
-    } else if (estatisticas.folhasAbertas > 0) {
-      partesResumo.push('Acompanhe o fechamento (S-1299) das competências em aberto para liberar o espelho de guias.');
-    } else {
-      partesResumo.push('Sem alertas críticos ou prazos urgentes em aberto hoje.');
+    const partes = [
+      `Em ${dtBr(dataRef)}: ${estatisticas.alertasNovos} aviso(s) novo(s), sendo ${estatisticas.criticos} crítico(s); ` +
+        `${estatisticas.prazosProximos} prazo(s) vencido(s) ou dos próximos 7 dias; ${estatisticas.folhasAbertas} folha(s) sem fechamento.`,
+    ];
+    const primeiro = destaques[0];
+    partes.push(primeiro ? `Comece por ${primeiro.empresa}: ${primeiro.titulo}.` : 'Nada urgente hoje.');
+    resumoExecutivo = partes.join(' ');
+  }
+
+  // Só dados estruturados já calculados; o detalhe (que pode citar CPF) não é enviado.
+  const dadosIa = JSON.stringify(
+    mascararPii({
+      dataDeHoje: dtBr(dataRef),
+      totais: estatisticas,
+      itens: destaques.slice(0, 8).map((x) => ({
+        empresa: x.empresa,
+        gravidade: x.severidade,
+        assunto: x.titulo,
+        ...(x.prazo ? { prazo: x.prazo } : {}),
+      })),
+    }),
+  );
+  const assinatura = createHash('sha256').update(dadosIa).digest('hex');
+
+  let textoIa: string | undefined;
+  if (temTabelaBriefing && !opcoes.forcar) {
+    const cache = arm.db
+      .prepare(`SELECT conteudo_json FROM briefings_diarios WHERE data_ref = ? AND usou_ia = 1`)
+      .get(dataRef) as { conteudo_json: string } | undefined;
+    if (cache) {
+      try {
+        const c = JSON.parse(cache.conteudo_json) as { textoIa?: string; assinatura?: string };
+        if (c.assinatura === assinatura) textoIa = c.textoIa;
+      } catch {
+        /* cache corrompido: ignora */
+      }
     }
   }
 
-  let resumoExecutivo = partesResumo.join(' ');
-  let usouIa = false;
-
-  // Enriquecimento opcional com IA (sempre passando por mascararPii)
-  if (opcoes.usarIa) {
+  if (!textoIa && opcoes.usarIa && estatisticas.empresas > 0) {
     try {
       const cfgIa = await lerIaCofre(arm);
       if (cfgIa && cfgIa.modelo && cfgIa.baseUrl) {
-        const contextoSeguro = mascararPii({
-          dataRef,
-          estatisticas,
-          destaques: destaques.slice(0, 10),
-        });
         const resp = await executarChatComFerramentas(
           cfgIa,
-          'Você é um especialista sênior em Departamento Pessoal (eSocial, DCTFWeb, FGTS Digital). ' +
-            'Escreva um briefing matinal conciso (máximo 6 linhas em português do Brasil) priorizando riscos críticos e prazos legais, usando APENAS os números fornecidos. Não invente dados.',
-          [
-            {
-              role: 'user',
-              content: `Gere o resumo executivo diário para o escritório com base neste panorama já auditado:\n${JSON.stringify(contextoSeguro)}`,
-            },
-          ],
+          'Você resume a fila de trabalho de um departamento pessoal. Escreva no máximo 5 linhas em português claro, ' +
+            'na ordem de urgência. Use somente o JSON recebido: não calcule, não crie valores, datas, nomes nem obrigações.',
+          [{ role: 'user', content: dadosIa }],
           [],
           async () => ({}),
           1,
         );
-        if (resp.resposta && resp.resposta.trim().length > 20) {
-          resumoExecutivo = resp.resposta.trim();
-          usouIa = true;
-        }
+        const t = resp.resposta?.trim();
+        if (t && t.length > 20 && textoIaFielAosDados(t, dadosIa)) textoIa = t;
       }
     } catch {
-      /* fallback determinístico silencioso */
+      /* sem IA: o resumo local já está pronto */
     }
   }
 
@@ -923,14 +924,15 @@ export async function gerarBriefingDiario(
         `INSERT OR REPLACE INTO briefings_diarios (data_ref, conteudo_json, usou_ia, gerado_em)
          VALUES (?, ?, ?, ?)`,
       )
-      .run(dataRef, JSON.stringify({ resumoExecutivo, estatisticas, destaques }), usouIa ? 1 : 0, geradoEm);
+      .run(dataRef, JSON.stringify({ resumoExecutivo, estatisticas, destaques, textoIa, assinatura }), textoIa ? 1 : 0, geradoEm);
   }
 
   return {
     dataRef,
-    usouIa,
+    usouIa: Boolean(textoIa),
     geradoEm,
     resumoExecutivo,
+    ...(textoIa ? { textoIa } : {}),
     estatisticas,
     destaques,
   };
