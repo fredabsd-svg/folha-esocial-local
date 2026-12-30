@@ -5,6 +5,7 @@
 import type { MensagemChat } from '../ia-provedores.js';
 import type { Contexto } from './contexto.js';
 import { classificar } from './classificador.js';
+import { buscarConhecimento } from '../conhecimento-esocial.js';
 import { ler, type Entidades, type Leitura } from './entidades.js';
 
 export type Intencao =
@@ -33,7 +34,11 @@ const REGRAS: Regra[] = [
   ['conhecimento', /\b(transmito|envio|mando|sobe|subo)\b.*\b(antes|primeiro)\b|\b(errei|enviado errado|enviei errado|mandei errado)\b|\bcomo (eu )?(arrumo|conserto|corrijo)\b.*\b(evento|envio)\b/, 11],
   ['ranking_rubricas', /\bqua(l|is) (o |os |a |as )?(descontos?|proventos?)\b.*\b(mais|maior|maiores)\b|\bonde (vai|se gasta|gasto|esta indo|vai parar)\b.*\bmais\b/, 11],
   ['prova_real', /\bgoverno\b.*\b(igual|mesmo|bate\w*|confere|diferente)\b|\b(igual|bate\w*|confere)\b.*\bgoverno\b/, 9],
+  ['pagamentos', /\b(gente|alguem|trabalhador\w*|pessoas?)\b.*\bsem (receber|pagamento)\b|\breceb\w+\b.*\b(a mais|a menos)\b/, 12],
   ['pagamentos', /\bpag(uei|amos|ou)\b.*\b(diferente|errado|a mais|a menos)\b|\bnao foi pago\b/, 12],
+  ['lista_trabalhadores', /\b(todo mundo|cada um|cada trabalhador|de todos)\b/, 10],
+  ['conhecimento', /\b(duas vezes|em dobro|duplicad\w+)\b.*\b(evento|envi\w+|mand\w+)|\b(evento|envi\w+|mand\w+)\b.*\b(duas vezes|em dobro|duplicad\w+)\b/, 11],
+  ['lista_trabalhadores', /\b(quem|quais|quantos|algum\w*|trabalhador)\b.*\bdependentes?\b|\bquem (e|sao) (o|os|a|as) (?!trabalhador)[a-z]{6,}$/, 10],
   ['guias', /\b(posso|pode|devo|deixar)\b.*\batras\w*/, 9],
   ['anomalias', /\bfora da curva\b/, 9],
   ['lista_trabalhadores', /\b(somos|sao) quantos\b|\bquantos (nos )?somos\b/, 9],
@@ -76,6 +81,42 @@ const REGRAS: Regra[] = [
   ['saudacao', /^(oi+|ola|bom dia|boa tarde|boa noite|e ai|opa|obrigad[oa]|valeu)\b( tudo bem)?( pessoal| copiloto)?$|^tudo bem$/, 9],
 ];
 
+/**
+ * Pergunta de regra ("quando tenho que enviar a admissão?") e não de dado ("quem foi
+ * admitido?"). As palavras do assunto são as mesmas; o que muda é o jeito de perguntar.
+ */
+const DE_REGRA = new RegExp(
+  [
+    String.raw`\b(quando|ate quando|em que dia|que dia)\b.*\b(tenho que|tem que|preciso|precisa|devo|deve|posso|pode|vou ter que|e para|e pra|envi\w+|inform\w+|transmit\w+|registr\w+)\b`,
+    String.raw`\b(qual|quais) (e |sao |seria )?(o |os |a |as )?(prazos?|regras?|formulas?|aliquotas?|faixas?|tabelas?|percentua\w+|multas?|tetos?|limites?|procedimentos?|consequencias?|evento (uso|envio|mando|devo))\b`,
+    String.raw`\bcomo (e |sao |que |se |eu )*(calcul\w*|funciona\w*|envi\w+|inform\w+|faz\w*|faco|registr\w+|lanc\w+|desligo|admito|afasto|reabr\w+|retific\w+|exclu\w+|corrig\w+|corrij\w+|cancel\w+|desfa\w+|regulariz\w+|descont\w+|conta\w*)\b`,
+    String.raw`\bo que (acontece|ocorre|muda|fazer|faco|eu faco)\b`,
+    String.raw`\b(esqueci|esquecemos|deixei|perdi|perdemos|atrasei|atrasamos)\b`,
+    String.raw`\be agora$`,
+    String.raw`\b(posso|pode|da pra|da para|tenho que|tem que|precisa|preciso|devo|e obrigatorio|sou obrigado a)\b.*\b(enviar|mandar|informar|transmitir|retificar|excluir|reabrir|registrar|parcelar|descontar)\b`,
+    String.raw`\b(quantos dias|quanto tempo)\b`,
+    String.raw`\b(tem|ter|quem tem) direito\b`,
+    String.raw`\b(o que e|o que sao|para que serve|pra que serve|o que significa|quer dizer|diferenca entre)\b`,
+    String.raw`\b(incide|incidem|entra na base|entra no calculo)\b`,
+    // "terço de férias tem INSS?", "FGTS de aprendiz é quanto?", "cálculo do 13º"
+    String.raw`\b(ferias|terco|aviso|13salario|rescisao|abono|insalubridade|hora extra|pro-?labore|diaria|plr|ajuda de custo|vale[ -]transporte)\b.*\b(tem|paga|desconta|sofre|leva)\b.*\b(inss|fgts|irrf|desconto)\b`,
+    String.raw`\b(inss|fgts|irrf) (de|do|da|sobre|no|na) (o |a )?(aprendiz\w*|ferias|terco|aviso|13salario|estagiari\w+|pro-?labore|rescisao|soci\w+|autonom\w+|domestic\w+)\b`,
+    String.raw`\b(calculo|conta) (do|da|de) (13salario|ferias|inss|irrf|fgts|rescisao|aviso|terco|dsr|hora)\b`,
+  ].join('|'),
+);
+/** Assuntos em que "quando" e "como" já pedem um dado desta empresa. */
+const DADO_COM_JEITO_DE_REGRA = new Set<Intencao>(['nao_fecha', 'prazo_rescisao', 'cobranca', 'confianca', 'envios', 'faltam_importar', 'ajuda', 'raio_x', 'prova_real']);
+
+function perguntaDeRegra({ texto, entidades: e }: Leitura, p: Map<Intencao, number>): boolean {
+  if (!DE_REGRA.test(texto) || e.trabalhador || e.ambiguos || e.competencias.length || e.faltantes.length || e.vencimentoEm || e.rubrica || e.contraAnterior) return false;
+  if (/\b(desta|nesta|dessa|nessa|minha|nossa) (folha|empresa|base)\b/.test(texto)) return false;
+  if ([...p.keys()].some((i) => DADO_COM_JEITO_DE_REGRA.has(i))) return false;
+  if (/\bprazos?\b.*\bmes\b/.test(texto)) return false;
+  // "quando pago o darf?" tem a data desta folha para mostrar
+  if (p.has('guias') && /\b(pag\w+|recolh\w+|venc\w+)\b/.test(texto) && !/\bcomo\b/.test(texto)) return false;
+  return !!e.evento || buscarConhecimento(texto, 1).length > 0;
+}
+
 const DE_PESSOA: Intencao[] = ['valor_trabalhador', 'demonstrativo', 'ficha_trabalhador'];
 
 function pontuar({ texto, entidades: e }: Leitura): Map<Intencao, number> {
@@ -86,7 +127,9 @@ function pontuar({ texto, entidades: e }: Leitura): Map<Intencao, number> {
   if (pessoa && !p.has('prazo_rescisao')) {
     if (p.has('demonstrativo')) somar('demonstrativo', 4);
     else if (p.has('ficha_trabalhador')) somar('ficha_trabalhador', 4);
-    else if (/\brescis|\bferias\b/.test(texto)) somar('demonstrativo', 9);
+    else if (/\bferias\b/.test(texto)) somar('movimentacao', 9);
+    else if (/\brescis/.test(texto)) somar('demonstrativo', 9);
+    else if (/\b(aument\w+|subiu|reajust\w+|promov\w+|mudou de cargo)\b/.test(texto) && /\b(salario|cargo)\b/.test(texto)) somar('movimentacao', 11);
     else if (e.soDescontos) somar('demonstrativo', 11);
     else if (/\bquanto\b|\bganh|\breceb|\bsalario|\bliquido|\bdesconto|\bprovento|\b(inss|fgts|irrf)\b/.test(texto)) somar('valor_trabalhador', 7);
     else somar('ficha_trabalhador', 3);
@@ -108,6 +151,8 @@ function pontuar({ texto, entidades: e }: Leitura): Map<Intencao, number> {
   if (e.vencimentoEm) somar('guias', 3);
   if (e.evento && !p.has('pagamentos') && !p.has('envios') && !p.has('faltam_importar')) somar('conhecimento', p.has('conhecimento') ? 3 : p.has('auditoria_rubricas') ? 0 : 4);
   // "o que é o FGTS" é pergunta de conceito, não de valor
+  if (e.rubrica && p.has('conhecimento') && !e.evento) p.delete('conhecimento');
+  if (perguntaDeRegra({ texto, modelo: '', entidades: e }, p)) return new Map([['conhecimento', 14]]);
   if (p.has('conhecimento') && !e.competencias.length && !e.trabalhador) for (const i of ['tributo', 'guias', 'movimentacao', 'rubrica', 'resumo'] as const) p.delete(i);
   return p;
 }
@@ -132,7 +177,7 @@ function decidir(leitura: Leitura): Interpretacao {
 
   // sem regra, sem nada reconhecido e parecido com conversa de fora: não arriscar
   // quem usa palavra da folha não está fora do assunto, ainda que não tenha sido entendido
-  const daFolha = /\b(folha|salario|evento|governo|e-?social|guia|arquivo|trabalhador|imposto|rubrica|verba|desligamento|admissao|empresa|desconto|liquido)\w*|\b(pag|atras|envi)\w+/.test(leitura.texto);
+  const daFolha = /\b(folha|salario|evento|governo|e-?social|guia|arquivo|trabalhador|imposto|rubrica|verba|desligamento|admissao|empresa|desconto|liquido|dependente|aprendiz|estagiari|socio|pro-?labore|hora|ferias|cargo|holerite|demonstrativo|contrato|vinculo|afastamento|receb|ganh|trabalh)\w*|\b(pag|atras|envi)\w+/.test(leitura.texto);
   if (!regras.size && !daFolha && (primeiro.i === 'fora_do_assunto' || (!temRecorte && primeiro.nota < 0.2))) {
     return { ...base, intencao: 'fora_do_assunto', pontuacao: 0, alternativas: [] };
   }

@@ -7,6 +7,7 @@ import { detalheTrabalhador, listarTrabalhadores } from '../../servicos/consulta
 import { auditarRubricasS1010 } from '../copiloto-dp.js';
 import { moduloAnaliseFolha } from '../analise-folha.js';
 import { compBr, type Contexto, type Pessoa } from './contexto.js';
+import { normalizar } from './texto.js';
 import type { Interpretacao } from './intencoes.js';
 import { brl, centavos, chamarFerramenta, comSelo, nomeDe, pl, somaCompleta, valor, type Resposta } from './resposta.js';
 import { rotaRelatorio, tributoDe } from './respostas-folha.js';
@@ -138,11 +139,37 @@ export function ficha(ctx: Contexto, it: Interpretacao): Resposta {
   };
 }
 
-export function listaTrabalhadores(ctx: Contexto, comp: string): Resposta {
-  const todos = listarTrabalhadores(ctx.arm.db, ctx.tab, ctx.empresa, comp);
+export function dependentes(ctx: Contexto, comp: string): Resposta {
+  const linhas = listarTrabalhadores(ctx.arm.db, ctx.tab, ctx.empresa, comp).map((t) => ({
+    nome: nomeDe(t.nome.v, t.cpf),
+    qtd: num(detalheTrabalhador(ctx.arm.db, ctx.tab, ctx.empresa, t.cpf).dependentesIrrf),
+  }));
+  const com = linhas.filter((x) => (x.qtd ?? 0) > 0);
+  const semDado = linhas.filter((x) => x.qtd == null).length;
+  return {
+    conclusao: com.length
+      ? `${pl(com.length, 'trabalhador tem', 'trabalhadores têm')} dependente para o imposto de renda: ${com.slice(0, 5).map((x) => `${x.nome} (${x.qtd})`).join(', ')}.`
+      : 'Nenhum trabalhador tem dependente para o imposto de renda nos arquivos importados.',
+    linhas: semDado ? [`Sem a informação [AUSENTE]: ${pl(semDado, 'trabalhador', 'trabalhadores')}.`] : undefined,
+    tabela: { colunas: ['Trabalhador', 'Dependentes [XML]'], linhas: com.length > 1 ? com.map((x) => [x.nome, String(x.qtd)]) : [] },
+    acoes: [{ rotulo: 'Ver trabalhadores', rota: '#/trabalhadores' }],
+    ferramentas: ['consultar_trabalhador'],
+    sugestoes: ['Quanto de IRRF nesta folha?', 'Quem ganha mais?'],
+  };
+}
+
+export function listaTrabalhadores(ctx: Contexto, comp: string, texto = ''): Resposta {
+  const base = listarTrabalhadores(ctx.arm.db, ctx.tab, ctx.empresa, comp);
+  // "quem são os aprendizes?": o que se pede é uma função que existe no cadastro
+  const raiz = (w: string) => w.replace(/(es|s)$/, '');
+  const termos = texto.split(' ').filter((w) => w.length >= 6 && !/^(trabalha|quant|quais|pessoa|empresa|folha)/.test(w)).map(raiz);
+  const daFuncao = termos.length ? base.filter((t) => normalizar(String(t.cargo ?? '')).split(' ').some((c) => termos.includes(raiz(c)))) : [];
+  const todos = daFuncao.length ? daFuncao : base;
   const naFolha = ctx.folha(comp).length;
   return {
-    conclusao: `Há ${pl(todos.length, 'trabalhador', 'trabalhadores')} na base, ${naFolha} com remuneração em ${compBr(comp)}.`,
+    conclusao: daFuncao.length
+      ? `${pl(daFuncao.length, 'trabalhador', 'trabalhadores')} de ${base.length} nessa função: ${daFuncao.slice(0, 5).map((t) => nomeDe(t.nome.v, t.cpf)).join(', ')}.`
+      : `Há ${pl(todos.length, 'trabalhador', 'trabalhadores')} na base, ${naFolha} com remuneração em ${compBr(comp)}.`,
     tabela: {
       colunas: ['Trabalhador', 'Matrícula', 'Situação', 'Líquido [CALC]'],
       linhas: todos.map((t) => [nomeDe(t.nome.v, t.cpf), t.matricula ?? '[AUSENTE]', String(t.situacao), t.liquido == null ? '[AUSENTE]' : brl(Number(t.liquido))]),
@@ -279,17 +306,19 @@ export async function movimentacao(ctx: Contexto, it: Interpretacao): Promise<Re
   const periodo = (m: Movimento) => `${motivoDe(m)}, ${m.fim ? `até ${dtBr(m.fim)}` : 'sem término informado'}`;
   if (!tipo || tipo === 'ferias') juntar(dados?.ferias.itens, 'Férias', periodo);
   if (!tipo || tipo === 'afastados' || tipo === 'ferias') juntar(tipo === 'ferias' ? [] : dados?.afastamentos.itens, 'Afastamento', periodo);
+  const soSalario = !!soUm && !tipo && /\b(salario|cargo)\b/.test(it.texto);
+  if (soSalario) linhas.length = 0;
   if (!tipo) juntar(dados?.alteracoesSalariais.itens, 'Alteração salarial', (m) => `de ${brl(m.salarioAnterior?.valor)} para ${brl(m.salarioNovo?.valor)}`);
 
   const filtradas = linhas.filter((x) => !soUm || x.cpf === soUm).sort((a, b) => b.data.localeCompare(a.data));
-  const rotulo = tipo ? { admitidos: 'admissão', desligados: 'desligamento', ferias: 'férias', afastados: 'afastamento' }[tipo] : 'movimentação';
+  const rotulo = soSalario ? 'alteração salarial' : tipo ? { admitidos: 'admissão', desligados: 'desligamento', ferias: 'férias', afastados: 'afastamento' }[tipo] : 'movimentação';
   const quando = periodos.length ? `em ${periodos.map(compBr).join(', ')}` : 'em todo o período importado';
   return {
     conclusao: !dados
       ? 'Não consegui listar a movimentação. Confira a tela de relatórios.'
       : filtradas.length
         ? `${pl(filtradas.length, 'registro', 'registros')} de ${rotulo} ${quando}: ${filtradas.slice(0, 3).map((x) => `${x.l[0]} (${x.l[2]})`).join(', ')}${filtradas.length > 3 ? ' e outros' : ''}.`
-        : `Não há ${rotulo} ${quando} nos arquivos importados.`,
+        : `Não há ${rotulo}${it.entidades.trabalhador ? ` de ${chamar(it.entidades.trabalhador)}` : ''} ${periodos.length ? `${quando} nos arquivos importados` : 'nos arquivos importados'}.`,
     tabela: { colunas: ['Trabalhador', 'Movimento', 'Data', 'Detalhe'], linhas: filtradas.map((x) => x.l) },
     acoes: [{ rotulo: 'Admissões e desligamentos', rota: '#/relatorios/admissoes_desligamentos' }, ...acoes],
     ferramentas: ['listar_movimentacao'],

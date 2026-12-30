@@ -44,7 +44,8 @@ const termosDeBusca = (p: string) =>
 
 /** Perguntas práticas ditas sem o vocabulário do verbete. */
 const REESCRITAS: Array<[RegExp, string]> = [
-  [/\b(errei|enviad\w+ errad\w+|enviei errad\w+|mandei errad\w+|arrumo|conserto|corrijo)\b/, 'retificar ou excluir evento enviado errado'],
+  [/\bcomo\b.*\b(retific|corrig|corrij|cancel|exclu|desfa)\w+/, 'retificar ou excluir evento enviado errado'],
+  [/\b(errei|enviad\w+ errad\w+|enviei errad\w+|mandei errad\w+|arrumo|conserto|corrijo|duas vezes|duplicad\w+)\b/, 'retificar ou excluir evento enviado errado'],
   [/\bordem\b|\bsequencia\b|\b(transmito|envio|mando|sobe|subo)\b.*\b(antes|primeiro)\b/, 'ordem de envio dos eventos'],
 ];
 
@@ -73,9 +74,11 @@ export async function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: s
     };
   }
   const busca = REESCRITAS.find(([re]) => re.test(it.texto))?.[1] ?? termosDeBusca(pergunta);
-  const achados = buscarConhecimento(codigo ? `${codigo} ${busca}` : busca, 5);
+  const comoConsertar = /\bcomo\b.*\b(retific|corrig|corrij|cancel|desfa)\w+/.test(it.texto);
+  const achados = buscarConhecimento(codigo && !comoConsertar ? `${codigo} ${busca}` : busca, codigo ? 40 : 5);
+  if (codigo) achados.push(...buscarConhecimento(codigo, 10).filter((v) => !achados.some((a) => a.id === v.id)));
   // com código na pergunta, um verbete de outro evento confundiria; rejeição só quando se pergunta por uma
-  const validos = achados.filter((v) => v.categoria !== 'rejeicao' && (!codigo || `${v.titulo} ${v.palavras.join(' ')}`.toUpperCase().includes(codigo)));
+  const validos = achados.filter((v) => v.categoria !== 'rejeicao' && (!codigo || comoConsertar || `${v.titulo} ${v.palavras.join(' ')}`.toUpperCase().includes(codigo)));
   const [melhor, ...resto] = validos;
   const evento = codigo ? Object.values(EVENTOS).find((e) => e.codigo === codigo) : undefined;
   const naBase = evento

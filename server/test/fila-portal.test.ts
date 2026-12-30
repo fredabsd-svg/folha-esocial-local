@@ -179,10 +179,10 @@ describe('prazo e janela fechada', () => {
     const fechar = vi.fn(async () => derrubar?.(Object.assign(new Error('x'), { name: 'AbortError' })));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const { ImportacaoPortal } = await import('../src/automacao/importacao-portal.js');
+      const { ImportacaoPortal, PRAZO_CONSULTA_MS } = await import('../src/automacao/importacao-portal.js');
       const consulta = new ImportacaoPortal(async () => ({ close: fechar }) as unknown as Browser);
       consulta.iniciar(arm, cfgTeste(), { empresa: EMPRESA, documento, inicio: '2025-01-01', fim: '2025-01-02', somenteConsulta: true }, id, () => {});
-      await vi.advanceTimersByTimeAsync(25 * 60_000 + 1);
+      await vi.advanceTimersByTimeAsync(PRAZO_CONSULTA_MS + 1);
       await consulta.aguardar();
       expect(consulta.status?.mensagem).toMatch(/40 minutos/);
     } finally {

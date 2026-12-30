@@ -48,7 +48,7 @@ export const COMUNS = new Set([
   'algum', 'alguma', 'nenhum', 'nenhuma', 'outro', 'outra', 'novo', 'nova', 'governo', 'esocial', 'portal', 'sistema', 'envio', 'enviar', 'retificar', 'excluir',
   'bate', 'batendo', 'sai', 'saiu', 'entrou', 'sairam', 'entraram', 'aconteceu', 'estranho', 'resolver', 'corrigir', 'arrumar', 'serve', 'significa', 'quer', 'dizer',
   'saude', 'raio', 'nota', 'prova', 'real', 'inss', 'fgts', 'irrf', 'darf', 'dctfweb', 'gfd', 'recibo', 'recibos', 'excel', 'pdf', 'whatsapp', 'email', 'contador',
-  'diferente', 'diferentes', 'aumentou', 'diminuiu', 'subiu', 'caiu', 'julgar', 'paguei', 'igual', 'conta', 'contra', 'cheque', 'holerites', 'decimo', 'terceiro', 'metade', 'soma', 'media', 'salarios', 'cargo',
+  'diferente', 'diferentes', 'aumentou', 'diminuiu', 'subiu', 'caiu', 'julgar', 'paguei', 'igual', 'conta', 'contra', 'cheque', 'holerites', 'decimo', 'terceiro', 'metade', 'soma', 'media', 'salarios', 'cargo', 'mundo', 'gente', 'pessoal',
 ]);
 
 const VOCAB = new Set([...DOMINIO, ...COMUNS, ...MESES_CURTOS]);
@@ -94,8 +94,8 @@ export function corrigir(texto: string, protegidas: ReadonlySet<string> = new Se
 }
 
 const SINONIMOS: Array<[RegExp, string]> = [
-  [/\b(mand(ad[oa]s?|ou|aram|amos) embora|demitid[oa]s?|demitiu|demitimos|demissao|demissoes|dispensad[oa]s?|desligad[oa]s?|desligamentos?|desligou|sairam|saiu da empresa)\b/g, 'desligamento'],
-  [/\b(admitid[oa]s?|admissao|admissoes|admitiu|contratad[oa]s?|contratou|contratacao|contratacoes|entraram|entrou na empresa)\b/g, 'admissao'],
+  [/\b(mand(ad[oa]s?|ou|aram|amos) embora|demitid[oa]s?|demitiu|demitimos|demissao|demissoes|dispensad[oa]s?|quem saiu|desligad[oa]s?|desligamentos?|desligou|sairam|saiu da empresa)\b/g, 'desligamento'],
+  [/\b(admitid[oa]s?|admissao|admissoes|admitiu|contratad[oa]s?|contratou|contratacao|contratacoes|entraram|entrou na empresa|quem entrou|foi registrad[oa]s?|registrei)\b/g, 'admissao'],
   [/\b(afastad[oa]s?|afastamentos?|licenca|atestados?)\b/g, 'afastamento'],
   [/\b(holerites?|contra[ -]?cheques?|demonstrativos?|olerite|recibos? de (pagamento|salario))\b|\brecibos?\b(?! de entrega)/g, 'demonstrativo'],
   [/\b(decimo[ -]terceiro( salario)?|13o( salario)?|13 salario|decimo)\b/g, '13salario'],

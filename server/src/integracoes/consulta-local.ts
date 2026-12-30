@@ -116,7 +116,7 @@ async function responder(ctx: Contexto, it: Interpretacao, pergunta: string): Pr
       case 'valor_trabalhador': return pessoas.valorTrabalhador(ctx, it, comp);
       case 'demonstrativo': return pessoas.demonstrativo(ctx, it, comp);
       case 'ficha_trabalhador': return pessoas.ficha(ctx, it);
-      case 'lista_trabalhadores': return pessoas.listaTrabalhadores(ctx, comp);
+      case 'lista_trabalhadores': return /\bdependentes?\b/.test(it.texto) ? pessoas.dependentes(ctx, comp) : pessoas.listaTrabalhadores(ctx, comp, it.texto);
       case 'ranking': return pessoas.ranking(ctx, it, comp);
       case 'movimentacao': return pessoas.movimentacao(ctx, it);
       case 'rubrica': return pessoas.consultaRubrica(ctx, it, comp);

@@ -87,7 +87,10 @@ function acharTrabalhador(ctx: Contexto, texto: string): { achado?: Pessoa; ambi
         palavras.push(exato ? parte : aprox!);
         if (!COMUNS.has(parte) && parte !== 'trabalhador' && parte !== 'trabalhadora') distintivo = true;
       }
-      return { p, pontos, palavras, ok: distintivo || casados >= 3 };
+      // "o trabalhador um": o último nome é palavra comum, mas vem colado ao tratamento
+      const ultimo = partes.at(-1);
+      const colado = !!ultimo && partes.length > 1 && new RegExp(`\\b${partes[0]} ${ultimo}\\b`).test(texto);
+      return { p, pontos, palavras, ok: distintivo || casados >= 3 || colado };
     })
     .filter((x) => x.ok)
     .sort((a, b) => b.pontos - a.pontos);
@@ -220,7 +223,7 @@ function acharRubrica(ctx: Contexto, texto: string): Rubrica | undefined {
 
 const RELATIVO = /\b(?:(?:o )?mes (?:anterior|passado)|o anterior|o passado)\b/g;
 const comparaComAnterior = (t: string) =>
-  /\bcompar|\bdiferenc|\bmudou\b|\bversus\b|\bvs\b|\bem relacao\b|\bvariacao\b|\b(aumentou|diminuiu|subiu|caiu|cresceu)\b/.test(t) && new RegExp(RELATIVO.source).test(t);
+  /\bcompar|\bdiferen(c|t)|\bmudou\b|\bversus\b|\bvs\b|\bem relacao\b|\bvariacao\b|\b(aumentou|diminuiu|subiu|caiu|cresceu)\b/.test(t) && new RegExp(RELATIVO.source).test(t);
 
 function mascarar(texto: string, nomes: Set<string>, e: Entidades): string {
   let t = texto

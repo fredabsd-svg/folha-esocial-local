@@ -308,14 +308,14 @@ describe('respostas conferidas em valor contra o domínio', () => {
   });
 });
 
+const na = async (pergunta: string) => {
+  const it = interpretarPergunta(arm, EMPRESA, tab, pergunta, '2026-08', [], '2026-12-30');
+  const r = await consultaLocal(arm, EMPRESA, tab, pergunta, '2026-08', [], '2026-12-30');
+  return { intencao: it.intencao, texto: r.resposta };
+};
+
 // Falhas vistas em uso, perguntadas com a competência 08/2026 selecionada.
 describe('perguntas que já falharam', () => {
-  const na = async (pergunta: string) => {
-    const it = interpretarPergunta(arm, EMPRESA, tab, pergunta, '2026-08', [], '2026-12-30');
-    const r = await consultaLocal(arm, EMPRESA, tab, pergunta, '2026-08', [], '2026-12-30');
-    return { intencao: it.intencao, texto: r.resposta };
-  };
-
   it.each(['to com medo de esquecer algum imposto, o que tenho que pagar?', 'quais são os prazos do mês'])('%s → guias e vencimentos', async (q) => {
     const r = await na(q);
     expect(r.intencao).toBe('guias');
@@ -526,4 +526,36 @@ describe('classificador por exemplos', () => {
     expect(primeira / ex.length).toBeGreaterThan(0.62);
     expect(duas / ex.length).toBeGreaterThan(0.76);
   }, 60_000);
+});
+
+describe('pergunta de regra x pergunta de dado', () => {
+  it.each([
+    'quando tenho que enviar a admissão?',
+    'como é calculado o inss?',
+    'o que acontece se eu fechar sem o s-1210?',
+    'terço de férias tem inss?',
+    'quantos dias de aviso tem direito?',
+    'como retifico um s-1200?',
+    'como cancelo uma rescisão enviada?',
+    'mandei o evento duas vezes',
+    'esqueci de enviar o s-1200 de um funcionário',
+  ])('%s → conhecimento', async (q) => {
+    const r = await na(q);
+    expect(r.intencao).toBe('conhecimento');
+    expect(r.texto).toMatch(/Fonte: /);
+  });
+  it.each([
+    ['quem entrou esse ano?', 'movimentacao', 'Aprendiz Sintético Quatro'],
+    ['quem são os aprendizes?', 'lista_trabalhadores', '1 trabalhador de 4'],
+    ['quem tem dependente?', 'lista_trabalhadores', 'Trabalhadora Sintética Dois (1)'],
+    ['tem gente sem receber?', 'pagamentos', 'sem S-1210'],
+    ['me dá o líquido de todo mundo', 'lista_trabalhadores', 'R$ 4.912,74'],
+    ['quando pago o darf?', 'guias', '18/09/2026'],
+    ['férias da Trabalhadora Sintética Dois', 'movimentacao', '06/07/2026'],
+    ['o que é rubrica 1010?', 'rubrica', 'Horas extras'],
+  ])('%s → %s', async (q, intencao, trecho) => {
+    const r = await na(q);
+    expect(r.intencao).toBe(intencao);
+    expect(r.texto).toContain(trecho);
+  });
 });
