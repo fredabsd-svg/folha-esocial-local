@@ -109,7 +109,7 @@ const CR_FALLBACK: Record<string, string> = {
 };
 
 /** Transferência, sucessão e mudança cadastral: não há rescisão nem verbas a pagar. */
-const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '13', '34', '36', '37', '43', '44']);
+export const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '13', '34', '36', '37', '43', '44']);
 
 function descreverCrSeguro(codigo: string): string {
   const limpo = codigo.trim();
