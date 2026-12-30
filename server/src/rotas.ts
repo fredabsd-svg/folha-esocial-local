@@ -242,6 +242,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if (tp === '1' && !/^[0-9A-Z]{12}\d{2}$/.test(doc)) throw new ErroHttp(400, 'CNPJ deve ter 14 posições (numérico ou alfanumérico).');
     if (tp === '2' && !/^\d{11}$/.test(doc)) throw new ErroHttp(400, 'CPF deve ter 11 dígitos.');
     const chave = chaveEmpregador(tp, doc)!;
+    if (portalWeb.status?.ativo && portalWeb.status.empresa === chave) exigirPortalLivre();
     const existe = db().prepare('SELECT id FROM empresas WHERE chave = ?').get(chave) as { id: number } | undefined;
     const vals = [texto(b.razaoSocial, 200) ?? null, texto(b.nomeFantasia, 200) ?? null, doc, texto(b.perfilAcesso, 60) ?? null, texto(b.autorizacaoObs) ?? null, texto(b.observacoes) ?? null];
     if (existe) {
@@ -267,6 +268,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if (!atual) throw new ErroHttp(404, 'Empresa não encontrada.');
     let doc = atual.documento_completo;
     if (b.documento !== undefined) {
+      if (portalWeb.status?.ativo && portalWeb.status.empresa === atual.chave) exigirPortalLivre();
       doc = String(b.documento).toUpperCase().replace(/[^0-9A-Z]/g, '');
       if (doc && chaveEmpregador(atual.tp_insc, doc) !== atual.chave) throw new ErroHttp(400, 'O documento informado não corresponde à inscrição desta empresa.');
     }
@@ -600,7 +602,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   // ---------------------------------------------------------------- obtenção pelo portal oficial
   app.get('/api/portal/automatico', async () => ({ consulta: portalWeb.status }));
   app.delete('/api/portal/automatico/:id', async (req) => {
-    if (portalWeb.status?.id !== (req.params as Q).id) throw new ErroHttp(404, 'Consulta não encontrada.');
+    if (!portalWeb.status?.ativo || portalWeb.status.id !== (req.params as Q).id) throw new ErroHttp(404, 'Consulta ativa não encontrada.');
     if (portalWeb.status?.fase === 'importando') throw new ErroHttp(409, 'A gravação dos eventos já começou.');
     await portalWeb.parar();
     return { consulta: portalWeb.status };
@@ -641,7 +643,11 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   app.get('/api/solicitacoes', async (req) => {
     const q = req.query as Q;
     const where = q.empresa ? 'WHERE emp_chave = ?' : '';
-    return db().prepare(`SELECT * FROM solicitacoes ${where} ORDER BY id DESC`).all(...(q.empresa ? [empresaValida(q.empresa)] : []));
+    return db().prepare(`SELECT s.*, i.importacao_id FROM solicitacoes s
+      LEFT JOIN (SELECT solicitacao_id, max(id) AS importacao_id FROM importacoes
+                 WHERE solicitacao_id IS NOT NULL AND status <> 'processando' GROUP BY solicitacao_id) i
+        ON i.solicitacao_id = s.id
+      ${where} ORDER BY s.id DESC`).all(...(q.empresa ? [empresaValida(q.empresa)] : []));
   });
 
   app.post('/api/solicitacoes', async (req) => {
@@ -656,35 +662,68 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const tipo = texto(b.tipoSolicitacao, 80);
     if (!perfil || !tipo) throw new ErroHttp(400, 'Informe o perfil de acesso e o tipo de solicitação.');
     const per = (v: unknown) => {
-      const s = texto(v, 10);
-      if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new ErroHttp(400, 'Datas no formato AAAA-MM-DD.');
-      return s ?? null;
+      if (v == null || v === '') return null;
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v))
+        throw new ErroHttp(400, 'Datas no formato AAAA-MM-DD.');
+      return v;
     };
-    const inicio = per(b.periodoInicio), fim = per(b.periodoFim);
+    const inicio = per(b.periodoInicio);
+    const fim = per(b.periodoFim);
     const automatico = b.automatico === true;
+    const retomarId = b.retomarId === undefined ? undefined : idValido(b.retomarId);
+    if (retomarId && (!automatico || b.somenteConsulta !== true))
+      throw new ErroHttp(400, 'A retomada permite apenas consultar o pedido existente.');
     if (automatico) {
       exigirPortalLivre();
-      const cadastro = db().prepare('SELECT documento_completo FROM empresas WHERE chave=?').get(empresa) as {documento_completo:string|null}|undefined;
+      const cadastro = db().prepare('SELECT documento_completo FROM empresas WHERE chave=?').get(empresa) as
+        { documento_completo: string | null } | undefined;
       if (!cadastro || doc !== (cadastro.documento_completo || empresa.split(':')[1]))
         throw new ErroHttp(400, 'O documento não corresponde ao cadastro atual.');
       if (tipo !== 'Todos os eventos entregues no período') throw new ErroHttp(400, 'Selecione todos os eventos entregues no período.');
-      try { validarDatas(inicio ?? '',fim ?? ''); }
-      catch (e) { throw new ErroHttp(400, (e as Error).message); }
+      if (b.somenteConsulta !== undefined && typeof b.somenteConsulta !== 'boolean')
+        throw new ErroHttp(400, 'Modo de consulta inválido.');
+      try {
+        validarDatas(inicio ?? '', fim ?? '');
+      } catch (e) {
+        throw new ErroHttp(400, (e as Error).message);
+      }
+      if (retomarId) {
+        const anterior = db().prepare(`SELECT status FROM solicitacoes
+          WHERE id=? AND emp_chave=? AND documento_confirmado=? AND tipo_solicitacao=? AND periodo_inicio=? AND periodo_fim=?`)
+          .get(retomarId, empresa, doc, tipo, inicio, fim) as { status: string } | undefined;
+        if (!anterior) throw new ErroHttp(409, 'Empresa, documento ou período diferente da solicitação original. Atualize o histórico.');
+        if (['importado', 'cancelado', 'expirado'].includes(anterior.status))
+          throw new ErroHttp(409, 'Esta solicitação foi encerrada. Atualize o histórico.');
+      } else {
+        const pendente = db().prepare(`SELECT id FROM solicitacoes WHERE emp_chave=? AND documento_confirmado=?
+          AND tipo_solicitacao=? AND periodo_inicio=? AND periodo_fim=? AND status IN ('a_confirmar','solicitado','disponivel')
+          ORDER BY id DESC LIMIT 1`).get(empresa, doc, tipo, inicio, fim) as { id: number } | undefined;
+        if (pendente) throw new ErroHttp(409, `O pedido nº ${pendente.id} já foi iniciado. Use Retomar no histórico ou atualize a situação se ele tiver expirado.`);
+      }
     }
-    const id = db()
-      .prepare(
+
+    // Uma retomada nunca cria outro registro nem libera o envio de um pedido.
+    let id: number;
+    if (retomarId) {
+      id = retomarId;
+      db().prepare('UPDATE solicitacoes SET atualizado_em=? WHERE id=?').run(agora(), id);
+      arm().auditar('solicitacao_retomada', `id=${id}`);
+    } else {
+      const cpf = tipo === 'Eventos de um trabalhador' ? texto(b.cpfTrabalhador, 14)?.replace(/\D/g, '') || null : null;
+      id = Number(db().prepare(
         `INSERT INTO solicitacoes (emp_chave, documento_confirmado, perfil, tipo_solicitacao, periodo_inicio, periodo_fim, cpf_trabalhador, status, observacao, confirmado_em, atualizado_em)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'aguardando_portal', ?, ?, ?)`,
-      )
-      .run(empresa, doc, perfil, tipo, inicio, fim, tipo === 'Eventos de um trabalhador' ? texto(b.cpfTrabalhador, 14)?.replace(/\D/g, '') || null : null, texto(b.observacao) ?? null, agora(), agora())
-      .lastInsertRowid;
-    arm().auditar('solicitacao_registrada', `id=${id}`);
-    if (automatico) {
-      const consulta = portalWeb.iniciar(arm(),cfg,{empresa,perfil,documento:doc,inicio:inicio!,fim:fim!,somenteConsulta:b.somenteConsulta === true},
-        Number(id), importacaoId => aposImportar([{empChave:empresa,importacaoId}]));
-      return { id:Number(id), consulta };
+      ).run(empresa, doc, perfil, tipo, inicio, fim, cpf, texto(b.observacao) ?? null, agora(), agora()).lastInsertRowid);
+      arm().auditar('solicitacao_registrada', `id=${id}`);
     }
-    return { id: Number(id) };
+    if (automatico) {
+      const consulta = portalWeb.iniciar(
+        arm(), cfg, { empresa, perfil, documento: doc, inicio: inicio!, fim: fim!, somenteConsulta: !!retomarId || b.somenteConsulta === true },
+        id, importacaoId => aposImportar([{ empChave: empresa, importacaoId }]),
+      );
+      return { id, consulta };
+    }
+    return { id };
   });
 
   app.put('/api/solicitacoes/:id', async (req) => {
@@ -692,7 +731,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     exigirPortalLivre(id);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const status = texto(b.status, 30);
-    const validos = ['aguardando_portal', 'solicitado', 'disponivel', 'baixado', 'importado', 'expirado', 'cancelado'];
+    const validos = ['aguardando_portal', 'a_confirmar', 'solicitado', 'disponivel', 'baixado', 'importado', 'expirado', 'cancelado'];
     if (status && !validos.includes(status)) throw new ErroHttp(400, 'Status inválido.');
     const res = db()
       .prepare('UPDATE solicitacoes SET status = coalesce(?, status), observacao = coalesce(?, observacao), atualizado_em = ? WHERE id = ?')

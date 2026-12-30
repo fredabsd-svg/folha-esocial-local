@@ -29,7 +29,16 @@ const browser = await chromium.launch({
   ...(process.env.TEST_CHROMIUM ? { executablePath: process.env.TEST_CHROMIUM } : { channel: 'msedge' }),
 });
 try {
-  for (const modo of ['novo', 'procurador', 'existente', 'retomar', 'sem-pedido', 'perfil-diferente']) {
+  for (const modo of [
+    'novo',
+    'procurador',
+    'existente',
+    'retomar',
+    'sem-pedido',
+    'perfil-diferente',
+    'assincrono',
+    'paginado',
+  ]) {
     let salvos = 0,
       baixados = 0,
       consultas = 0;
@@ -53,14 +62,22 @@ try {
         assert.equal(u.searchParams.get('perfil'), 'pj');
       }
       if (modo === 'perfil-diferente') body = body.replace('98.765.432', '11.111.111');
-      if (u.pathname === '/consulta') body += consulta;
+      if (u.pathname === '/consulta') {
+        body += consulta;
+        if (modo === 'assincrono')
+          body += `<div id="resposta"><p>Nenhum registro encontrado</p></div>
+          <script>document.querySelector('form').addEventListener('submit', e => { e.preventDefault();
+          const alerta = document.createElement('div'); alerta.className='alert'; alerta.textContent='Processando'; document.body.append(alerta);
+          setTimeout(() => document.querySelector('#resposta').innerHTML = ${JSON.stringify(resultado)}, 1200); });</script>`;
+      }
       if (u.pathname === '/resultado') {
         consultas++;
         body +=
           consulta +
-          (salvos || modo === 'procurador' || modo === 'existente' || modo === 'retomar'
+          (salvos || modo === 'procurador' || modo === 'existente' || modo === 'retomar' || modo === 'paginado'
             ? resultado
             : '<p>Nenhum registro encontrado</p>');
+        if (modo === 'paginado') body += '<nav class="pagination"><a href="?p=2">2</a></nav>';
       }
       if (u.pathname === '/solicitar') body += form;
       if (u.pathname === '/salvar') {
@@ -92,6 +109,7 @@ try {
         10 * 1024 * 1024,
       );
       if (modo === 'sem-pedido') await assert.rejects(tarefa, /Nenhum pedido/);
+      else if (modo === 'paginado') await assert.rejects(tarefa, /outras páginas/);
       else if (modo === 'perfil-diferente') {
         await assert.rejects(tarefa, /abort/i);
         assert.equal(consultas, 0);

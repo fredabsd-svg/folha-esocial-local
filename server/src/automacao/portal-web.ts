@@ -1,3 +1,4 @@
+import { erroPeriodoPortal } from '../compartilhado/periodo-portal.js';
 import type { Browser, Locator, Page } from 'playwright-core';
 import { setTimeout as pausa } from 'node:timers/promises';
 import { stat, readFile } from 'node:fs/promises';
@@ -20,19 +21,8 @@ const erroTela =
   'Não reconheci a tela do eSocial. Confira a empresa, o módulo Web Geral e as permissões de Download. Use a opção manual se o portal mudou.';
 
 export function validarDatas(inicio: string, fim: string, agora = Date.now()) {
-  const data = (s: string) => {
-    const n = Date.parse(s + 'T00:00:00Z');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !Number.isFinite(n) || new Date(n).toISOString().slice(0, 10) !== s)
-      throw new AvisoPortal('Informe as duas datas de entrega válidas.');
-    return n;
-  };
-  const dia = 86400000;
-  const de = data(inicio),
-    ate = data(fim);
-  if (de > ate || ate - de >= 185 * dia) throw new AvisoPortal('Escolha um intervalo de 1 a 185 dias.');
-  const limite = (Math.floor((agora - 3 * 3600000) / dia) - 2) * dia;
-  if (ate > limite)
-    throw new AvisoPortal('A última data de entrega permitida é ' + br(new Date(limite).toISOString().slice(0, 10)) + '.');
+  const erro = erroPeriodoPortal(inicio, fim, agora);
+  if (erro) throw new AvisoPortal(erro);
 }
 
 export function portalOficial(url: string) {
@@ -49,13 +39,13 @@ export function portalOficial(url: string) {
 // Só compara o empregador exibido no cabeçalho. Desconsidera documentos de
 // trabalhadores, do usuário conectado e do solicitante nas linhas de resultado.
 export function perfilCorreto(cabecalho: string, documento: string) {
-  const texto = normal(cabecalho).toUpperCase();
+  const texto = cabecalho.normalize('NFD').replace(/\p{M}/gu, '').toUpperCase().trim();
   const parte = texto.split(
-    /\b(?:EMPREGADOR(?:\s*\/\s*CONTRIBUINTE)?|REPRESENTADO|CONTRIBUINTE)(?:\s*\((?:CPF|CNPJ)\))?(?:\s*[:\-]\s*|\s+(?=\d))/,
+    /\b(?:EMPREGADOR(?:\s*\/\s*CONTRIBUINTE)?|REPRESENTADO|CONTRIBUINTE)(?:\s*\((?:CPF|CNPJ)\))?(?:\s*[:\-]\s*|[ \t]*\n[ \t]*|\s+(?=\d))/,
   );
   const alvo = (parte.length > 1 ? parte.at(-1)! : texto).split(/\b(?:USUARIO|PROCURADOR|RESPONSAVEL|TITULAR)\s*[:\-]/)[0];
   const cnpjs = alvo.match(/\b[A-Z0-9]{2}\.?[A-Z0-9]{3}\.?[A-Z0-9]{3}\/?[A-Z0-9]{4}-?\d{2}\b/g) ?? [];
-  if (documento.length === 11 && (parte.length === 1 || cnpjs.length)) return false;
+  if (parte.length !== 2 || (documento.length === 11 && cnpjs.length)) return false;
   const docs = documento.length === 11 ? (alvo.match(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g) ?? []) : cnpjs;
   const unicos = new Set(docs.map((x) => x.replace(/[./-]/g, '')));
   return unicos.size === 1 && [...unicos][0].slice(0, documento.length) === documento;
@@ -70,7 +60,14 @@ function menu(p: Page) {
 async function perfil(p: Page, pedido: PedidoWeb) {
   if (!portalOficial(p.url()) || !(await menu(p).isVisible())) return false;
   const topo = await p.locator('body').evaluate((body) => {
-    const itens = [...body.querySelectorAll<HTMLElement>('header,#cabecalho,.cabecalho,[role="banner"],.dados-empregador')];
+    const dados = [...body.querySelectorAll<HTMLElement>('.dados-empregador')].filter((e) => e.getClientRects().length);
+    if (dados.length === 1) {
+      const texto = dados[0].innerText;
+      return /empregador|contribuinte|representado/i.test(texto) ? texto : 'Empregador: ' + texto;
+    }
+    if (dados.length > 1) return '';
+    const cabecalhos = 'header,#cabecalho,.cabecalho,[role="banner"]';
+    const itens = [...body.querySelectorAll<HTMLElement>(cabecalhos)].filter((e) => !e.parentElement?.closest(cabecalhos));
     const t = itens
       .filter((e) => e.getClientRects().length)
       .map((e) => e.innerText)
@@ -95,14 +92,12 @@ async function navegar(p: Page, pedido: PedidoWeb, destino: 'Consulta' | 'Solici
     .locator('xpath=ancestor::li[1]')
     .locator('a,button')
     .filter({ hasText: new RegExp('^\\s*' + destino + '\\s*$', 'i') });
-  const alternativa = p
-    .locator('a:visible,button:visible')
-    .filter({
-      hasText:
-        destino === 'Consulta'
-          ? /^\s*(Consulta|Consultar Solicitações|Painel de Download)\s*$/i
-          : /^\s*(Nova )?Solicitação\s*$/i,
-    });
+  const alternativa = p.locator('a:visible,button:visible').filter({
+    hasText:
+      destino === 'Consulta'
+        ? /^\s*(Consulta|Consultar Solicitações|Painel de Download)\s*$/i
+        : /^\s*(Nova )?Solicitação\s*$/i,
+  });
   await raiz.hover();
   if (!(await link.first().isVisible()) && !(await alternativa.first().isVisible())) await raiz.click();
   const item = (await link.first().isVisible()) ? link : alternativa;
@@ -134,7 +129,8 @@ async function preencherData(p: Page, inicial: boolean, iso: string) {
         : 'input[id*="DataFi" i]:visible,input[id*="DataEntregaFi" i]:visible,input[name*="DtFim" i]:visible',
     );
   if (!(await campo.count())) campo = p.locator('label').filter({ hasText: rotulo }).locator('..').locator('input:visible');
-  await campo.waitFor({ state: 'visible' });
+  await campo.first().waitFor({ state: 'visible' });
+  if ((await campo.count()) !== 1) throw new AvisoPortal('Campos de data ambíguos. Nenhum pedido enviado.');
   if ((await campo.getAttribute('type')) === 'date') await campo.fill(iso);
   else {
     await campo.fill('');
@@ -145,6 +141,7 @@ async function preencherData(p: Page, inicial: boolean, iso: string) {
   return campo;
 }
 async function solicitar(p: Page, pedido: PedidoWeb, progresso: Progresso) {
+  validarDatas(pedido.inicio, pedido.fim);
   await navegar(p, pedido, 'Solicitação');
   const tipo = await selecionar(p, /^\s*Todos os eventos entregues (?:em (?:um )?(?:determinado )?|no )per[ií]odo\s*$/i);
   const de = await preencherData(p, true, pedido.inicio);
@@ -177,7 +174,12 @@ export function classificarLinhas(linhas: string[][], pedido: PedidoWeb) {
   for (const [i, cols] of linhas.entries()) {
     if (cols.length === 1 && /nenhum|sem registros/i.test(cols[0])) continue;
     if (cols.length < 7) throw new AvisoPortal(erroTela);
-    if (!periodo.test(normal(cols[2]))) continue;
+    const tipo = normal(cols[2]);
+    if (!periodo.test(tipo)) {
+      if (!tipo || /entregues|periodo/.test(tipo))
+        throw new AvisoPortal('Filtro de período não reconhecido. Confira os pedidos no eSocial.');
+      continue;
+    }
     const situacao = normal(cols[4]);
     if (/expirad|cancelad|excedido|nenhum evento|sem eventos|erro/.test(situacao)) {
       if (
@@ -210,9 +212,61 @@ export function classificarLinhas(linhas: string[][], pedido: PedidoWeb) {
 
 async function consultar(p: Page, pedido: PedidoWeb) {
   await navegar(p, pedido, 'Consulta');
-  await selecionar(p, /Todas as solicitações registradas/i);
+  const filtro = await selecionar(p, /^\s*Todas as solicitações registradas\s*$/i);
   await conferir(p, pedido);
-  await botao(p, /^Consultar$/i).click();
+  const consultarBotao = botao(p, /^Consultar$/i).and(p.locator(':visible'));
+  if (
+    (await consultarBotao.count()) !== 1 ||
+    !(await consultarBotao.isEnabled()) ||
+    (await filtro.campo.inputValue()) !== filtro.valor
+  )
+    throw new AvisoPortal(erroTela);
+  // O painel pode manter o resultado anterior enquanto uma consulta AJAX está em andamento.
+  // Só aceitamos uma nova página ou alteração na própria região de resultados.
+  type Observacao = Window & { __folhaPainel?: { atualizado: boolean; observer: MutationObserver } };
+  await p.evaluate(() => {
+    const w = window as Observacao;
+    const resultado = (node: Node) => {
+      const el = node instanceof Element ? node : node.parentElement;
+      if (!el) return false;
+      const tabela = el.closest('table') ?? el.querySelector('table');
+      const cab = tabela?.querySelector('tr')?.textContent ?? '';
+      if (/tipo da solicita[çc][ãa]o/i.test(cab) && /detalhamento/i.test(cab) && tabela?.querySelector('tbody td'))
+        return true;
+      return /nenhum(?:a)? (?:registro|solicitação|resultado) (?:foi )?(?:encontrad[oa]|registrad[oa])|não (?:há|existem) solicitações/i.test(
+        node.textContent ?? '',
+      );
+    };
+    const observer = new MutationObserver((mudancas) => {
+      if (mudancas.some((m) => (m.type === 'characterData' ? resultado(m.target) : [...m.addedNodes].some(resultado)))) {
+        if (w.__folhaPainel) w.__folhaPainel.atualizado = true;
+        observer.disconnect();
+      }
+    });
+    w.__folhaPainel = { atualizado: false, observer };
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  try {
+    await consultarBotao.click();
+    // Uma navegação completa descarta o observador da página anterior.
+    await p.waitForFunction(() => (window as Observacao).__folhaPainel?.atualizado !== false, null, { timeout: 12000 });
+    await p.waitForLoadState('domcontentloaded');
+    await p.locator('[aria-busy="true"]:visible,.loading:visible').first().waitFor({ state: 'hidden' });
+  } catch {
+    throw new AvisoPortal(
+      'Não foi possível confirmar a atualização do painel. Retome a consulta antes de enviar outro pedido.',
+    );
+  } finally {
+    await p
+      .evaluate(() => {
+        const w = window as Observacao;
+        w.__folhaPainel?.observer.disconnect();
+        delete w.__folhaPainel;
+      })
+      .catch(() => {});
+  }
+  if (await p.locator('.alert-danger:visible,.validation-summary-errors:visible,.mensagem-erro:visible').count())
+    throw new AvisoPortal('O eSocial indicou erro ao consultar os pedidos. Confira o perfil e as permissões.');
   const tabela = p
     .locator('table:visible')
     .filter({ hasText: /Tipo da Solicita[çc][ãa]o/i })
@@ -224,6 +278,9 @@ async function consultar(p: Page, pedido: PedidoWeb) {
     .first();
   await tabela.or(vazio).first().waitFor({ state: 'visible' });
   await conferir(p, pedido);
+  if ((await tabela.count()) > 1) throw new AvisoPortal(erroTela);
+  if (await p.locator('.pagination a:visible, a[rel=next]:visible').count())
+    throw new AvisoPortal('Há outras páginas de pedidos. Confira o painel antes de criar outra solicitação.');
   if (!(await tabela.count()) && (await vazio.isVisible())) return null;
   const linhas = tabela.locator('tbody tr').filter({ has: p.locator('td') });
   const cab = await tabela.locator('tr').first().locator('th,td').allInnerTexts();
@@ -239,8 +296,6 @@ async function consultar(p: Page, pedido: PedidoWeb) {
   );
   if (!itens.length && !(await vazio.isVisible())) throw new AvisoPortal(erroTela);
   const resultado = classificarLinhas(itens, pedido);
-  if (!resultado && (await p.locator('.pagination a:visible, a[rel=next]:visible').count()))
-    throw new AvisoPortal('Há outras páginas de pedidos. Confira o painel antes de criar outra solicitação.');
   if (!resultado) return null;
   return { linha: linhas.nth(resultado.i), disponivel: resultado.disponivel };
 }
@@ -381,7 +436,14 @@ export async function executarPortal(
     if (!encontrado && pedido.somenteConsulta)
       throw new AvisoPortal('Nenhum pedido disponível para esse período. Nenhuma nova solicitação foi enviada.');
     if (tentativa === 10) break;
-    progresso('aguardando', 'Aguardando o ZIP. Nova consulta em um minuto. Você também pode parar e retomar mais tarde.');
+    if (encontrado) {
+      progresso('aguardando', 'Pedido localizado. Nova consulta em um minuto. Você também pode parar e retomar mais tarde.');
+    } else {
+      progresso(
+        'consulta',
+        'O envio ainda não apareceu no painel. Vou conferir novamente em um minuto, sem repetir o pedido.',
+      );
+    }
     await pausa(60000, undefined, { signal: encerrado });
   }
   throw new AvisoPortal('O ZIP ainda não foi localizado. Retome a consulta mais tarde sem repetir o pedido.');

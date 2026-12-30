@@ -41,6 +41,8 @@ describe('eSocial Download após autenticação manual', () => {
     expect(perfilCorreto(cab, '12345678900')).toBe(false);
     expect(perfilCorreto('Empregador: 123.456.789-00', '12345678900')).toBe(true);
     expect(perfilCorreto('Usuário: 123.456.789-00', '12345678900')).toBe(false);
+    expect(perfilCorreto('Procurador: 98.765.432/0001-98', pedido.documento)).toBe(false);
+    expect(perfilCorreto('Empregador\nTeste 98.765.432/0001-98', pedido.documento)).toBe(true);
     expect(perfilCorreto(cab + ' 11.111.111/0001-11', pedido.documento)).toBe(false);
   });
   it('considera dias inclusivos, data válida e a virada de dia de Brasília', () => {
