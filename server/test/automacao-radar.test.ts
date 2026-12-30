@@ -15,7 +15,7 @@ import { LIMITES_ZIP_PADRAO } from '../src/xml/zip.js';
 import { armComDemo, EMPRESA } from './apoio.js';
 
 // Sem rede: o serviço do eSocial é substituído para conferir o que o agente faz com a resposta.
-const ws = vi.hoisted(() => ({ consultas: 0 }));
+const ws = vi.hoisted(() => ({ consultas: 0, ok: false, restantes: 8 }));
 vi.mock('../src/integracoes/cofre.js', async (original) => ({
   ...(await original<typeof import('../src/integracoes/cofre.js')>()),
   lerCertificadoCofre: async () => ({ apelido: 'teste', titular: 'Teste', validoAte: '2999-01-01' }),
@@ -23,10 +23,13 @@ vi.mock('../src/integracoes/cofre.js', async (original) => ({
 vi.mock('../src/integracoes/esocial-ws.js', async (original) => ({
   ...(await original<typeof import('../src/integracoes/esocial-ws.js')>()),
   verificarJanelaFechamentoEsocial: () => ({ bloqueado: false, diaBrt: 15 }),
+  obterStatusCotaEsocial: () => ({ usadas: 8 - ws.restantes, limiteDefensivo: 8, restantes: ws.restantes }),
   sincronizarEmpresaEsocial: async () => {
     ws.consultas++;
+    // Depois da consulta da empresa, a cota do dia acaba.
+    if (ws.ok) ws.restantes = 0;
     return {
-      ok: false,
+      ok: ws.ok,
       ambiente: 'producao',
       modo: 'empresa_nova',
       consultados: 3,
@@ -34,7 +37,7 @@ vi.mock('../src/integracoes/esocial-ws.js', async (original) => ({
       baixados: 0,
       novosImportados: 0,
       etapas: [],
-      erros: ['consulta recusada'],
+      erros: ws.ok ? [] : ['consulta recusada'],
     };
   },
 }));
@@ -157,6 +160,25 @@ describe('Receber empresa nova', () => {
       expect(cota.n).toBe(0);
       expect(wf.resultado?.mensagemCobranca).not.toContain('nota');
     } finally {
+      arm.fechar();
+    }
+  });
+
+  it('sem cota, para de consultar e diz quantos trabalhadores ficaram de fora', async () => {
+    const { arm } = await armComDemo();
+    Object.assign(ws, { consultas: 0, ok: true, restantes: 8 });
+    try {
+      const wf = await executarAssuncaoEmpresa(arm, tab, {
+        empresa: EMPRESA,
+        cpfsManuais: ['52998224725', '11144477735'],
+        sincronizarA1: true,
+      });
+      const etapa = wf.etapas.find((e) => e.id === 'sincronizacao_a1')!;
+      expect(ws.consultas).toBe(1);
+      expect(etapa.status).toBe('aviso');
+      expect(etapa.detalhe).toContain('2 trabalhador(es) ficaram para outro dia');
+    } finally {
+      Object.assign(ws, { ok: false, restantes: 8 });
       arm.fechar();
     }
   });
