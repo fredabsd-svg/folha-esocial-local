@@ -32,7 +32,7 @@ import {
 } from '../dominio/cadastros.js';
 import { type EvCarregado, num, va, vc, vm, vx, vxOuComp } from '../dominio/dados.js';
 import { type Demonstrativo, dtBr, fmt, montarFolha, type TrabalhadorFolha } from '../dominio/folha.js';
-import { COD_CATEG, descrever, MTV_DESLIG, NAT_FERIAS } from '../esocial/catalogo.js';
+import { COD_CATEG, descrever, MTV_DESLIG, MULTA_FGTS_POR_MOTIVO, NAT_FERIAS } from '../esocial/catalogo.js';
 import { desc, txt, um } from '../xml/arvore.js';
 import { col, competenciaBr, contarPendencias, type Contexto, documentoBase, exigir, linha, mascararCpf } from './base.js';
 
@@ -251,21 +251,23 @@ interface RegraMotivo {
   aviso: 'proporcional' | 'metade' | 'nao';
   decimo: number; // fração devida
   ferias: number;
-  multa: number | null;
+  multa?: number;
   obs?: string;
 }
 
 /** RESC_VERBAS_POR_MOTIVO v1 — verbas devidas por motivo (conferência de prévia). */
-const REGRAS_MOTIVO: Record<string, RegraMotivo> = {
-  '01': { aviso: 'nao', decimo: 0, ferias: 0, multa: null, obs: 'Justa causa: sem aviso, 13º e férias proporcionais (CLT art. 146, parágrafo único; Súmula 171 TST).' },
-  '02': { aviso: 'proporcional', decimo: 1, ferias: 1, multa: 0.4 },
-  '03': { aviso: 'nao', decimo: 1, ferias: 1, multa: 0.4, obs: 'Indenização do art. 479 da CLT não é calculada automaticamente.' },
-  '04': { aviso: 'nao', decimo: 1, ferias: 1, multa: null, obs: 'Eventual indenização do art. 480 da CLT não é calculada automaticamente.' },
-  '05': { aviso: 'metade', decimo: 0.5, ferias: 0.5, multa: 0.2, obs: 'Culpa recíproca: 50% do aviso, 13º e férias proporcionais (Súmula 14 TST).' },
-  '06': { aviso: 'nao', decimo: 1, ferias: 1, multa: null },
-  '07': { aviso: 'nao', decimo: 1, ferias: 1, multa: null, obs: 'Pedido de demissão: aviso trabalhado ou descontado do empregado (não calculado).' },
-  '10': { aviso: 'nao', decimo: 1, ferias: 1, multa: null },
-  '33': { aviso: 'metade', decimo: 1, ferias: 1, multa: 0.2, obs: 'Acordo (art. 484-A): aviso indenizado e multa do FGTS pela metade.' },
+const REGRAS_MOTIVO: Record<string, Omit<RegraMotivo, 'multa'>> = {
+  '01': { aviso: 'nao', decimo: 0, ferias: 0, obs: 'Justa causa: sem aviso, 13º e férias proporcionais (CLT art. 146, parágrafo único; Súmula 171 TST).' },
+  '02': { aviso: 'proporcional', decimo: 1, ferias: 1 },
+  '03': { aviso: 'nao', decimo: 1, ferias: 1, obs: 'Indenização do art. 479 da CLT não é calculada automaticamente.' },
+  '04': { aviso: 'nao', decimo: 1, ferias: 1, obs: 'Eventual indenização do art. 480 da CLT não é calculada automaticamente.' },
+  '05': { aviso: 'metade', decimo: 0.5, ferias: 0.5, obs: 'Culpa recíproca: 50% do aviso, 13º e férias proporcionais (Súmula 14 TST).' },
+  '06': { aviso: 'nao', decimo: 1, ferias: 1 },
+  '07': { aviso: 'nao', decimo: 1, ferias: 1, obs: 'Pedido de demissão: aviso trabalhado ou descontado do empregado (não calculado).' },
+  '10': { aviso: 'nao', decimo: 1, ferias: 1 },
+  '17': { aviso: 'proporcional', decimo: 1, ferias: 1, obs: 'Rescisão indireta (CLT, art. 483): verbas como na dispensa sem justa causa (art. 487, § 4º).' },
+  '27': { aviso: 'nao', decimo: 1, ferias: 1, obs: 'Força maior: multa de 20% quando reconhecida pela Justiça do Trabalho; aviso prévio e indenização do art. 502 da CLT não são calculados, confira.' },
+  '33': { aviso: 'metade', decimo: 1, ferias: 1, obs: 'Acordo (art. 484-A): aviso indenizado e multa do FGTS pela metade.' },
 };
 
 function refRegra(regra: string, formula: string, parametros?: RefCalculo['parametros'], incompleto?: string[]): RefCalculo {
@@ -375,7 +377,7 @@ export function relatorioRescisao(cx: Contexto): Documento {
     }
 
     // ---- memória de cálculo
-    const regra = ehTsve ? undefined : REGRAS_MOTIVO[mtv];
+    const regra: RegraMotivo | undefined = ehTsve || !REGRAS_MOTIVO[mtv] ? undefined : { ...REGRAS_MOTIVO[mtv], multa: MULTA_FGTS_POR_MOTIVO[mtv] };
     const linhas: Linha[] = [];
     const itens = dms.flatMap((x) => x.itens);
     const somaNat = (nats: string[]) => {
@@ -522,12 +524,21 @@ export function relatorioRescisao(cx: Contexto): Documento {
           }
         }
         addLinha('Avos de 13º salário', av, null, obsAvos13, 'inteiro');
-        const r = proporcional(remuneracao!, av.valor! * regra.decimo, false, 'DECIMO_PROPORCIONAL', '13º proporcional');
-        if (num(medias) !== null) {
-          r.ref.incompleto = r.ref.incompleto?.filter(m => !m.startsWith('Médias de verbas variáveis'));
-          r.ref.parametros = { ...r.ref.parametros, medias: num(medias) };
+        const decimo = (avos: number, titulo: string) => {
+          const r = proporcional(remuneracao!, avos * regra.decimo, false, 'DECIMO_PROPORCIONAL', titulo);
+          if (num(medias) !== null) {
+            r.ref.incompleto = r.ref.incompleto?.filter(m => !m.startsWith('Médias de verbas variáveis'));
+            r.ref.parametros = { ...r.ref.parametros, medias: num(medias) };
+          }
+          return r;
+        };
+        // Tabela 03: 6001 é o 13º do aviso indenizado; 5001/6002, o 13º do período trabalhado.
+        const xmlAviso = somaNat(['6001']);
+        const avosTrabalhados = xmlAviso ? (avos13(inicio, dtDeslig, ano).valor ?? 0) : av.valor!;
+        addLinha('13º salário proporcional', decimo(avosTrabalhados, '13º proporcional'), somaNat(['5001', '6002']), 'Comparado com rubricas de natureza 5001/6002; adiantamentos de 13º não são deduzidos');
+        if (xmlAviso) {
+          addLinha('13º sobre aviso prévio indenizado', decimo(Math.max(0, av.valor! - avosTrabalhados), '13º sobre aviso indenizado'), xmlAviso, 'Comparado com rubricas de natureza 6001');
         }
-        addLinha('13º salário proporcional', r, somaNat(['5001', '6001']), 'Comparado com rubricas de natureza 5001/6001; adiantamentos de 13º não são deduzidos');
       } else addLinha('13º salário proporcional', null, null, regra.obs);
 
       // férias
