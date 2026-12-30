@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Node.js 20 | 22 | 24" src="https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933?logo=node.js&logoColor=white">
+  <img alt="Node.js 20 | 22 | 24 | 26" src="https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024%20%7C%2026-339933?logo=node.js&logoColor=white">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white">
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black">
   <img alt="Leiaute eSocial S-1.3" src="https://img.shields.io/badge/eSocial-leiaute%20S--1.3-1d3b8b">
@@ -124,7 +124,7 @@ flowchart LR
 | Item | Detalhe |
 |---|---|
 | Sistema | Windows 10 ou 11 (também funciona em macOS e Linux) |
-| Node.js | Versão LTS **20 (≥ 20.19), 22 ou 24** — baixe em <https://nodejs.org> |
+| Node.js | Versão LTS **20 (≥ 20.19), 22, 24 ou 26** — baixe em <https://nodejs.org> |
 | Internet | Só na instalação, para baixar as dependências |
 | Docker / Visual Studio | **Não são necessários** |
 
@@ -422,7 +422,7 @@ Os testes usam **apenas dados sintéticos** e cobrem:
 | "Não foi possível abrir o banco…" | Caminho de dados longo demais ou sem permissão: use `FOLHA_DADOS_DIR` com caminho curto |
 | Os dados não abrem em outro usuário do Windows | A chave é protegida por usuário (DPAPI). Gere um backup `.folhabak` e restaure no novo usuário |
 | Porta ocupada | Defina `FOLHA_PORTA` |
-| Erro ao instalar o SQLite cifrado | Use Node.js 20, 22 ou 24 (há binário pré-compilado para essas versões) |
+| Erro ao instalar o SQLite cifrado | Use Node.js 20, 22, 24 ou 26 (há binário pré-compilado para essas versões) |
 | O navegador não abriu | Acesse manualmente <http://127.0.0.1:5178> |
 
 ## ❓ Perguntas frequentes
