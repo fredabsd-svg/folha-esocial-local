@@ -37,6 +37,7 @@ import { excluirImportacao, importarArquivo, registrarEmpresasDetectadas } from 
 import { extrairCertificadoPfx } from './integracoes/certificado.js';
 import {
   lerIaCofre,
+  MAX_TOKENS_PADRAO,
   obterCertificadoPublico,
   obterIaPublica,
   removerCertificadoCofre,
@@ -1154,7 +1155,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       temperatura = n;
     }
 
-    let maxTokens = 2048;
+    let maxTokens = MAX_TOKENS_PADRAO;
     if (b.maxTokens !== undefined && b.maxTokens !== null && b.maxTokens !== '') {
       const n = Number(b.maxTokens);
       if (!Number.isSafeInteger(n) || n < 64 || n > 128000) {
@@ -1226,15 +1227,10 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       if (!cfgIa) throw new ErroHttp(400, 'Configure um provedor antes de listar os modelos.');
     }
     try {
-      const lista: unknown = await listarModelosIa(cfgIa);
-      const modelos = (Array.isArray(lista) ? lista : [])
-        .map((m) => (typeof m === 'string' ? m : String((m as { id?: unknown } | null)?.id ?? '')))
-        .filter(Boolean);
+      const modelos = await listarModelosIa(cfgIa);
       return { modelos: [...new Set(modelos)].sort().slice(0, 500) };
     } catch (e) {
-      let msg = (e as Error).message || 'Não foi possível listar os modelos.';
-      if (cfgIa.chaveApi.length >= 6) msg = msg.split(cfgIa.chaveApi).join('[CHAVE_OCULTADA]');
-      throw new ErroHttp(400, msg.slice(0, 600));
+      throw new ErroHttp(400, (e as Error).message || 'Não foi possível listar os modelos.');
     }
   });
 

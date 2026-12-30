@@ -122,6 +122,19 @@ describe('POST /api/copiloto/chat/stream', () => {
   });
 });
 
+describe('configuração do conector', () => {
+  it('lista os modelos do formulário sem exigir o modelo e usa o limite padrão ao salvar sem informar', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ id: 'b' }, { id: 'a' }] })));
+    const conector = { provedor: 'openai_compat', baseUrl: 'http://127.0.0.1:9/v1', presetId: 'custom' };
+    const lista = await app.inject({ url: '/api/copiloto/modelos', method: 'POST', headers, payload: conector });
+    vi.unstubAllGlobals();
+    expect(lista.json()).toEqual({ modelos: ['a', 'b'] });
+    const salvo = await app.inject({ url: '/api/copiloto/config', method: 'PUT', headers, payload: { ...conector, modelo: 'a' } });
+    expect(salvo.json().maxTokens).toBe(8192);
+    await app.inject({ url: '/api/copiloto/config', method: 'DELETE', headers });
+  });
+});
+
 describe('conversas', () => {
   it('busca pelo conteúdo sem diferenciar acentos e permite renomear', async () => {
     motor.agir = async () => 'A rescisão do contrato está completa.';
