@@ -8,6 +8,7 @@
  * - `anthropic`: Anthropic Messages API (`anthropic-version: 2023-06-01`)
  */
 import type { ConfigIaCofre, TipoProvedorIa } from './cofre.js';
+import type { FerramentaIa } from './ferramentas-base.js';
 
 export interface PresetIa {
   id: string;
@@ -128,11 +129,7 @@ export const PRESETS_IA: PresetIa[] = [
   },
 ];
 
-export interface FerramentaIa {
-  nome: string;
-  descricao: string;
-  parametros: Record<string, unknown>;
-}
+export type { FerramentaIa } from './ferramentas-base.js';
 
 export interface MensagemChat {
   role: 'user' | 'assistant';
