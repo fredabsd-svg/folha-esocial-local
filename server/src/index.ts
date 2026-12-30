@@ -73,11 +73,16 @@ async function principal() {
       for (const a of arquivos) {
         if (encerrando) break;
         if (a.jaImportado || (c.ativadoEm && a.modificadoEm < c.ativadoEm)) continue;
-        const exec = await comLockArquivoPasta(estado.arm, a.nome, async () => {
-          const dados = await lerArquivoDaPasta(estado.arm, a.nome, cfg.maxUploadBytes);
-          await importarArquivo(estado.arm, cfg, { nomeArquivo: a.nome, dados, origem: 'pasta_monitorada' });
-        });
-        if (exec.executado) importou = true;
+        try {
+          const exec = await comLockArquivoPasta(estado.arm, a.nome, async () => {
+            const dados = await lerArquivoDaPasta(estado.arm, a.nome, cfg.maxUploadBytes);
+            await importarArquivo(estado.arm, cfg, { nomeArquivo: a.nome, dados, origem: 'pasta_monitorada' });
+          });
+          if (exec.executado) importou = true;
+        } catch (e) {
+          // Um arquivo com problema não pode impedir a importação dos demais.
+          log.aviso('Falha ao importar um arquivo da pasta monitorada', { erro: (e as Error).message.slice(0, 100) });
+        }
       }
       if (importou && !encerrando) await validarPendentes(estado.arm);
     } catch (e) {

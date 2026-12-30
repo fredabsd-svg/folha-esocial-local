@@ -283,16 +283,18 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       doc = String(b.documento).toUpperCase().replace(/[^0-9A-Z]/g, '');
       if (doc && chaveEmpregador(atual.tp_insc, doc) !== atual.chave) throw new ErroHttp(400, 'O documento informado não corresponde à inscrição desta empresa.');
     }
+    // Campo omitido mantém o valor; campo enviado em branco foi apagado pela pessoa.
+    const campo = (v: unknown, anterior: string | null, max?: number) => (v === undefined ? anterior : texto(v, max) || null);
     db().prepare(
       `UPDATE empresas SET razao_social = ?, nome_fantasia = ?, documento_completo = ?, perfil_acesso = ?, autorizacao_obs = ?, observacoes = ?,
          origem_cadastro = 'cadastrada', atualizado_em = ? WHERE id = ?`,
     ).run(
-      texto(b.razaoSocial, 200) ?? atual.razao_social,
-      texto(b.nomeFantasia, 200) ?? atual.nome_fantasia,
+      campo(b.razaoSocial, atual.razao_social, 200),
+      campo(b.nomeFantasia, atual.nome_fantasia, 200),
       doc || null,
-      texto(b.perfilAcesso, 60) ?? atual.perfil_acesso,
-      texto(b.autorizacaoObs) ?? atual.autorizacao_obs,
-      texto(b.observacoes) ?? atual.observacoes,
+      campo(b.perfilAcesso, atual.perfil_acesso, 60),
+      campo(b.autorizacaoObs, atual.autorizacao_obs),
+      campo(b.observacoes, atual.observacoes),
       agora(),
       id,
     );
