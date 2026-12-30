@@ -3,7 +3,9 @@
  * e Monitor "O que subiu para o eSocial".
  *
  * Implementa:
- * - Consultas de identificadores (Empregador, Tabelas e Trabalhador)
+ * - Consultas de identificadores (Empregador, Tabelas e Trabalhador), 50 por resposta,
+ *   com continuação a partir de `dhUltimoEvtRetornado`
+ * - Retomada: identificadores já listados e ainda não baixados ficam guardados
  * - Fatiamento automático em janelas de até 30 dias respeitando margem oficial de 65 min
  * - Solicitação de download em lotes de até 50 eventos por chamada
  * - Deduplicação contra a tabela local `eventos` e importação integrada via `importarArquivo`
@@ -16,7 +18,7 @@ import { importarArquivo } from '../importacao/importador.js';
 import { log } from '../util/log.js';
 import { acharNo, LIMITES_XML_PADRAO, parseXml, serializar, texto, type XNode } from '../xml/arvore.js';
 import { LIMITES_ZIP_PADRAO } from '../xml/zip.js';
-import { assinarXmlEsocial, extrairCertificadoPfx } from './certificado.js';
+import { assinarXmlEsocial, credenciaisTls, extrairCertificadoPfx } from './certificado.js';
 import { lerCertificadoCofre, type CertificadoCofre } from './cofre.js';
 
 export type AmbienteEsocial = 'producao' | 'restrita';
@@ -61,7 +63,37 @@ const TAMANHO_LOTE_DOWNLOAD = 50;
 export const COTA_DIARIA_DEFENSIVA = 8;
 export const COTA_DIARIA_OFICIAL = 10;
 
-const CODIGOS_PARADA_DETERMINISTICA = new Set(['403', '405', '407', '409', '410', '411']);
+/**
+ * Respostas depois das quais insistir só gastaria a cota diária: bloqueio, limite,
+ * permissão, filtro inválido (403–411, 417) ou falha temporária do governo (301–310).
+ * Códigos da seção 7.7/7.8 do Manual de Orientação do Desenvolvedor (v1.16).
+ */
+const CODIGOS_PARADA_DETERMINISTICA = new Set([
+  '301', '307', '308', '309', '310', '403', '404', '405', '407', '409', '410', '411', '417',
+]);
+/** Parada sem resposta do eSocial (rede, tempo esgotado, resposta ilegível). */
+const PARADA_COMUNICACAO = 'comunicacao';
+
+const ORIENTACAO_RESPOSTA: Record<string, string> = {
+  '301': 'Erro no sistema do eSocial. Tente novamente mais tarde.',
+  '307': 'O eSocial não conseguiu consultar o CNPJ/CPF agora. Tente novamente mais tarde.',
+  '308': 'O eSocial não conseguiu processar agora. Tente novamente mais tarde.',
+  '309': 'A consulta de procuração da Receita Federal está indisponível. Tente novamente mais tarde.',
+  '310': 'A consulta de procuração da Caixa está indisponível. Tente novamente mais tarde.',
+  '403': 'O download não é aceito neste período do mês (dias 1 a 7).',
+  '404': 'Já há uma solicitação deste empregador em andamento. Aguarde alguns minutos.',
+  '405': 'O limite diário do eSocial acabou. Tente novamente amanhã.',
+  '407': 'Falta procuração eletrônica para este tipo de evento, ou o certificado não é do representante legal.',
+  '409': 'A data final precisa ser pelo menos uma hora anterior à atual.',
+  '410': 'O intervalo de datas passou de 31 dias.',
+  '411': 'O certificado não pertence a este empregador (mesmo CNPJ base) nem ao representante legal ou procurador.',
+  '417': 'O eSocial recusou a estrutura do pedido. Não repita; avise o suporte do sistema.',
+};
+
+function descreverResposta(cd: string, desc: string): string {
+  const orientacao = ORIENTACAO_RESPOSTA[cd];
+  return `[${cd || 'ERRO'}] ${desc || 'Resposta não reconhecida do eSocial.'}${orientacao ? ` ${orientacao}` : ''}`;
+}
 
 const TIPOS_TABELA_PADRAO = ['S-1000', 'S-1005', 'S-1010', 'S-1020'];
 const TIPOS_EMPREGADOR_PADRAO = ['S-1299', 'S-1298', 'S-5011', 'S-5012', 'S-5013'];
@@ -314,6 +346,16 @@ function marcarCotaEsgotadaServidor(
   gravarUsadasCota(arm, empChave, dataBrt, Math.max(atual, COTA_DIARIA_OFICIAL), cdResposta);
 }
 
+function devolverCotaEsocial(arm: Armazenamento, empChave: string): void {
+  const { dataBrt } = obterPartesDataBrt();
+  gravarUsadasCota(arm, empChave, dataBrt, lerUsadasCota(arm, empChave, dataBrt) - 1);
+}
+
+/** Identificadores listados e ainda não baixados: evita gastar a cota listando de novo. */
+function chavePendentes(ambiente: AmbienteEsocial, empChave: string): string {
+  return `esocial_ws_pendentes:${ambiente}:${empChave}`;
+}
+
 async function comMutexEmpregador<T>(chave: string, fn: () => Promise<T>): Promise<T> {
   const anterior = mutexPorEmpregador.get(chave) ?? Promise.resolve();
   let liberar!: () => void;
@@ -426,6 +468,10 @@ function normalizarNrInsc(tpInsc: '1' | '2', nrInsc: string): string {
   return digitos;
 }
 
+/** Brasília não tem horário de verão desde 2019. */
+const DESLOCAMENTO_BRT_MS = 3 * 3_600_000;
+
+/** Lê a data como relógio de Brasília, representado nos campos UTC. */
 function parseDataHoraUtc(valor: string, fimDoDia: boolean): number {
   const s = valor.trim();
   const mData = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
@@ -454,7 +500,7 @@ function parseDataHoraUtc(valor: string, fimDoDia: boolean): number {
   if (!Number.isFinite(ms)) {
     throw new Error(`Data/hora inválida: "${valor}".`);
   }
-  return ms;
+  return ms - DESLOCAMENTO_BRT_MS;
 }
 
 function formatarDataHoraEsocial(ms: number): string {
@@ -477,7 +523,9 @@ export function fatiarJanelas30Dias(
 ): Array<{ dtIni: string; dtFim: string }> {
   const iniMs = parseDataHoraUtc(dtIni, false);
   const fimSolicitadoMs = parseDataHoraUtc(dtFim, true);
-  const limiteMs = Math.floor((agora.getTime() - MARGEM_MINUTOS_ESOCIAL_MS) / 1000) * 1000;
+  // O eSocial lê dtIni/dtFim sem fuso, no horário de Brasília: o teto precisa estar no mesmo relógio.
+  const limiteMs =
+    Math.floor((agora.getTime() - DESLOCAMENTO_BRT_MS - MARGEM_MINUTOS_ESOCIAL_MS) / 1000) * 1000;
   const fimMs = Math.min(fimSolicitadoMs, limiteMs);
 
   if (iniMs > fimMs) return [];
@@ -641,6 +689,7 @@ export function extrairRespostaConsulta(xmlResposta: string): {
   cdResposta: string;
   descResposta: string;
   qtdeTotal: number;
+  dhUltimo?: string;
   itens: Array<{ id: string; nrRec?: string }>;
 } {
   const raiz = parseXml(xmlResposta);
@@ -673,7 +722,8 @@ export function extrairRespostaConsulta(xmlResposta: string): {
   const qtdeDeclarada = Number(texto(blocoIds, 'qtdeTotEvtsConsulta'));
   const qtdeTotal = Number.isFinite(qtdeDeclarada) && qtdeDeclarada >= 0 ? qtdeDeclarada : itens.length;
 
-  return { cdResposta, descResposta, qtdeTotal, itens };
+  const dhUltimo = texto(blocoIds, 'dhUltimoEvtRetornado')?.trim();
+  return { cdResposta, descResposta, qtdeTotal, ...(dhUltimo ? { dhUltimo } : {}), itens };
 }
 
 function extrairIdEvento(no: XNode): string | undefined {
@@ -685,11 +735,13 @@ export function extrairXmlsDownload(xmlResposta: string): {
   cdResposta: string;
   descResposta: string;
   arquivos: Array<{ nome: string; xml: string }>;
+  /** Itens pedidos que o eSocial devolveu sem o arquivo (202 não encontrado, 401 inválido). */
+  recusados: Array<{ cdResposta: string; descResposta: string }>;
 } {
   const raiz = parseXml(xmlResposta);
   const fault = extrairFault(raiz);
   if (fault) {
-    return { ...fault, arquivos: [] };
+    return { ...fault, arquivos: [], recusados: [] };
   }
 
   const retorno =
@@ -714,7 +766,35 @@ export function extrairXmlsDownload(xmlResposta: string): {
   }
 
   let seq = 0;
+  const recusados: Array<{ cdResposta: string; descResposta: string }> = [];
   for (const arq of nosArquivo) {
+    // Formato do XSD RetornoSolicitacaoDownloadEventos v1_0_0: <arquivo><status/><evt Id/><rec nrRec/></arquivo>.
+    const evt = arq.c?.find((f) => f.n === 'evt');
+    const rec = arq.c?.find((f) => f.n === 'rec');
+    const stArq = arq.c?.find((f) => f.n === 'status');
+    if (stArq && !evt && !arq.c?.some((f) => f.n !== 'status')) {
+      recusados.push({
+        cdResposta: texto(stArq, 'cdResposta') ?? '',
+        descResposta: texto(stArq, 'descResposta') ?? '',
+      });
+      continue;
+    }
+    if (evt) {
+      seq++;
+      const eventoId = evt.a?.Id ?? extrairIdEvento(evt) ?? `evento-${seq}`;
+      const nome = `${eventoId.replace(/[^A-Za-z0-9._-]/g, '_')}.xml`;
+      const xml =
+        `<eSocial xmlns="${NS_RETORNO_PROCESSAMENTO}">` +
+        `<retornoProcessamentoDownload>` +
+        serializar({ n: 'evento', ns: NS_RETORNO_PROCESSAMENTO, c: evt.c }, NS_RETORNO_PROCESSAMENTO) +
+        (rec?.c?.length
+          ? serializar({ n: 'recibo', ns: NS_RETORNO_PROCESSAMENTO, c: rec.c }, NS_RETORNO_PROCESSAMENTO)
+          : '') +
+        `</retornoProcessamentoDownload>` +
+        `</eSocial>`;
+      arquivos.push({ nome, xml });
+      continue;
+    }
     const evNo = arq.c?.find((f) => f.n === 'evento');
     const recNo = arq.c?.find((f) => f.n === 'recibo');
     const procNo = arq.c?.find((f) => f.n === 'retornoProcessamentoDownload');
@@ -746,12 +826,24 @@ export function extrairXmlsDownload(xmlResposta: string): {
     }
   }
 
-  return { cdResposta, descResposta, arquivos };
+  return { cdResposta, descResposta, arquivos, recusados };
 }
 
 // ---------------------------------------------------------------------------
 // Cliente HTTPS mTLS oficial do eSocial
 // ---------------------------------------------------------------------------
+
+const MAX_BYTES_RESPOSTA = 64 * 1024 * 1024;
+
+/** `chegouAoEsocial` falso: o pedido nunca saiu, então não conta no limite diário. */
+class ErroComunicacao extends Error {
+  constructor(
+    msg: string,
+    readonly chegouAoEsocial: boolean,
+  ) {
+    super(msg);
+  }
+}
 
 async function enviarSoapEsocial(
   urlStr: string,
@@ -761,7 +853,7 @@ async function enviarSoapEsocial(
 ): Promise<string> {
   const url = new URL(urlStr);
   const body = Buffer.from(envelope, 'utf8');
-  const pfx = Buffer.from(cert.pfxBase64, 'base64');
+  const tls = await credenciaisTls(Buffer.from(cert.pfxBase64, 'base64'), cert.passphrase);
 
   return new Promise((resolve, reject) => {
     const req = https.request(
@@ -771,8 +863,7 @@ async function enviarSoapEsocial(
         port: url.port || 443,
         path: `${url.pathname}${url.search}`,
         method: 'POST',
-        pfx,
-        passphrase: cert.passphrase,
+        ...tls,
         rejectUnauthorized: true,
         timeout: 30_000,
         headers: {
@@ -784,7 +875,18 @@ async function enviarSoapEsocial(
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let total = 0;
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > MAX_BYTES_RESPOSTA) {
+            req.destroy(new Error('Resposta do eSocial maior que o esperado.'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        // Conexão cortada no meio não dispara `end`: sem isto a sincronização ficaria presa.
+        res.on('aborted', () => reject(new ErroComunicacao('A conexão com o eSocial caiu antes do fim da resposta.', true)));
+        res.on('error', () => reject(new ErroComunicacao('A conexão com o eSocial caiu antes do fim da resposta.', true)));
         res.on('end', () => {
           const resposta = Buffer.concat(chunks).toString('utf8');
           const status = res.statusCode ?? 0;
@@ -797,7 +899,7 @@ async function enviarSoapEsocial(
             resolve(resposta);
             return;
           }
-          reject(new Error(`HTTP ${status} retornado pelo WebService do eSocial.`));
+          reject(new ErroComunicacao(`HTTP ${status} retornado pelo WebService do eSocial.`, true));
         });
       },
     );
@@ -808,15 +910,17 @@ async function enviarSoapEsocial(
 
     req.on('error', (err: NodeJS.ErrnoException) => {
       const msg = err.message || String(err);
-      if (/UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT|CERT_HAS_EXPIRED/i.test(msg)) {
-        reject(new Error(`Falha na validação TLS do servidor do eSocial: ${msg}`));
+      if (/UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT|CERT_HAS_EXPIRED/i.test(`${err.code ?? ''} ${msg}`)) {
+        reject(new ErroComunicacao(`Falha na validação TLS do servidor do eSocial: ${msg}`, false));
         return;
       }
-      if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT/i.test(msg)) {
-        reject(new Error(`Não foi possível conectar ao WebService do eSocial (${err.code ?? 'rede'}).`));
+      if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(`${err.code ?? ''} ${msg}`)) {
+        reject(
+          new ErroComunicacao(`Não foi possível conectar ao WebService do eSocial (${err.code ?? 'rede'}).`, false),
+        );
         return;
       }
-      reject(new Error(`Erro mTLS ao comunicar com o eSocial: ${msg}`));
+      reject(new ErroComunicacao(`Erro de comunicação com o eSocial: ${msg}`, true));
     });
 
     req.write(body);
@@ -965,7 +1069,7 @@ function interpretarEmpresa(empresa: string): { tpInsc: '1' | '2'; nrInsc: strin
 }
 
 function listarCompetencias(perIni?: string, perFim?: string): string[] {
-  const agora = new Date();
+  const agora = new Date(Date.now() - DESLOCAMENTO_BRT_MS);
   const pad = (n: number) => String(n).padStart(2, '0');
   const fimPadrao = `${agora.getUTCFullYear()}-${pad(agora.getUTCMonth() + 1)}`;
   const dIniPadrao = new Date(Date.UTC(agora.getUTCFullYear(), agora.getUTCMonth() - 2, 1));
@@ -1025,7 +1129,9 @@ function ehSucessoEsocial(cdResposta: string): boolean {
 }
 
 function ehCodigoParadaDeterministica(cdResposta: string): boolean {
-  return CODIGOS_PARADA_DETERMINISTICA.has(cdResposta.trim());
+  const cd = cdResposta.trim();
+  // Sem código numérico (SOAP Fault, resposta vazia) não dá para saber o motivo: não insistir.
+  return !/^\d+$/.test(cd) || CODIGOS_PARADA_DETERMINISTICA.has(cd);
 }
 
 export async function sincronizarEmpresaEsocial(
@@ -1134,6 +1240,17 @@ async function executarSincronizacaoComMutex(
     return resultadoErro(`Falha ao carregar o certificado digital A1: ${(e as Error).message}`, 'certificado');
   }
 
+  const docCert = (certInfo.documento ?? '').replace(/\D/g, '');
+  if (emp.tpInsc === '1' && docCert.length === 14 && docCert.slice(0, 8) !== emp.nrInsc) {
+    etapas.push({
+      etapa: 'certificado',
+      status: 'aviso',
+      detalhe:
+        'O certificado é de outro CNPJ. A consulta só funciona se ele tiver procuração eletrônica deste empregador.',
+      quantidade: 0,
+    });
+  }
+
   // Extração automática de CPF do sócio responsável via OID ICP-Brasil 2.16.76.1.3.4
   const cpfSocio = extrairCpfSocioCertificado(certInfo.certDerBase64);
 
@@ -1145,12 +1262,15 @@ async function executarSincronizacaoComMutex(
   let motivoParada: string | undefined;
   let recibosConsultados = 0;
   let recibosJaExistentes = 0;
+  const chavePend = chavePendentes(ambiente, emp.empChave);
+  const pendentes = new Set(arm.obterConfig<string[]>(chavePend, []));
+  if (opcoes.modo !== 'recibos') for (const id of pendentes) idsEncontrados.add(id);
 
   const podeContinuarSoap = (): boolean => !paradoPorCota && !codigoParada;
 
   const registrarParadaDeterministica = (cdResposta: string, descResposta: string) => {
-    codigoParada = cdResposta.trim();
-    motivoParada = `[${codigoParada}] ${descResposta || 'Parada determinística retornada pelo eSocial.'}`;
+    codigoParada = cdResposta.trim() || PARADA_COMUNICACAO;
+    motivoParada = descreverResposta(codigoParada, descResposta);
     if (codigoParada === '405') {
       marcarCotaEsgotadaServidor(arm, emp.empChave, codigoParada);
     }
@@ -1171,48 +1291,89 @@ async function executarSincronizacaoComMutex(
     return true;
   };
 
+  const registrarFalhaComunicacao = (e: unknown): string => {
+    codigoParada = PARADA_COMUNICACAO;
+    motivoParada = `${(e as Error).message} A sincronização foi interrompida para não gastar o limite diário.`;
+    if (e instanceof ErroComunicacao && !e.chegouAoEsocial) devolverCotaEsocial(arm, emp.empChave);
+    return motivoParada;
+  };
+
+  /**
+   * Uma consulta e, quando a mensagem aceita `dtIni`, as páginas seguintes: o eSocial
+   * devolve no máximo 50 identificadores por vez (manual, seção 7.7.17).
+   */
   const consultarSoap = async (
     metodo: string,
     tagParametro: string,
-    xmlSemAssinatura: string,
-  ): Promise<{ ok: boolean; qtd: number; aviso?: string; erro?: string; parado?: boolean }> => {
-    if (!podeContinuarSoap()) {
-      return { ok: false, qtd: 0, parado: true };
-    }
-    if (!tentarConsumirCota(true)) {
-      return {
-        ok: true,
-        qtd: 0,
-        parado: true,
-        aviso: `Cota defensiva diária (${COTA_DIARIA_DEFENSIVA}/${COTA_DIARIA_OFICIAL}) reservada para download dos eventos já listados.`,
-      };
-    }
-    try {
-      const assinado = assinarXmlEsocial(xmlSemAssinatura, certInfo.chavePrivadaPem, certInfo.certDerBase64);
-      const envelope = montarEnvelopeSoap(metodo, NS_CONSULTA_SERVICO, tagParametro, assinado);
-      const soapAction = `${NS_CONSULTA_SERVICO}/ServicoConsultarIdentificadoresEventos/${metodo}`;
-      const respostaXml = await enviarSoapEsocial(urls.consultarIdentificadores, soapAction, envelope, certCofre);
-      const parsed = extrairRespostaConsulta(respostaXml);
+    montarXml: (dtIni?: string) => string,
+    paginavel: boolean,
+  ): Promise<{ ok: boolean; qtd: number; faltando: number; aviso?: string; erro?: string; parado?: boolean }> => {
+    let dtIni: string | undefined;
+    let qtd = 0;
+    let faltando = 0;
+    const vistos = new Set<string>();
+    for (;;) {
+      const primeira = dtIni === undefined;
+      if (!podeContinuarSoap()) {
+        return { ok: !primeira, qtd, faltando, parado: true };
+      }
+      if (!tentarConsumirCota(true)) {
+        return {
+          ok: true,
+          qtd,
+          faltando,
+          parado: true,
+          aviso: `Cota defensiva diária (${COTA_DIARIA_DEFENSIVA}/${COTA_DIARIA_OFICIAL}) reservada para download dos eventos já listados.`,
+        };
+      }
+      try {
+        const assinado = assinarXmlEsocial(montarXml(dtIni), certInfo.chavePrivadaPem, certInfo.certDerBase64);
+        const envelope = montarEnvelopeSoap(metodo, NS_CONSULTA_SERVICO, tagParametro, assinado);
+        const soapAction = `${NS_CONSULTA_SERVICO}/ServicoConsultarIdentificadoresEventos/${metodo}`;
+        const respostaXml = await enviarSoapEsocial(urls.consultarIdentificadores, soapAction, envelope, certCofre);
+        const parsed = extrairRespostaConsulta(respostaXml);
+        const cd = parsed.cdResposta;
 
-      if (ehSucessoEsocial(parsed.cdResposta)) {
-        for (const item of parsed.itens) idsEncontrados.add(item.id);
-        return { ok: true, qtd: parsed.itens.length };
+        if (cd === '406' || /nenhum evento|n[aã]o foram encontrados/i.test(parsed.descResposta)) {
+          return { ok: true, qtd, faltando: 0, aviso: parsed.descResposta || 'Nenhum evento encontrado.' };
+        }
+        if (ehSucessoEsocial(cd) || cd === '203') {
+          let novos = 0;
+          for (const item of parsed.itens) {
+            idsEncontrados.add(item.id);
+            if (!vistos.has(item.id)) {
+              vistos.add(item.id);
+              novos++;
+            }
+          }
+          qtd += novos;
+          faltando = Math.max(0, parsed.qtdeTotal - parsed.itens.length);
+          if (faltando > 0 && paginavel && novos > 0 && parsed.dhUltimo && parsed.dhUltimo !== dtIni) {
+            dtIni = parsed.dhUltimo;
+            continue;
+          }
+          return { ok: true, qtd, faltando };
+        }
+        if (ehCodigoParadaDeterministica(cd)) {
+          registrarParadaDeterministica(cd, parsed.descResposta);
+          return { ok: false, qtd, faltando, parado: true, erro: motivoParada };
+        }
+        return { ok: false, qtd, faltando, erro: descreverResposta(cd, parsed.descResposta) };
+      } catch (e) {
+        return { ok: false, qtd, faltando, parado: true, erro: registrarFalhaComunicacao(e) };
       }
-      if (ehCodigoParadaDeterministica(parsed.cdResposta)) {
-        registrarParadaDeterministica(parsed.cdResposta, parsed.descResposta);
-        return { ok: false, qtd: 0, parado: true, erro: motivoParada };
-      }
-      if (parsed.cdResposta === '204' || /nenhum evento/i.test(parsed.descResposta)) {
-        return { ok: true, qtd: 0, aviso: parsed.descResposta || 'Nenhum evento encontrado.' };
-      }
-      return {
-        ok: false,
-        qtd: 0,
-        erro: `[${parsed.cdResposta || 'ERRO'}] ${parsed.descResposta || 'Falha na consulta ao eSocial.'}`,
-      };
-    } catch (e) {
-      return { ok: false, qtd: 0, erro: (e as Error).message };
     }
+  };
+
+  /** Avisa quando o eSocial tinha mais eventos do que foi possível listar. */
+  const avisarIncompleto = (rotulo: string, faltando: number) => {
+    if (faltando <= 0) return;
+    etapas.push({
+      etapa: 'consulta_incompleta',
+      status: 'aviso',
+      detalhe: `${rotulo}: o eSocial informou mais ${faltando} evento(s) que não foram listados.`,
+      quantidade: faltando,
+    });
   };
 
   // 1. Prioridade máxima: Download em lote por número de recibo (1 chamada = até 50 XMLs!)
@@ -1257,6 +1418,11 @@ async function executarSincronizacaoComMutex(
           const respXml = await enviarSoapEsocial(urls.solicitarDownload, soapAction, envelope, certCofre);
           const parsed = extrairXmlsDownload(respXml);
 
+          if (parsed.recusados.length > 0) {
+            erros.push(
+              `Download por recibo: ${parsed.recusados.length} recibo(s) sem arquivo (${parsed.recusados[0].descResposta || parsed.recusados[0].cdResposta}).`,
+            );
+          }
           if (parsed.arquivos.length > 0) {
             for (const arq of parsed.arquivos) {
               arquivosBaixados.push({ nome: arq.nome, dados: Buffer.from(arq.xml, 'utf8') });
@@ -1276,7 +1442,7 @@ async function executarSincronizacaoComMutex(
         } catch (e) {
           errosRecibo++;
           erros.push(
-            `Download por recibo lote ${Math.floor(i / TAMANHO_LOTE_DOWNLOAD) + 1}/${totalLotes}: ${(e as Error).message}`,
+            `Download por recibo lote ${Math.floor(i / TAMANHO_LOTE_DOWNLOAD) + 1}/${totalLotes}: ${registrarFalhaComunicacao(e)}`,
           );
         }
       }
@@ -1299,17 +1465,30 @@ async function executarSincronizacaoComMutex(
     let totalTab = 0;
     let errosTab = 0;
     let executadasTab = 0;
+    // As datas são opcionais nas tabelas e o eSocial recusa intervalos acima de 31 dias (410):
+    // fora disso, a consulta vai sem filtro.
+    let periodoTab: { dtIni: string; dtFim: string } | undefined;
+    if (opcoes.dtIni && opcoes.dtFim) {
+      const janelas = fatiarJanelas30Dias(opcoes.dtIni, opcoes.dtFim);
+      if (janelas.length === 1) periodoTab = janelas[0];
+    }
     for (const tpEvt of tiposTab) {
       if (!podeContinuarSoap()) break;
-      const xml = montarXmlConsultaTabela({
-        tpInsc: emp.tpInsc,
-        nrInsc: emp.nrInsc,
-        tpEvt,
-        dtIni: opcoes.dtIni,
-        dtFim: opcoes.dtFim,
-      });
-      const r = await consultarSoap('ConsultarIdentificadoresEventosTabela', 'consultaEventosTabela', xml);
-      if (r.parado && !r.erro) break;
+      const r = await consultarSoap(
+        'ConsultarIdentificadoresEventosTabela',
+        'consultaEventosTabela',
+        (dtIni) =>
+          montarXmlConsultaTabela({
+            tpInsc: emp.tpInsc,
+            nrInsc: emp.nrInsc,
+            tpEvt,
+            dtIni: dtIni ?? periodoTab?.dtIni,
+            dtFim: periodoTab?.dtFim,
+          }),
+        true,
+      );
+      if (r.parado && !r.erro && r.qtd === 0) break;
+      avisarIncompleto(`Tabela ${tpEvt}`, r.faltando);
       executadasTab++;
       totalTab += r.qtd;
       if (!r.ok && r.erro) {
@@ -1341,18 +1520,15 @@ async function executarSincronizacaoComMutex(
       if (!podeContinuarSoap()) break;
       for (const tpEvt of tiposEmp) {
         if (!podeContinuarSoap()) break;
-        const xml = montarXmlConsultaEmpregador({
-          tpInsc: emp.tpInsc,
-          nrInsc: emp.nrInsc,
-          tpEvt,
-          perApur,
-        });
         const r = await consultarSoap(
           'ConsultarIdentificadoresEventosEmpregador',
           'consultaEventosEmpregador',
-          xml,
+          () => montarXmlConsultaEmpregador({ tpInsc: emp.tpInsc, nrInsc: emp.nrInsc, tpEvt, perApur }),
+          // A consulta por competência não tem filtro de data para continuar a lista.
+          false,
         );
         if (r.parado && !r.erro) break;
+        avisarIncompleto(`${tpEvt} (${perApur})`, r.faltando);
         totalChamadas++;
         totalEmp += r.qtd;
         if (!r.ok && r.erro) {
@@ -1433,19 +1609,21 @@ async function executarSincronizacaoComMutex(
         let consultouEste = false;
         for (const janela of janelas) {
           if (!podeContinuarSoap()) break;
-          const xml = montarXmlConsultaTrabalhador({
-            tpInsc: emp.tpInsc,
-            nrInsc: emp.nrInsc,
-            cpfTrab,
-            dtIni: janela.dtIni,
-            dtFim: janela.dtFim,
-          });
           const r = await consultarSoap(
             'ConsultarIdentificadoresEventosTrabalhador',
             'consultaEventosTrabalhador',
-            xml,
+            (dtIni) =>
+              montarXmlConsultaTrabalhador({
+                tpInsc: emp.tpInsc,
+                nrInsc: emp.nrInsc,
+                cpfTrab,
+                dtIni: dtIni ?? janela.dtIni,
+                dtFim: janela.dtFim,
+              }),
+            true,
           );
-          if (r.parado && !r.erro) break;
+          if (r.parado && !r.erro && r.qtd === 0) break;
+          avisarIncompleto(`Trabalhador (${janela.dtIni.slice(0, 10)})`, r.faltando);
           consultouEste = true;
           chamadas++;
           totalTrab += r.qtd;
@@ -1473,6 +1651,16 @@ async function executarSincronizacaoComMutex(
   const todosIds = [...idsEncontrados];
   const existentes = consultarIdsExistentes(arm, todosIds);
   const idsNovos = todosIds.filter((id) => !existentes.has(id));
+
+  // Guarda o que falta baixar antes de tentar: se algo interromper, a próxima vez retoma daqui.
+  const aBaixar = new Set(opcoes.modo === 'recibos' ? pendentes : idsNovos);
+  const salvarPendentes = () => {
+    if (aBaixar.size) arm.salvarConfig(chavePend, [...aBaixar].slice(0, 5000));
+    else arm.removerConfig(chavePend);
+  };
+  salvarPendentes();
+  /** Lotes respondidos: só saem da lista depois que a importação der certo. */
+  const respondidos: string[] = [];
 
   if (todosIds.length > 0 || opcoes.modo !== 'recibos') {
     etapas.push({
@@ -1507,6 +1695,14 @@ async function executarSincronizacaoComMutex(
         const respXml = await enviarSoapEsocial(urls.solicitarDownload, soapAction, envelope, certCofre);
         const parsed = extrairXmlsDownload(respXml);
 
+        if (ehSucessoEsocial(parsed.cdResposta) && parsed.arquivos.length + parsed.recusados.length > 0) {
+          respondidos.push(...lote);
+        }
+        if (parsed.recusados.length > 0) {
+          erros.push(
+            `Download: ${parsed.recusados.length} evento(s) não entregue(s) pelo eSocial (${parsed.recusados[0].descResposta || parsed.recusados[0].cdResposta}).`,
+          );
+        }
         if (parsed.arquivos.length > 0) {
           for (const arq of parsed.arquivos) {
             arquivosBaixados.push({ nome: arq.nome, dados: Buffer.from(arq.xml, 'utf8') });
@@ -1525,7 +1721,9 @@ async function executarSincronizacaoComMutex(
         }
       } catch (e) {
         errosLote++;
-        erros.push(`Download lote ${Math.floor(i / TAMANHO_LOTE_DOWNLOAD) + 1}/${totalLotes}: ${(e as Error).message}`);
+        erros.push(
+          `Download lote ${Math.floor(i / TAMANHO_LOTE_DOWNLOAD) + 1}/${totalLotes}: ${registrarFalhaComunicacao(e)}`,
+        );
       }
     }
 
@@ -1564,6 +1762,10 @@ async function executarSincronizacaoComMutex(
       );
       importacaoId = resumo.importacaoId;
       novosImportados = resumo.eventos.novos;
+      if (resumo.status !== 'rejeitada') {
+        for (const id of respondidos) aBaixar.delete(id);
+        salvarPendentes();
+      }
 
       etapas.push({
         etapa: 'importacao',
@@ -1579,6 +1781,19 @@ async function executarSincronizacaoComMutex(
       erros.push(msg);
       etapas.push({ etapa: 'importacao', status: 'erro', detalhe: msg, quantidade: 0 });
     }
+  }
+
+  if (arquivosBaixados.length === 0 && respondidos.length > 0) {
+    for (const id of respondidos) aBaixar.delete(id);
+    salvarPendentes();
+  }
+  if (aBaixar.size > 0) {
+    etapas.push({
+      etapa: 'pendentes',
+      status: 'aviso',
+      detalhe: `${aBaixar.size} evento(s) já listado(s) ficaram guardados e serão baixados na próxima sincronização, sem nova consulta.`,
+      quantidade: aBaixar.size,
+    });
   }
 
   const cotaRestanteFinal = cotaAtual();

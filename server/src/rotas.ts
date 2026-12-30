@@ -1305,6 +1305,12 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     return n;
   };
 
+  // Fluxo SSE aberto impede o encerramento do servidor: fecha todos antes.
+  const streamsAbertos = new Set<() => void>();
+  app.addHook('preClose', async () => {
+    for (const encerrar of [...streamsAbertos]) encerrar();
+  });
+
   app.get('/api/automacao/stream', async (req, reply) => {
     reply.hijack();
     reply.raw.writeHead(200, {
@@ -1337,12 +1343,16 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     }, 25_000);
     heartbeat.unref?.();
 
+    const encerrar = () => reply.raw.end();
+    streamsAbertos.add(encerrar);
     const limpar = () => {
       clearInterval(heartbeat);
       cancelar();
+      streamsAbertos.delete(encerrar);
     };
-    req.raw.on('close', limpar);
-    req.raw.on('error', limpar);
+    // O fim do pedido GET não indica que a aba fechou; quem indica é a resposta.
+    reply.raw.on('close', limpar);
+    reply.raw.on('error', limpar);
   });
 
   app.get('/api/automacao/watcher', async () => ({
@@ -1752,10 +1762,14 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         if (!item || typeof item !== 'object') continue;
         const o = item as Record<string, unknown>;
         const cpf = String(o.cpf ?? '').replace(/\D/g, '');
+        // Sem valor informado não há o que conferir: vazio não pode virar zero.
+        const valorTexto = String(o.valorParcela ?? '').trim();
         const valorNum =
           typeof o.valorParcela === 'number'
             ? o.valorParcela
-            : Number(String(o.valorParcela ?? '').replace(',', '.'));
+            : valorTexto
+              ? Number(valorTexto.replace(',', '.'))
+              : NaN;
         if (cpf.length !== 11 || !Number.isFinite(valorNum) || valorNum < 0) {
           throw new ErroHttp(400, 'Cada parcela deve informar cpf (11 dígitos) e valorParcela numérico não negativo.');
         }
