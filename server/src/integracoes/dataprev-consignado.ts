@@ -15,6 +15,7 @@ import { rubrica } from '../dominio/cadastros.js';
 import { Dados } from '../dominio/dados.js';
 import { log } from '../util/log.js';
 import { desc, txt } from '../xml/arvore.js';
+import { credenciaisTls } from './certificado.js';
 import { lerCertificadoCofre, type CertificadoCofre } from './cofre.js';
 
 export interface ConfigDataprevCofre {
@@ -114,7 +115,14 @@ function validarBaseUrlDataprev(raw: string): string {
     throw new Error('Não embuta credenciais na URL base da API Dataprev.');
   }
   const host = u.hostname.toLowerCase();
-  if (host === '169.254.169.254' || host === 'metadata.google.internal' || host === 'localhost' || host === '127.0.0.1') {
+  if (
+    /^(127\.|169\.254\.|0\.)/.test(host) ||
+    host === 'metadata.google.internal' ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '[::1]' ||
+    host === '[::]'
+  ) {
     throw new Error('Host não permitido para o conector Dataprev.');
   }
   return u.toString().replace(/\/+$/, '');
@@ -417,7 +425,7 @@ export function conferirConsignadosComFolha(
 // 4. Cliente OAuth2 mTLS + Consulta Online Dataprev eConsignado
 // ---------------------------------------------------------------------------
 
-function requisicaoHttpsDataprev(
+async function requisicaoHttpsDataprev(
   urlStr: string,
   opcoes: {
     method: 'GET' | 'POST';
@@ -432,7 +440,7 @@ function requisicaoHttpsDataprev(
     return Promise.reject(new Error('O conector Dataprev permite exclusivamente HTTPS.'));
   }
   const bodyBuf = opcoes.body !== undefined ? Buffer.from(opcoes.body, 'utf8') : undefined;
-  const pfx = Buffer.from(opcoes.cert.pfxBase64, 'base64');
+  const tls = await credenciaisTls(Buffer.from(opcoes.cert.pfxBase64, 'base64'), opcoes.cert.passphrase);
 
   return new Promise((resolve, reject) => {
     const req = https.request(
@@ -442,8 +450,7 @@ function requisicaoHttpsDataprev(
         port: url.port || 443,
         path: `${url.pathname}${url.search}`,
         method: opcoes.method,
-        pfx,
-        passphrase: opcoes.cert.passphrase,
+        ...tls,
         rejectUnauthorized: true,
         timeout: opcoes.timeoutMs ?? 30_000,
         headers: {
@@ -455,6 +462,7 @@ function requisicaoHttpsDataprev(
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('aborted', () => reject(new Error('A conexão com a Dataprev caiu antes do fim da resposta.')));
         res.on('end', () => {
           resolve({
             status: res.statusCode ?? 0,
@@ -502,7 +510,7 @@ async function obterTokenDataprev(
     throw new Error(`Falha na autenticação OAuth2 mTLS da Dataprev (HTTP ${resp.status}).`);
   }
 
-  const json = JSON.parse(resp.texto) as { access_token?: string; expires_in?: number };
+  const json = lerRespostaDataprev(resp.texto) as { access_token?: string; expires_in?: number };
   if (!json.access_token) {
     throw new Error('Gateway Dataprev não retornou access_token.');
   }
@@ -524,25 +532,56 @@ function resolverCnpjEmpregador(arm: Armazenamento, empChave: string): string {
   throw new Error(`Não foi possível determinar o CNPJ/CPF do empregador "${empChave}".`);
 }
 
-function extrairParcelasRespostaDataprev(payload: unknown): ParcelaConsignadoEntrada[] {
-  const extrairLista = (obj: unknown): unknown[] => {
+/** O erro do `JSON.parse` citaria um trecho da resposta, que pode ter CPF. */
+function lerRespostaDataprev(texto: string): unknown {
+  try {
+    return JSON.parse(texto) as unknown;
+  } catch {
+    throw new Error('A Dataprev respondeu em um formato que não é possível ler.');
+  }
+}
+
+/** Valor em reais vindo de número ou texto (brasileiro ou decimal); ausente fica ausente. */
+function valorEmReais(bruto: unknown): number | null {
+  if (typeof bruto === 'number') return Number.isFinite(bruto) && bruto >= 0 ? bruto : null;
+  if (typeof bruto !== 'string') return null;
+  const s = bruto.trim();
+  const n = s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s;
+  return /^\d+(\.\d+)?$/.test(n) ? Number(n) : null;
+}
+
+export function extrairParcelasRespostaDataprev(payload: unknown): {
+  parcelas: ParcelaConsignadoEntrada[];
+  ignoradas: number;
+} {
+  const extrairLista = (obj: unknown): unknown[] | null => {
     if (Array.isArray(obj)) return obj;
-    if (!obj || typeof obj !== 'object') return [];
+    if (!obj || typeof obj !== 'object') return null;
     const rec = obj as Record<string, unknown>;
     for (const k of ['parcelas', 'contratos', 'dados', 'items', 'registros', 'consignacoes']) {
       if (Array.isArray(rec[k])) return rec[k] as unknown[];
     }
-    return [];
+    return null;
   };
 
+  const lista = extrairLista(payload);
+  if (!lista) {
+    throw new Error('A resposta da Dataprev não trouxe uma lista de parcelas reconhecida. Nada foi conferido.');
+  }
+
   const out: ParcelaConsignadoEntrada[] = [];
-  for (const item of extrairLista(payload)) {
-    if (!item || typeof item !== 'object') continue;
-    const o = item as Record<string, unknown>;
-    const cpfBruto = String(o.cpf ?? o.cpfTrabalhador ?? o.cpfTrab ?? '').replace(/\D/g, '');
-    const valorBruto = o.valorParcela ?? o.vrParcela ?? o.valorDesconto ?? o.valor ?? 0;
-    const valorNum = typeof valorBruto === 'number' ? valorBruto : Number(String(valorBruto).replace(',', '.'));
-    if (cpfBruto.length !== 11 || !Number.isFinite(valorNum)) continue;
+  let ignoradas = 0;
+  for (const item of lista) {
+    const o = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const cpfValor = o.cpf ?? o.cpfTrabalhador ?? o.cpfTrab ?? '';
+    // Em número, o JSON perde os zeros à esquerda do CPF.
+    const cpfBruto =
+      typeof cpfValor === 'number' ? String(cpfValor).padStart(11, '0') : String(cpfValor).replace(/\D/g, '');
+    const valorNum = valorEmReais(o.valorParcela ?? o.vrParcela ?? o.valorDesconto ?? o.valor);
+    if (cpfBruto.length !== 11 || valorNum === null) {
+      ignoradas++;
+      continue;
+    }
     const contrato = typeof o.contrato === 'string'
       ? o.contrato
       : typeof o.numeroContrato === 'string'
@@ -562,7 +601,7 @@ function extrairParcelasRespostaDataprev(payload: unknown): ParcelaConsignadoEnt
       valorParcela: arred2(valorNum),
     });
   }
-  return out;
+  return { parcelas: out, ignoradas };
 }
 
 export async function consultarConsignadosDataprev(
@@ -595,25 +634,32 @@ export async function consultarConsignadosDataprev(
 
   const janela = verificarJanelaConsignado();
   const cnpjEmp = resolverCnpjEmpregador(arm, empChave);
-  const accessToken = await obterTokenDataprev(arm, cfg, cert);
+  let accessToken = await obterTokenDataprev(arm, cfg, cert);
 
   const url = `${cfg.baseUrl}/empregadores/${encodeURIComponent(cnpjEmp)}/parcelas?competencia=${encodeURIComponent(competencia)}`;
-  const resp = await requisicaoHttpsDataprev(url, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      ...(cfg.cnpjProcurador ? { 'X-Procurador-CNPJ': cfg.cnpjProcurador } : {}),
-    },
-    cert,
-  });
+  const consultar = () =>
+    requisicaoHttpsDataprev(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        ...(cfg.cnpjProcurador ? { 'X-Procurador-CNPJ': cfg.cnpjProcurador } : {}),
+      },
+      cert,
+    });
+  let resp = await consultar();
+  if (resp.status === 401) {
+    cacheTokenDataprev.delete(arm);
+    accessToken = await obterTokenDataprev(arm, cfg, cert);
+    resp = await consultar();
+  }
 
   if (resp.status < 200 || resp.status >= 300) {
     throw new Error(`Erro ao consultar parcelas do eConsignado na Dataprev (HTTP ${resp.status}).`);
   }
 
-  const json = resp.texto ? (JSON.parse(resp.texto) as unknown) : [];
-  const parcelas = extrairParcelasRespostaDataprev(json);
+  const json = resp.texto ? lerRespostaDataprev(resp.texto) : [];
+  const { parcelas, ignoradas } = extrairParcelasRespostaDataprev(json);
   const conferencia = conferirConsignadosComFolha(arm, empChave, competencia, parcelas);
 
   arm.auditar(
@@ -634,6 +680,8 @@ export async function consultarConsignadosDataprev(
     janela,
     parcelas,
     conferencia,
-    detalhe: `${parcelas.length} parcela(s) recebida(s) da Dataprev e cruzadas contra a rubrica 9253 (${conferencia.totais.ok} conferida(s), ${conferencia.totais.faltandoDesconto} faltando desconto, ${conferencia.totais.divergentes} divergente(s)).`,
+    detalhe: `${parcelas.length} parcela(s) recebida(s) da Dataprev e cruzadas contra a rubrica 9253 (${conferencia.totais.ok} conferida(s), ${conferencia.totais.faltandoDesconto} faltando desconto, ${conferencia.totais.divergentes} divergente(s)).${
+      ignoradas ? ` ${ignoradas} registro(s) sem CPF ou valor ficaram fora da conferência.` : ''
+    }`,
   };
 }

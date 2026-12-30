@@ -20,6 +20,7 @@ import {
   X509Certificate,
 } from 'node:crypto';
 import path from 'node:path';
+import { createSecureContext } from 'node:tls';
 import { SaxesParser, type SaxesTagNS } from 'saxes';
 
 export interface InfoCertificadoExtraido {
@@ -282,6 +283,20 @@ function limparEmissor(issuer: string): string {
   return extrairCampoDn(issuer, 'CN') ?? extrairCampoDn(issuer, 'O') ?? issuer.trim();
 }
 
+/** Traduz o erro do PowerShell/OpenSSL sem repassar a saída bruta para a tela. */
+function erroAberturaPfx(saida: string): Error {
+  if (/mac verify|invalid password|password is not correct|senha[^\n]{0,40}(n[aã]o est[aá] correta|incorreta)|senha de rede/i.test(saida)) {
+    return new Error('Senha do certificado digital A1 incorreta.');
+  }
+  if (/asn1|wrong tag|not enough data|too long|header|cannot find the requested object|objeto solicitado|bad data|dados incorretos/i.test(saida)) {
+    return new Error('O arquivo não é um certificado A1 (.pfx/.p12) válido ou está corrompido.');
+  }
+  if (/sem chave privada|n[aã]o cont[eé]m chave|n[aã]o possui chave/i.test(saida)) {
+    return new Error('O arquivo não contém a chave privada. Exporte o certificado A1 com a chave.');
+  }
+  return new Error('Não foi possível abrir o certificado A1. Confira o arquivo .pfx/.p12 e a senha.');
+}
+
 async function extrairPfxWindows(pfxBuffer: Buffer, passphrase: string): Promise<InfoCertificadoExtraido> {
   const payload = JSON.stringify({
     pfxBase64: pfxBuffer.toString('base64'),
@@ -297,11 +312,7 @@ async function extrairPfxWindows(pfxBuffer: Buffer, passphrase: string): Promise
     );
     stdout = res.stdout.trim();
   } catch (e) {
-    const msg = (e as Error).message || '';
-    if (/senha|password|incorret/i.test(msg)) {
-      throw new Error('Senha do certificado digital A1 incorreta ou arquivo PFX inválido.');
-    }
-    throw new Error(`Não foi possível abrir o certificado PFX: ${msg}`);
+    throw erroAberturaPfx((e as Error).message || '');
   }
 
   let dados: SaidaPsPfx;
@@ -370,11 +381,7 @@ async function executarOpensslPkcs12(
       });
       return stdout;
     } catch {
-      const msg = (primeiroErro as Error).message || '';
-      if (/mac verify failure|invalid password/i.test(msg)) {
-        throw new Error('Senha do certificado digital A1 incorreta ou arquivo PFX inválido.');
-      }
-      throw new Error(`Não foi possível abrir o certificado PFX via OpenSSL: ${msg}`);
+      throw erroAberturaPfx((primeiroErro as Error).message || '');
     }
   }
 }
@@ -423,6 +430,25 @@ export async function extrairCertificadoPfx(
     return extrairPfxWindows(pfxBuffer, passphrase);
   }
   return extrairPfxOpenssl(pfxBuffer, passphrase);
+}
+
+/**
+ * Credenciais para a conexão mTLS. O Node (OpenSSL 3) não abre PFX antigo cifrado
+ * com RC2, ainda comum na ICP-Brasil; nesse caso usa o certificado e a chave extraídos.
+ */
+export async function credenciaisTls(
+  pfxBuffer: Buffer,
+  passphrase: string,
+): Promise<{ pfx: Buffer; passphrase: string } | { key: string; cert: string }> {
+  const direto = { pfx: pfxBuffer, passphrase };
+  try {
+    createSecureContext(direto);
+    return direto;
+  } catch {
+    const info = await extrairCertificadoPfx(pfxBuffer, passphrase);
+    const linhas = info.certDerBase64.replace(/(.{64})/g, '$1\n').trimEnd();
+    return { key: info.chavePrivadaPem, cert: `-----BEGIN CERTIFICATE-----\n${linhas}\n-----END CERTIFICATE-----\n` };
+  }
 }
 
 // ---------------------------------------------------------------------------
