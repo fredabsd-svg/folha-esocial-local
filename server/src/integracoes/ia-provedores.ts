@@ -40,7 +40,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
     requerChave: true,
     local: false,
-    descricao: 'API oficial do Google AI Studio com suporte nativo a tool calling e ampla janela de contexto.',
+    descricao: 'Modelos Gemini, com chave criada no Google AI Studio.',
   },
   {
     id: 'openai',
@@ -51,7 +51,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['gpt-6-luna', 'gpt-5.6-terra'],
     requerChave: true,
     local: false,
-    descricao: 'Modelos GPT via API oficial da OpenAI.',
+    descricao: 'Modelos GPT, com chave criada no site da OpenAI.',
   },
   {
     id: 'anthropic',
@@ -62,7 +62,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'],
     requerChave: true,
     local: false,
-    descricao: 'Família Claude via Anthropic Messages API com raciocínio analítico e tool use nativo.',
+    descricao: 'Modelos Claude, com chave criada no Console da Anthropic.',
   },
   {
     id: 'deepseek',
@@ -73,7 +73,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['deepseek-flash', 'deepseek-v4-pro'],
     requerChave: true,
     local: false,
-    descricao: 'Modelos DeepSeek compatíveis com o padrão OpenAI com excelente custo-benefício.',
+    descricao: 'Modelos DeepSeek, com chave criada no site da DeepSeek.',
   },
   {
     id: 'groq',
@@ -84,7 +84,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
     requerChave: true,
     local: false,
-    descricao: 'Inferência ultrarrápida em LPU com modelos abertos (GPT-OSS, Qwen).',
+    descricao: 'Modelos abertos (GPT-OSS, Qwen) com resposta rápida, na nuvem da Groq.',
   },
   {
     id: 'openrouter',
@@ -100,7 +100,7 @@ export const PRESETS_IA: PresetIa[] = [
     ],
     requerChave: true,
     local: false,
-    descricao: 'Gateway único compatível com OpenAI para dezenas de modelos em nuvem.',
+    descricao: 'Uma única chave para usar modelos de vários fornecedores.',
   },
   {
     id: 'lmstudio',
@@ -111,7 +111,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['local-model'],
     requerChave: false,
     local: true,
-    descricao: 'Executa modelos localmente na sua máquina via servidor OpenAI-compatível do LM Studio — nenhum dado sai do computador.',
+    descricao: 'O modelo roda neste computador pelo LM Studio. Nenhum dado sai daqui.',
   },
   {
     id: 'ollama',
@@ -122,7 +122,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: ['qwen2.5:14b', 'qwen2.5:7b', 'llama3.1:8b', 'mistral:7b'],
     requerChave: false,
     local: true,
-    descricao: 'Executa modelos localmente com Ollama — privacidade total offline sem chave de API.',
+    descricao: 'O modelo roda neste computador pelo Ollama, sem chave. Nenhum dado sai daqui.',
   },
   {
     id: 'custom',
@@ -133,7 +133,7 @@ export const PRESETS_IA: PresetIa[] = [
     modelosSugeridos: [],
     requerChave: false,
     local: false,
-    descricao: 'Qualquer servidor compatível com OpenAI, Gemini ou Anthropic (proxy corporativo, vLLM, Azure, etc.).',
+    descricao: 'Outro servidor compatível com OpenAI, Gemini ou Anthropic, informado pelo seu suporte técnico.',
   },
 ];
 

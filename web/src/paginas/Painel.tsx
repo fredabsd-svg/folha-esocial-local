@@ -517,7 +517,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                           <td>
                             <button
                               type="button"
-                              className="painel-situacao"
+                              className="painel-comp-situacao"
                               title="Abrir as pendências desta competência"
                               onClick={(e) => {
                                 e.stopPropagation();
