@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, qs } from '../api';
+import { erroPeriodoPortal, limiteEntrega, ultimasEntregas } from '../../../server/src/compartilhado/periodo-portal';
+import './Portal.css';
 import {
   Aviso,
   Campo,
@@ -119,6 +121,7 @@ interface Portal {
 }
 interface Solicitacao {
   id: number;
+  importacao_id: number | null;
   emp_chave: string;
   documento_confirmado: string;
   perfil: string;
@@ -180,6 +183,7 @@ const TIPOS = [
 ];
 const STATUS: Record<string, string> = {
   aguardando_portal: 'Aguardando pedido no portal',
+  a_confirmar: 'Envio a confirmar',
   solicitado: 'Pedido feito no portal',
   disponivel: 'Disponível para baixar',
   baixado: 'Baixado',
@@ -1151,48 +1155,66 @@ function AbaMonitorEnvios() {
   );
 }
 
+const passosPortal = [
+  { nome: 'Acesso', fases: ['abrindo', 'login', 'perfil'] },
+  { nome: 'Pedido', fases: ['consulta', 'solicitando', 'aguardando'] },
+  { nome: 'Download', fases: ['baixando'] },
+  { nome: 'Conferência', fases: ['validando'] },
+  { nome: 'Importação', fases: ['importando', 'concluido'] },
+];
+
+function AndamentoPortal({ fase }: { fase: string }) {
+  const etapa = passosPortal.findIndex(p => p.fases.includes(fase));
+  return <ol className="andamento-portal" aria-label="Etapas da busca">
+    {passosPortal.map((p, i) => <li key={p.nome} className={i < etapa ? 'feito' : ''}
+      aria-current={i === etapa ? 'step' : undefined}>
+      <span aria-hidden>{i < etapa ? <IconeCheck size={14} /> : i + 1}</span>{p.nome}
+    </li>)}
+  </ol>;
+}
+
 // =================================================================== ABA 3: PORTAL WEB & PASTA MONITORADA
 function AbaPortalAssistido() {
-  const { empresas, empresa: empSel, notificar, dadosAlterados } = useApp();
+  const { empresas, empresa: emp, setEmpresa, notificar, dadosAlterados } = useApp();
   const portal = useCarregar(() => api.get<Portal>('/api/portal'), []);
-  const sols = useCarregar(() => api.get<Solicitacao[]>('/api/solicitacoes'), []);
-  const [emp, setEmp] = useState(empSel);
+  const sols = useCarregar(() => emp ? api.get<Solicitacao[]>('/api/solicitacoes'+qs({ empresa: emp })) : Promise.resolve([]), [emp]);
+  const historico = (sols.dados ?? []).filter(s => s.emp_chave === emp);
+  const [retomada, setRetomada] = useState<number | null>(null);
   const [iniciando, setIniciando] = useState(false);
+  const [parando, setParando] = useState(false);
   const [somenteConsulta, setSomenteConsulta] = useState(false);
-  const progresso = useCarregar(() => api.get<{consulta: ConsultaWeb | null}>('/api/portal/automatico'), []);
-  const atual = progresso.dados?.consulta;
+  const progresso = useCarregar(() => api.get<{ consulta: ConsultaWeb | null }>('/api/portal/automatico'), []);
+  const execucao = progresso.dados?.consulta;
+  const ocupado = !!execucao?.ativo;
+  const atual = execucao?.empresa === emp ? execucao : null;
+  const ultima = historico.find(s => s.id === atual?.solicitacaoId);
   const painel = useRef<HTMLElement>(null);
   const anterior = useRef<string | null>(null);
   useEffect(() => {
-    if (atual?.ativo) {
-      anterior.current = atual.id;
-      const t = window.setTimeout(progresso.recarregar, 2000);
+    if (execucao?.ativo) {
+      anterior.current = execucao.id;
+      const t = window.setTimeout(progresso.recarregar, progresso.erro ? 5000 : 2000);
       return () => window.clearTimeout(t);
     }
-    if (atual && anterior.current === atual.id) {
+    if (execucao && anterior.current === execucao.id) {
       anterior.current = null;
       sols.recarregar();
-      if (atual.importacaoId) dadosAlterados();
-      notificar(atual.mensagem, atual.fase === 'erro' ? 'erro' : undefined);
+      if (execucao.importacaoId) dadosAlterados();
+      if (execucao.empresa === emp) notificar(execucao.mensagem,
+        execucao.fase === 'erro' ? 'erro' : execucao.fase === 'interrompido' ? 'info' : 'sucesso');
     }
-  }, [atual,progresso.erro]);
-  const retomar = (chave:string, de:string, ate:string) => {
-    setEmp(chave);
-    setIni(de);
-    setFim(ate);
-    setTipo(TIPOS[0]);
-    setSomenteConsulta(true);
-    setDocDigitado('');
-    setConfirmado(false);
-    setErro('');
-    window.requestAnimationFrame(()=>document.getElementById('obt-doc')?.focus());
-  };
+  }, [execucao, progresso.erro, emp]);
   const parar = async () => {
-    if (!atual) return;
+    if (!atual?.ativo || parando) return;
+    setParando(true);
     try {
-      await api.del('/api/portal/automatico/'+atual.id);
+      await api.del('/api/portal/automatico/' + atual.id);
+    } catch (e) {
+      notificar((e as Error).message, 'erro');
+    } finally {
       progresso.recarregar();
-    } catch (e) { notificar((e as Error).message,'erro'); }
+      setParando(false);
+    }
   };
   const [perfil, setPerfil] = useState('');
   const [tipo, setTipo] = useState(TIPOS[0]);
@@ -1209,28 +1231,61 @@ function AbaPortalAssistido() {
   const [removendo, setRemovendo] = useState(false);
   const arquivoRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    setEmp(empSel);
+  const empresa = empresas.find(e => e.chave === emp);
+  const novaConsulta = () => {
+    setRetomada(null);
+    setSomenteConsulta(false);
     setDocDigitado('');
     setConfirmado(false);
-  }, [empSel]);
-  const empresa = empresas.find((e) => e.chave === emp);
-
-  // Pré-seleciona o perfil_acesso salvo na empresa ativa ao trocar empresa
-  useEffect(() => {
+    setErro('');
     setPerfil(mapearPerfilSalvo(empresa?.perfil_acesso));
-  }, [empresa?.chave, empresa?.perfil_acesso]);
+  };
+
+  useEffect(() => {
+    novaConsulta();
+    setCpfTrab('');
+    setAberto(null);
+    setImportarPara(null);
+    setRemoverSol(null);
+  }, [emp, empresa?.documento_completo, empresa?.perfil_acesso]);
+
+  const podeRetomar = (s: Solicitacao) => s.emp_chave === emp && s.tipo_solicitacao === TIPOS[0] &&
+    !!s.periodo_inicio && !!s.periodo_fim && !['importado', 'cancelado', 'expirado'].includes(s.status);
+  const retomar = (s: Solicitacao) => {
+    if (!podeRetomar(s) || ocupado) return;
+    novaConsulta();
+    setRetomada(s.id);
+    setIni(s.periodo_inicio!);
+    setFim(s.periodo_fim!);
+    setPerfil(mapearPerfilSalvo(s.perfil) || mapearPerfilSalvo(empresa?.perfil_acesso));
+    setTipo(TIPOS[0]);
+    setSomenteConsulta(true);
+    window.requestAnimationFrame(() => document.getElementById('obt-doc')?.focus());
+  };
+  const periodoInvalido = tipo === TIPOS[0] && ini && fim ? erroPeriodoPortal(ini, fim) : '';
+  const intervalo = (dias: number) => {
+    const periodo = ultimasEntregas(dias);
+    setIni(periodo.inicio);
+    setFim(periodo.fim);
+    setErro('');
+    setConfirmado(false);
+  };
 
   const docEsperado = empresa?.documento_completo ?? empresa?.nr_insc ?? '';
   const docConfere = !!docEsperado && docDigitado.replace(/[^0-9A-Za-z]/g, '').toUpperCase() === docEsperado.toUpperCase();
   const podeIniciar = !!empresa && !!perfil && docConfere && confirmado && (tipo !== TIPOS[1] || cpfTrab.replace(/\D/g, '').length === 11);
 
+  const pendente = !retomada && tipo === TIPOS[0] && historico.find(s =>
+    s.periodo_inicio === ini && s.periodo_fim === fim && s.documento_confirmado === docEsperado &&
+    ['a_confirmar', 'solicitado', 'disponivel'].includes(s.status));
   const iniciar = async (automatico = false) => {
     setErro('');
     setIniciando(true);
     try {
       const r = await api.post<{ id: number; consulta?: ConsultaWeb }>('/api/solicitacoes', {
-        automatico, somenteConsulta,
+        automatico,
+        somenteConsulta: !!retomada || somenteConsulta,
+        retomarId: automatico ? retomada ?? undefined : undefined,
         empresa: emp,
         documentoConfirmado: docDigitado,
         confirmado,
@@ -1242,10 +1297,10 @@ function AbaPortalAssistido() {
       });
       if (r.consulta) {
         anterior.current = r.consulta.id;
-        progresso.setDados({consulta:r.consulta});
-        setConfirmado(false);
+        progresso.setDados({ consulta: r.consulta });
+        novaConsulta();
         sols.recarregar();
-        window.requestAnimationFrame(()=>painel.current?.scrollIntoView({block:'nearest'}));
+        window.requestAnimationFrame(() => painel.current?.scrollIntoView({ block: 'start' }));
         return;
       }
       setAberto(r.id);
@@ -1253,13 +1308,19 @@ function AbaPortalAssistido() {
       window.open(portal.dados?.urlLogin, '_blank', 'noopener,noreferrer');
     } catch (e) {
       setErro((e as Error).message);
+      sols.recarregar();
       progresso.recarregar();
     } finally { setIniciando(false); }
   };
 
   const mudarStatus = async (id: number, status: string) => {
-    await api.put(`/api/solicitacoes/${id}`, { status });
-    sols.recarregar();
+    try {
+      await api.put(`/api/solicitacoes/${id}`, { status });
+      if (retomada === id) novaConsulta();
+      sols.recarregar();
+    } catch (e) {
+      notificar((e as Error).message, 'erro');
+    }
   };
 
   const enviar = async (arquivos: FileList | File[] | null, solicitacaoId: number | null) => {
@@ -1288,6 +1349,7 @@ function AbaPortalAssistido() {
     try {
       await api.del(`/api/solicitacoes/${removerSol.id}`);
       notificar(`Solicitação nº ${removerSol.id} removida.`);
+      if (retomada === removerSol.id) novaConsulta();
       setRemoverSol(null);
       sols.recarregar();
     } catch (e) {
@@ -1299,27 +1361,47 @@ function AbaPortalAssistido() {
 
   return (
     <div className="pilha">
-      <section className="cartao pilha" ref={painel} aria-live="polite" aria-label="Busca de XMLs">
-        <div className="linha" style={{flexWrap:'wrap',gap:10}}>
+      <section className="cartao pilha busca-portal" ref={painel} aria-live="polite" aria-label="Busca de XMLs">
+        <div className="linha" style={{ flexWrap: 'wrap', gap: 10 }}>
           <IconeNuvemDownload size={22} />
-          <h2>{atual?.ativo ? 'Consulta em andamento' : atual ? 'Última consulta' : 'Baixar e importar pelo Gov.br'}</h2>
+          <h2>{atual?.ativo ? 'Consulta em andamento' : atual && ultima ? 'Última consulta' : 'Baixar e importar pelo Gov.br'}</h2>
         </div>
-        {atual ? <>
-          <div className="legenda">Pedido local nº {atual.solicitacaoId} · {documentoEmpresa(atual.empresa)} · {data(atual.inicio)} a {data(atual.fim)}</div>
-          <div className={atual.fase === 'erro' ? 'aviso alerta' : 'aviso'}>{atual.mensagem}</div>
-          <div className="linha" style={{flexWrap:'wrap',gap:8}}>
-            {atual.ativo && <button className="botao" disabled={atual.fase === 'importando'} onClick={parar}>Interromper consulta local</button>}
-            {atual.importacaoId && <a className="botao primario" href={`#/importacoes/${atual.importacaoId}`}>Ver importação</a>}
-            {!atual.ativo && !atual.importacaoId && <button className="botao" onClick={()=>retomar(atual.empresa,atual.inicio,atual.fim)}>Retomar sem enviar novo pedido</button>}
+        {ocupado && !atual && execucao ? (
+          <div className="linha" style={{ flexWrap: 'wrap' }}>
+            <span>Há uma consulta em andamento em outra empresa.</span>
+            <button className="botao pequeno" onClick={() => setEmpresa(execucao.empresa)}>Acompanhar na empresa de origem</button>
           </div>
-        </> : <p>Selecione a empresa e as datas de entrega. Entre pelo Gov.br na janela que será aberta e confira o perfil no Web Geral. Se a seleção não for automática, escolha a empresa na janela do portal. O sistema procura o pedido, aguarda o ZIP e importa os XMLs.</p>}
-        {progresso.erro && <Erro texto={progresso.erro} />}
-        <span className="legenda">Requer Edge ou Chrome instalado. Digite sua senha e confirme o acesso apenas no portal oficial. Não feche a janela durante a busca. Se houver CAPTCHA, resolva no portal.</span>
+        ) : atual && (atual.ativo || ultima) ? <>
+          <div className="legenda">Pedido local nº {atual.solicitacaoId} · {empresa?.razao_social || documentoEmpresa(atual.empresa)} · {data(atual.inicio)} a {data(atual.fim)}</div>
+          {atual.ativo && <AndamentoPortal fase={atual.fase} />}
+          <div className={`aviso ${atual.fase === 'erro' ? 'alerta' : atual.fase === 'concluido' ? 'sucesso' : 'info'}`}>
+            {atual.mensagem}
+          </div>
+          <div className="linha" style={{ flexWrap: 'wrap', gap: 8 }}>
+            {atual.ativo && <button className="botao" disabled={parando || atual.fase === 'importando'} onClick={parar}>
+              {parando ? 'Interrompendo…' : 'Interromper consulta local'}
+            </button>}
+            {atual.importacaoId && ultima?.importacao_id === atual.importacaoId &&
+              <a className="botao primario" href={`#/importacoes/${atual.importacaoId}`}>Ver importação</a>}
+            {!atual.ativo && !atual.importacaoId && ultima && podeRetomar(ultima) && !retomada &&
+              <button className="botao" onClick={() => retomar(ultima)}>Retomar sem enviar novo pedido</button>}
+          </div>
+        </> : <p>Selecione a empresa e as datas de entrega. Faça login pelo Gov.br e confira o perfil no Web Geral. O sistema procura o pedido, aguarda o ZIP e importa os XMLs.</p>}
+        {progresso.erro && <div className="pilha"><Erro texto={progresso.erro} />
+          <button className="botao pequeno" onClick={progresso.recarregar}>Atualizar andamento</button>
+        </div>}
+        {(!atual || atual.ativo) && <span className="legenda">Use Edge ou Chrome. Informe a senha e resolva o CAPTCHA apenas no portal oficial. Mantenha a janela aberta durante a busca.</span>}
       </section>
 
       <div className="grade grade-2">
         <section className="cartao">
-          <h2>Empresa e período de entrega</h2>
+          <h2>{retomada ? `Retomar pedido nº ${retomada}` : 'Empresa e período de entrega'}</h2>
+          {retomada && <div className="aviso info" style={{ marginTop: 12 }}>
+            <div className="pilha">
+              Consulte o pedido original sem reenviá-lo. Confirme o documento para continuar.
+              <button type="button" className="botao pequeno" onClick={novaConsulta}>Sair da retomada</button>
+            </div>
+          </div>}
           <div className="etapas" style={{ marginTop: 12 }}>
             <div className={`etapa ${empresa ? 'feita' : ''}`}>
               <span className="n">1</span>
@@ -1328,12 +1410,8 @@ function AbaPortalAssistido() {
                   <select
                     id="obt-emp"
                     value={emp}
-                    onChange={(e) => {
-                      setEmp(e.target.value);
-                      setSomenteConsulta(false);
-                      setDocDigitado('');
-                      setConfirmado(false);
-                    }}
+                    disabled={!!retomada || iniciando}
+                    onChange={e => setEmpresa(e.target.value)}
                   >
                     <option value="">Selecione…</option>
                     {empresas.map((e) => (
@@ -1343,9 +1421,9 @@ function AbaPortalAssistido() {
                     ))}
                   </select>
                 </Campo>
-                {empresa && !empresa.documento_completo && (
+                {empresa?.tp_insc === '1' && !empresa.documento_completo && (
                   <span className="legenda">
-                    Esta empresa só tem a raiz do CNPJ. Para confirmar pelo número completo, complete o cadastro em Empresas; aqui a confirmação usa a raiz ({empresa.nr_insc}).
+                    O cadastro contém apenas a raiz do CNPJ ({empresa.nr_insc}). Complete o documento em Empresas para habilitar a seleção automática do perfil.
                   </span>
                 )}
               </div>
@@ -1374,7 +1452,7 @@ function AbaPortalAssistido() {
                   </div>
                 )}
                 <Campo rotulo="Tipo de pedido" id="obt-tipo">
-                  <select id="obt-tipo" value={tipo} onChange={(e) => setTipo(e.target.value)}>
+                  <select id="obt-tipo" disabled={!!retomada} value={tipo} onChange={(e) => setTipo(e.target.value)}>
                     {TIPOS.map((t) => (
                       <option key={t}>{t}</option>
                     ))}
@@ -1382,19 +1460,26 @@ function AbaPortalAssistido() {
                 </Campo>
                 <div className="grade grade-2">
                   <Campo rotulo="Data inicial" id="obt-ini">
-                    <input id="obt-ini" type="date" value={ini} onChange={(e) => setIni(e.target.value)} />
+                    <input id="obt-ini" type="date" disabled={!!retomada} max={tipo === TIPOS[0] ? limiteEntrega() : undefined} value={ini} onChange={(e) => setIni(e.target.value)} />
                   </Campo>
                   <Campo rotulo="Data final" id="obt-fim">
-                    <input id="obt-fim" type="date" value={fim} onChange={(e) => setFim(e.target.value)} />
+                    <input id="obt-fim" type="date" disabled={!!retomada} max={tipo === TIPOS[0] ? limiteEntrega() : undefined} value={fim} onChange={(e) => setFim(e.target.value)} />
                   </Campo>
                 </div>
+                {tipo === TIPOS[0] && !retomada && (
+                  <div className="linha" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    {[7, 30, 90].map(dias => <button key={dias} className="botao pequeno" type="button"
+                      onClick={() => intervalo(dias)}>Últimos {dias} dias</button>)}
+                  </div>
+                )}
+                {periodoInvalido && <Erro texto={periodoInvalido} />}
                 {tipo === TIPOS[1] && (
                   <Campo rotulo="CPF do trabalhador" id="obt-cpf">
                     <input id="obt-cpf" type="text" inputMode="numeric" value={cpfTrab} onChange={(e) => setCpfTrab(e.target.value)} />
                   </Campo>
                 )}
                 <span className="legenda">
-                  As datas são de entrega dos eventos, que podem ser diferentes da competência da folha. A busca automática aceita até 185 dias e termina, no máximo, dois dias antes de hoje.
+                  Use a data de entrega dos eventos, que pode ser diferente da competência. A busca automática aceita até 185 dias e inclui entregas até {data(limiteEntrega())}.
                 </span>
               </div>
             </div>
@@ -1419,7 +1504,7 @@ function AbaPortalAssistido() {
                 <Campo
                   rotulo={`Digite o ${empresa?.tp_insc === '2' ? 'CPF' : 'CNPJ'} para confirmar`}
                   id="obt-doc"
-                  ajuda={empresa?.documento_completo ? 'Número completo, com ou sem pontuação.' : 'Raiz do CNPJ (8 posições).'}
+                  ajuda={empresa?.documento_completo || empresa?.tp_insc === '2' ? 'Número completo, com ou sem pontuação.' : 'Raiz do CNPJ (8 posições).'}
                 >
                   <input
                     id="obt-doc"
@@ -1444,17 +1529,20 @@ function AbaPortalAssistido() {
                 {erro && <Erro texto={erro} />}
                 {tipo === TIPOS[0] ? <>
                   <label className="checkbox">
-                    <input type="checkbox" checked={somenteConsulta} onChange={e=>setSomenteConsulta(e.target.checked)} />
+                    <input type="checkbox" disabled={!!retomada} checked={somenteConsulta} onChange={e=>setSomenteConsulta(e.target.checked)} />
                     <span>Consultar apenas pedidos existentes</span>
                   </label>
-                  {!somenteConsulta && <span className="legenda">Se não houver pedido para o intervalo, o sistema enviará uma solicitação de download ao eSocial.</span>}
-                  <button type="button" className="botao primario" disabled={iniciando || !!atual?.ativo || !podeIniciar || !ini || !fim || !progresso.dados} onClick={()=>iniciar(true)}>
+                  {pendente && <button type="button" className="botao primario" disabled={ocupado} onClick={() => retomar(pendente)}>
+                    Retomar pedido nº {pendente.id} deste período
+                  </button>}
+                  {!pendente && !somenteConsulta && <span className="legenda">Se não houver pedido para o intervalo, o sistema enviará uma solicitação de download ao eSocial.</span>}
+                  {!pendente && <button type="button" className="botao primario" disabled={iniciando || ocupado || !podeIniciar || !ini || !fim || !!periodoInvalido || !progresso.dados || !!progresso.erro} onClick={()=>iniciar(true)}>
                     {iniciando ? 'Abrindo…' : somenteConsulta ? 'Entrar e consultar pedido' : 'Entrar com Gov.br e buscar XMLs'}
-                  </button>
+                  </button>}
                 </> : <span className="legenda">Para esse filtro, use a consulta manual. A automação cobre todos os eventos por período.</span>}
-                <button type="button" className="botao" disabled={iniciando || !!atual?.ativo || !podeIniciar || !portal.dados} onClick={()=>iniciar()}>
+                {!retomada && <button type="button" className="botao" disabled={iniciando || ocupado || !podeIniciar || !portal.dados} onClick={()=>iniciar()}>
                   Abrir portal para consulta manual
-                </button>
+                </button>}
               </div>
             </div>
           </div>
@@ -1519,14 +1607,16 @@ function AbaPortalAssistido() {
 
       <PastaMonitorada />
 
-      <section className="cartao">
+      <section className="cartao historico-portal">
         <div className="cartao-titulo">
-          <h2>Solicitações registradas</h2>
+          <h2>Solicitações desta empresa</h2>
           <span className="legenda">Acompanhe o que foi pedido no portal e o que já foi importado.</span>
         </div>
         {sols.carregando ? (
           <Carregando />
-        ) : !sols.dados?.length ? (
+        ) : sols.erro ? (
+          <Erro texto={sols.erro} />
+        ) : !historico.length ? (
           <p className="suave">Nenhuma solicitação registrada.</p>
         ) : (
           <div className="tabela-rolagem">
@@ -1544,18 +1634,18 @@ function AbaPortalAssistido() {
                 </tr>
               </thead>
               <tbody>
-                {sols.dados.map((s) => (
+                {historico.map((s) => (
                   <tr key={s.id}>
-                    <td className="dir num">{s.id}</td>
-                    <td>{empresas.find((e) => e.chave === s.emp_chave)?.razao_social ?? s.emp_chave}</td>
-                    <td>
+                    <td data-rotulo="Pedido" className="dir num">{s.id}</td>
+                    <td data-rotulo="Empresa">{empresas.find((e) => e.chave === s.emp_chave)?.razao_social ?? s.emp_chave}</td>
+                    <td data-rotulo="Tipo">
                       {s.tipo_solicitacao}
                       {s.cpf_trabalhador ? ` (CPF ${s.cpf_trabalhador})` : ''}
                     </td>
-                    <td className="num">{s.periodo_inicio ? `${data(s.periodo_inicio)} a ${data(s.periodo_fim)}` : '—'}</td>
-                    <td>{s.perfil}</td>
-                    <td className="num">{dataHora(s.confirmado_em)}</td>
-                    <td>
+                    <td data-rotulo="Entrega" className="num">{s.periodo_inicio ? `${data(s.periodo_inicio)} a ${data(s.periodo_fim)}` : '—'}</td>
+                    <td data-rotulo="Perfil">{s.perfil}</td>
+                    <td data-rotulo="Confirmação" className="num">{dataHora(s.confirmado_em)}</td>
+                    <td data-rotulo="Situação">
                       <label className="sr-only" htmlFor={`st-${s.id}`}>Situação</label>
                       <select disabled={!!atual?.ativo && atual.solicitacaoId === s.id} id={`st-${s.id}`} value={s.status} onChange={(e) => mudarStatus(s.id, e.target.value)}>
                         {Object.entries(STATUS).map(([k, v]) => (
@@ -1565,10 +1655,10 @@ function AbaPortalAssistido() {
                         ))}
                       </select>
                     </td>
-                    <td className="linha">
-                      {s.tipo_solicitacao === TIPOS[0] && s.periodo_inicio && s.periodo_fim && s.status !== 'importado' &&
-                        <button type="button" className="botao pequeno" disabled={!!atual?.ativo}
-                          onClick={()=>retomar(s.emp_chave,s.periodo_inicio!,s.periodo_fim!)}>Retomar</button>}
+                    <td data-rotulo="Ações" className="linha">
+                      {s.importacao_id && <a className="botao pequeno" href={`#/importacoes/${s.importacao_id}`}>Abrir importação</a>}
+                      {podeRetomar(s) && <button type="button" className="botao pequeno" disabled={ocupado || iniciando}
+                        onClick={() => retomar(s)}>Retomar</button>}
                       <button
                         type="button"
                         className="botao pequeno"

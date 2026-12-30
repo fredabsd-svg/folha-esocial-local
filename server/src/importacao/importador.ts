@@ -72,6 +72,28 @@ export async function importarArquivo(
       .lastInsertRowid,
   );
 
+  try {
+    return await processarImportacao(arm, cfg, arq, importacaoId, nomeSeguro, zip, anterior);
+  } catch (e) {
+    // Erros fora da leitura dos XMLs não podem deixar uma importação eternamente processando.
+    try {
+      if (db.open) db.prepare("UPDATE importacoes SET status = 'rejeitada', mensagem = ? WHERE id = ? AND status = 'processando'")
+        .run('Falha ao concluir a importação.', importacaoId);
+    } catch { /* Preserve a causa original. */ }
+    throw e;
+  }
+}
+
+async function processarImportacao(
+  arm: Armazenamento,
+  cfg: Pick<Config, 'limitesXml' | 'limitesZip'>,
+  arq: ArquivoParaImportar,
+  importacaoId: number,
+  nomeSeguro: string,
+  zip: boolean,
+  anterior?: { id: number },
+): Promise<ResumoImportacao> {
+  const db = arm.db;
   const resumo: ResumoImportacao = {
     importacaoId,
     nomeArquivo: nomeSeguro,
@@ -241,6 +263,7 @@ export async function importarArquivo(
           });
           resumo.recibos++;
         } else if (atual.nr_recibo !== r.nrRecibo) {
+          resumo.eventos.conflitos++;
           insConflito.run(
             r.eventoId,
             importacaoId,
@@ -339,7 +362,7 @@ export async function importarArquivo(
     JSON.stringify(resumo),
     importacaoId,
   );
-  if (arq.solicitacaoId && resumo.status === 'concluida' && resumo.eventos.encontrados > 0) {
+  if (arq.solicitacaoId && resumo.status === 'concluida' && resumo.eventos.encontrados > 0 && resumo.eventos.conflitos === 0) {
     db.prepare(`UPDATE solicitacoes SET status = 'importado', atualizado_em = ? WHERE id = ?`).run(agora(), arq.solicitacaoId);
   }
   arm.auditar('importacao', `importacao=${importacaoId} eventos=${resumo.eventos.encontrados} novos=${resumo.eventos.novos}`);

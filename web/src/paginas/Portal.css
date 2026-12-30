@@ -1,0 +1,84 @@
+.busca-portal { scroll-margin-top: calc(var(--topo-altura) + 12px); }
+.andamento-portal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.andamento-portal li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--cor-texto-3);
+  font-size: var(--t-legenda);
+  font-weight: 600;
+}
+.andamento-portal li span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--cor-borda);
+  border-radius: 50%;
+  font-variant-numeric: tabular-nums;
+}
+.andamento-portal li[aria-current], .andamento-portal li.feito { color: var(--cor-primaria); }
+.andamento-portal li[aria-current] span {
+  background: var(--cor-primaria-btn);
+  color: white;
+  border-color: transparent;
+}
+.andamento-portal li.feito span { background: var(--cor-primaria-suave); border-color: var(--cor-primaria-borda); }
+@media (max-width: 680px) {
+  .andamento-portal li:not([aria-current]) { display: none; }
+  .busca-portal + .grade .etapa { grid-template-columns: 26px minmax(0,1fr); }
+  .busca-portal + .grade .etapa .n { width: 26px; height: 26px; }
+}
+
+.historico-portal .tabela-rolagem { position: relative; }
+@media (max-width: 680px) {
+  .busca-portal .botao, .busca-portal + .grade .botao {
+    white-space: normal;
+    height: auto;
+    min-height: 40px;
+    padding-block: 7px;
+  }
+  .historico-portal .tabela-rolagem { border: 0; }
+  .historico-portal table.dados, .historico-portal tbody { display: block; }
+  .historico-portal thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .historico-portal tbody tr {
+    display: block;
+    padding-block: 10px;
+    border-top: 1px solid var(--cor-borda);
+  }
+  .historico-portal table.dados td {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 10px;
+    padding: 5px 0;
+    border: none;
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .historico-portal td:not(.linha)::before {
+    content: attr(data-rotulo);
+    color: var(--cor-texto-3);
+    font-weight: 600;
+  }
+  .historico-portal table.dados td.linha {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 10px;
+  }
+  .historico-portal td select { width: 100%; }
+}
