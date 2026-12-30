@@ -1,3 +1,5 @@
+import { ImportacaoPortal } from './automacao/importacao-portal.js';
+import { validarDatas } from './automacao/portal-web.js';
 import { listarConversas, abrirConversa, excluirConversa, gravarTurno } from './integracoes/conversas.js';
 import { consultaLocal } from './integracoes/consulta-local.js';
 import type { MultipartFile } from '@fastify/multipart';
@@ -152,6 +154,13 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   const arm = () => estado.arm;
   const db = () => estado.arm.db;
   const cfg = estado.cfg;
+  const portalWeb = new ImportacaoPortal();
+  app.addHook('onClose', async () => { await portalWeb.parar(); });
+  const exigirPortalLivre = (id?: number) => {
+    const atual = portalWeb.status;
+    if (atual?.ativo && (id === undefined || id === atual.solicitacaoId))
+      throw new ErroHttp(409, 'Aguarde ou interrompa a consulta ao eSocial em Obter XMLs.');
+  };
 
   const aposImportar = (empresasAfetadas?: Array<{ empChave: string; importacaoId?: number | null }>) => {
     setImmediate(() => {
@@ -278,6 +287,8 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.delete('/api/empresas/:id', async (req) => {
+    exigirPortalLivre();
+    portalWeb.limpar();
     const id = idValido((req.params as Q).id);
     const res = db().prepare('DELETE FROM empresas WHERE id = ?').run(id);
     if (res.changes === 0) throw new ErroHttp(404, 'Empresa não encontrada.');
@@ -286,6 +297,8 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.post('/api/empresas/:id/excluir-dados', async (req) => {
+    exigirPortalLivre();
+    portalWeb.limpar();
     const id = idValido((req.params as Q).id);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const emp = db().prepare('SELECT chave FROM empresas WHERE id = ?').get(id) as { chave: string } | undefined;
@@ -316,6 +329,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const { arquivos, campos } = await lerArquivos(req);
     if (!arquivos.length) throw new ErroHttp(400, 'Nenhum arquivo enviado.');
     const solicitacaoId = campos.solicitacaoId ? idValido(campos.solicitacaoId) : null;
+    if (solicitacaoId) exigirPortalLivre(solicitacaoId);
     const resultados = [];
     for (const a of arquivos) {
       resultados.push(await importarArquivo(arm(), cfg, { nomeArquivo: a.nome, dados: a.dados, origem: 'upload', solicitacaoId }));
@@ -584,15 +598,23 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   // ---------------------------------------------------------------- obtenção pelo portal oficial
+  app.get('/api/portal/automatico', async () => ({ consulta: portalWeb.status }));
+  app.delete('/api/portal/automatico/:id', async (req) => {
+    if (portalWeb.status?.id !== (req.params as Q).id) throw new ErroHttp(404, 'Consulta não encontrada.');
+    if (portalWeb.status?.fase === 'importando') throw new ErroHttp(409, 'A gravação dos eventos já começou.');
+    await portalWeb.parar();
+    return { consulta: portalWeb.status };
+  });
+
   app.get('/api/portal', async () => ({
     urlLogin: arm().obterConfig('url_portal', URL_PORTAL_PADRAO),
-    urlDocumentacao: 'https://www.gov.br/esocial/pt-br/documentacao-tecnica',
+    urlDocumentacao: 'https://www.gov.br/esocial/pt-br/empresas/manual-web-geral/manual-web-geral',
     orientacoes: {
-      fonte: 'Notícia oficial "eSocial Download: para facilitar a vida do empregador" (gov.br/esocial), consultada em 23/09/2026',
+      fonte: 'Manual oficial do eSocial Web Geral, seção eSocial Download',
       itens: [
-        'Menu Download › Solicitação: escolha o tipo de pedido (período, trabalhador, tabelas etc.) e o intervalo.',
-        'Acompanhe e baixe os arquivos em Download › Painel de download. O arquivo é um ZIP com XMLs; cada XML traz o evento e o seu recibo.',
-        'Segundo a orientação oficial, apenas o titular ou o responsável legal têm acesso ao menu Download. Verifique no portal as regras vigentes para o seu perfil.',
+        'No Web Geral, use Download › Solicitação e indique as datas de entrega dos eventos.',
+        'Para consultar o andamento e baixar o ZIP, use Download › Consulta.',
+        'O procurador precisa de poderes para eSocial Download. Confirme se o perfil selecionado tem acesso.',
         'O portal informa limites de quantidade de pedidos, intervalo de datas, volume de registros e prazo de disponibilidade dos arquivos. Esses limites podem mudar: siga sempre o que o portal exibir.',
       ],
     },
@@ -638,19 +660,36 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new ErroHttp(400, 'Datas no formato AAAA-MM-DD.');
       return s ?? null;
     };
+    const inicio = per(b.periodoInicio), fim = per(b.periodoFim);
+    const automatico = b.automatico === true;
+    if (automatico) {
+      exigirPortalLivre();
+      const cadastro = db().prepare('SELECT documento_completo FROM empresas WHERE chave=?').get(empresa) as {documento_completo:string|null}|undefined;
+      if (!cadastro || doc !== (cadastro.documento_completo || empresa.split(':')[1]))
+        throw new ErroHttp(400, 'O documento não corresponde ao cadastro atual.');
+      if (tipo !== 'Todos os eventos entregues no período') throw new ErroHttp(400, 'Selecione todos os eventos entregues no período.');
+      try { validarDatas(inicio ?? '',fim ?? ''); }
+      catch (e) { throw new ErroHttp(400, (e as Error).message); }
+    }
     const id = db()
       .prepare(
         `INSERT INTO solicitacoes (emp_chave, documento_confirmado, perfil, tipo_solicitacao, periodo_inicio, periodo_fim, cpf_trabalhador, status, observacao, confirmado_em, atualizado_em)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'aguardando_portal', ?, ?, ?)`,
       )
-      .run(empresa, doc, perfil, tipo, per(b.periodoInicio), per(b.periodoFim), texto(b.cpfTrabalhador, 14)?.replace(/\D/g, '') || null, texto(b.observacao) ?? null, agora(), agora())
+      .run(empresa, doc, perfil, tipo, inicio, fim, tipo === 'Eventos de um trabalhador' ? texto(b.cpfTrabalhador, 14)?.replace(/\D/g, '') || null : null, texto(b.observacao) ?? null, agora(), agora())
       .lastInsertRowid;
     arm().auditar('solicitacao_registrada', `id=${id}`);
+    if (automatico) {
+      const consulta = portalWeb.iniciar(arm(),cfg,{empresa,perfil,documento:doc,inicio:inicio!,fim:fim!,somenteConsulta:b.somenteConsulta === true},
+        Number(id), importacaoId => aposImportar([{empChave:empresa,importacaoId}]));
+      return { id:Number(id), consulta };
+    }
     return { id: Number(id) };
   });
 
   app.put('/api/solicitacoes/:id', async (req) => {
     const id = idValido((req.params as Q).id);
+    exigirPortalLivre(id);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const status = texto(b.status, 30);
     const validos = ['aguardando_portal', 'solicitado', 'disponivel', 'baixado', 'importado', 'expirado', 'cancelado'];
@@ -664,6 +703,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
 
   app.delete('/api/solicitacoes/:id', async (req) => {
     const id = idValido((req.params as Q).id);
+    exigirPortalLivre(id);
     const res = db().prepare('DELETE FROM solicitacoes WHERE id = ?').run(id);
     if (res.changes === 0) throw new ErroHttp(404, 'Solicitação não encontrada.');
     return { ok: true };
@@ -685,6 +725,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const nomes = Array.isArray(b.arquivos) ? b.arquivos.filter((x): x is string => typeof x === 'string').slice(0, 50) : [];
     if (!nomes.length) throw new ErroHttp(400, 'Selecione ao menos um arquivo.');
     const solicitacaoId = b.solicitacaoId !== undefined && b.solicitacaoId !== null && b.solicitacaoId !== '' ? idValido(b.solicitacaoId) : null;
+    if (solicitacaoId) exigirPortalLivre(solicitacaoId);
     const resultados = [];
     for (const nome of nomes) {
       const exec = await comLockArquivoPasta(arm(), nome, async () => {
@@ -812,10 +853,13 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.post('/api/dados/restaurar', async (req) => {
+    exigirPortalLivre();
+    portalWeb.limpar();
     const { arquivos, campos } = await lerArquivos(req);
     if (arquivos.length !== 1) throw new ErroHttp(400, 'Envie o arquivo de backup.');
     if (campos.confirmacao !== 'SUBSTITUIR') throw new ErroHttp(400, 'Digite SUBSTITUIR para confirmar a substituição dos dados atuais.');
     try {
+      exigirPortalLivre();
       return await restaurarBackup(arm(), arquivos[0].dados, validarSenhaBackup(campos.senha));
     } catch (e) {
       throw new ErroHttp(400, (e as Error).message);
@@ -823,6 +867,8 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   app.post('/api/dados/excluir-tudo', async (req) => {
+    exigirPortalLivre();
+    portalWeb.limpar();
     const b = (req.body ?? {}) as Record<string, unknown>;
     if (b.confirmacao !== 'EXCLUIR TODOS OS DADOS') throw new ErroHttp(400, 'Digite EXCLUIR TODOS OS DADOS para confirmar.');
     await excluirTudo(arm());

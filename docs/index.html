@@ -216,7 +216,7 @@
         <div class="numeros">
           <div><strong>14</strong><span>relatórios prontos</span></div>
           <div><strong>4 origens</strong><span>XML · calculado · complementado · ausente</span></div>
-          <div><strong>99</strong><span>testes automatizados</span></div>
+          <div><strong>105</strong><span>testes automatizados</span></div>
           <div><strong>Armazenamento local</strong><span>banco e arquivos cifrados</span></div>
         </div>
       </div>
@@ -290,7 +290,7 @@
           <h2>Do portal ao relatório em quatro passos</h2>
         </div>
         <div class="passos">
-          <div class="passo"><h3>Obtenha</h3><p>Peça os eventos no eSocial Download com seu login Gov.br. O sistema registra a solicitação e abre o portal oficial.</p></div>
+          <div class="passo"><h3>Obtenha</h3><p>Selecione o período de entrega e entre pelo Gov.br. O sistema acompanha o pedido e importa o ZIP quando disponível.</p></div>
           <div class="passo"><h3>Importe</h3><p>Arraste o ZIP. Eventos, recibos e totalizadores são lidos, validados e deduplicados.</p></div>
           <div class="passo"><h3>Confira</h3><p>Veja divergências entre o XML e o recálculo e complemente o que o eSocial não recebe.</p></div>
           <div class="passo"><h3>Exporte</h3><p>Gere PDF, XLSX ou CSV com a sua marca e guarde no histórico.</p></div>
@@ -391,8 +391,8 @@ npm start</pre>
           <span class="sobre">Perguntas frequentes</span>
           <h2>Dúvidas comuns</h2>
         </div>
-        <details><summary>O relatório é um documento oficial do eSocial?</summary><p>Não. Todos os relatórios são prévias para conferência profissional, identificadas com marca d’água. Nada é transmitido ao governo.</p></details>
-        <details><summary>O sistema acessa o eSocial com a minha senha?</summary><p>Não. O login é feito por você no portal oficial, numa aba do seu navegador. O sistema só registra a solicitação e importa o ZIP que você baixar.</p></details>
+        <details><summary>O relatório é um documento oficial do eSocial?</summary><p>Não. Todos os relatórios são prévias para conferência profissional, identificadas com marca d’água. A geração do relatório não transmite eventos ao governo.</p></details>
+        <details><summary>O sistema acessa o eSocial com a minha senha?</summary><p>Não. O login é feito por você no portal oficial, numa aba do seu navegador. A busca por período pode enviar o pedido e importar o ZIP após sua autenticação.</p></details>
         <details><summary>E se faltar informação no XML?</summary><p>O campo aparece como <strong>ausente</strong> — nunca como zero. Você pode complementar com origem e data, e o cálculo que dependia dele passa a ser feito.</p></details>
         <details><summary>As tabelas de INSS e IRRF ficam desatualizadas?</summary><p>As tabelas têm vigência, versão e fonte e podem ser atualizadas pela tela, sem mexer no código. Competências sem tabela geram cálculo “incompleto”, nunca um valor inventado.</p></details>
         <details><summary>Funciona com o CNPJ alfanumérico?</summary><p>Sim. Cadastro, leitura dos XMLs e chaves internas aceitam o novo formato.</p></details>

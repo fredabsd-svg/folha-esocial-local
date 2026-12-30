@@ -108,6 +108,10 @@ interface RespMonitor {
   linhaDoTempo: MonitorItem[];
 }
 
+interface ConsultaWeb {
+  id: string; solicitacaoId: number; empresa: string; inicio: string; fim: string;
+  ativo: boolean; fase: string; mensagem: string; importacaoId?: number;
+}
 interface Portal {
   urlLogin: string;
   urlDocumentacao: string;
@@ -186,7 +190,7 @@ const STATUS: Record<string, string> = {
 
 function normalizarAba(raw?: string): AbaObter {
   if (raw === 'a1' || raw === 'monitor' || raw === 'portal') return raw;
-  return 'a1';
+  return 'portal';
 }
 
 function mapearPerfilSalvo(perfilSalvo?: string | null): string {
@@ -225,7 +229,7 @@ export function ObterXmls({ abaInicial }: { abaInicial?: string }) {
         <div>
           <h1>Obter XMLs & Sincronização eSocial</h1>
           <p>
-            Sincronize diretamente pelo Webservice oficial com Certificado Digital A1, monitore tudo o que subiu para o eSocial ou utilize o fluxo assistido pelo portal web.
+            Entre pelo Gov.br para buscar os XMLs do período ou use a conexão com certificado A1.
           </p>
         </div>
       </div>
@@ -234,9 +238,9 @@ export function ObterXmls({ abaInicial }: { abaInicial?: string }) {
         ativa={aba}
         aoMudar={setAba}
         abas={[
+          { id: 'portal', rotulo: 'Gov.br e downloads', icone: <IconeNuvemDownload size={15} /> },
           { id: 'a1', rotulo: 'Conexão Direta A1', icone: <IconeChave size={15} /> },
           { id: 'monitor', rotulo: 'Monitor "O que subiu"', icone: <IconeRadar size={15} /> },
-          { id: 'portal', rotulo: 'Portal Web & Pasta Monitorada', icone: <IconeNuvemDownload size={15} /> },
         ]}
       />
 
@@ -1153,6 +1157,43 @@ function AbaPortalAssistido() {
   const portal = useCarregar(() => api.get<Portal>('/api/portal'), []);
   const sols = useCarregar(() => api.get<Solicitacao[]>('/api/solicitacoes'), []);
   const [emp, setEmp] = useState(empSel);
+  const [iniciando, setIniciando] = useState(false);
+  const [somenteConsulta, setSomenteConsulta] = useState(false);
+  const progresso = useCarregar(() => api.get<{consulta: ConsultaWeb | null}>('/api/portal/automatico'), []);
+  const atual = progresso.dados?.consulta;
+  const painel = useRef<HTMLElement>(null);
+  const anterior = useRef<string | null>(null);
+  useEffect(() => {
+    if (atual?.ativo) {
+      anterior.current = atual.id;
+      const t = window.setTimeout(progresso.recarregar, 2000);
+      return () => window.clearTimeout(t);
+    }
+    if (atual && anterior.current === atual.id) {
+      anterior.current = null;
+      sols.recarregar();
+      if (atual.importacaoId) dadosAlterados();
+      notificar(atual.mensagem, atual.fase === 'erro' ? 'erro' : undefined);
+    }
+  }, [atual,progresso.erro]);
+  const retomar = (chave:string, de:string, ate:string) => {
+    setEmp(chave);
+    setIni(de);
+    setFim(ate);
+    setTipo(TIPOS[0]);
+    setSomenteConsulta(true);
+    setDocDigitado('');
+    setConfirmado(false);
+    setErro('');
+    window.requestAnimationFrame(()=>document.getElementById('obt-doc')?.focus());
+  };
+  const parar = async () => {
+    if (!atual) return;
+    try {
+      await api.del('/api/portal/automatico/'+atual.id);
+      progresso.recarregar();
+    } catch (e) { notificar((e as Error).message,'erro'); }
+  };
   const [perfil, setPerfil] = useState('');
   const [tipo, setTipo] = useState(TIPOS[0]);
   const [ini, setIni] = useState('');
@@ -1168,7 +1209,11 @@ function AbaPortalAssistido() {
   const [removendo, setRemovendo] = useState(false);
   const arquivoRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setEmp((e) => e || empSel), [empSel]);
+  useEffect(() => {
+    setEmp(empSel);
+    setDocDigitado('');
+    setConfirmado(false);
+  }, [empSel]);
   const empresa = empresas.find((e) => e.chave === emp);
 
   // Pré-seleciona o perfil_acesso salvo na empresa ativa ao trocar empresa
@@ -1180,10 +1225,12 @@ function AbaPortalAssistido() {
   const docConfere = !!docEsperado && docDigitado.replace(/[^0-9A-Za-z]/g, '').toUpperCase() === docEsperado.toUpperCase();
   const podeIniciar = !!empresa && !!perfil && docConfere && confirmado && (tipo !== TIPOS[1] || cpfTrab.replace(/\D/g, '').length === 11);
 
-  const iniciar = async () => {
+  const iniciar = async (automatico = false) => {
     setErro('');
+    setIniciando(true);
     try {
-      const r = await api.post<{ id: number }>('/api/solicitacoes', {
+      const r = await api.post<{ id: number; consulta?: ConsultaWeb }>('/api/solicitacoes', {
+        automatico, somenteConsulta,
         empresa: emp,
         documentoConfirmado: docDigitado,
         confirmado,
@@ -1193,12 +1240,21 @@ function AbaPortalAssistido() {
         periodoFim: fim || undefined,
         cpfTrabalhador: cpfTrab || undefined,
       });
+      if (r.consulta) {
+        anterior.current = r.consulta.id;
+        progresso.setDados({consulta:r.consulta});
+        setConfirmado(false);
+        sols.recarregar();
+        window.requestAnimationFrame(()=>painel.current?.scrollIntoView({block:'nearest'}));
+        return;
+      }
       setAberto(r.id);
       sols.recarregar();
       window.open(portal.dados?.urlLogin, '_blank', 'noopener,noreferrer');
     } catch (e) {
       setErro((e as Error).message);
-    }
+      progresso.recarregar();
+    } finally { setIniciando(false); }
   };
 
   const mudarStatus = async (id: number, status: string) => {
@@ -1243,18 +1299,27 @@ function AbaPortalAssistido() {
 
   return (
     <div className="pilha">
-      <details className="cartao" style={{ padding: 'var(--e3) var(--e5)' }}>
-        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
-          Segurança e funcionamento: suas credenciais Gov.br ficam somente no portal oficial
-        </summary>
-        <p className="pequeno suave" style={{ marginTop: 10, marginBottom: 0 }}>
-          O login acontece no site oficial, em uma aba do navegador. Este fluxo assistido não pede, não vê e não guarda senha Gov.br, token ou cookie. Você faz o pedido no portal e importa aqui o ZIP baixado (ou usa a pasta monitorada abaixo).
-        </p>
-      </details>
+      <section className="cartao pilha" ref={painel} aria-live="polite" aria-label="Busca de XMLs">
+        <div className="linha" style={{flexWrap:'wrap',gap:10}}>
+          <IconeNuvemDownload size={22} />
+          <h2>{atual?.ativo ? 'Consulta em andamento' : atual ? 'Última consulta' : 'Baixar e importar pelo Gov.br'}</h2>
+        </div>
+        {atual ? <>
+          <div className="legenda">Pedido local nº {atual.solicitacaoId} · {documentoEmpresa(atual.empresa)} · {data(atual.inicio)} a {data(atual.fim)}</div>
+          <div className={atual.fase === 'erro' ? 'aviso alerta' : 'aviso'}>{atual.mensagem}</div>
+          <div className="linha" style={{flexWrap:'wrap',gap:8}}>
+            {atual.ativo && <button className="botao" disabled={atual.fase === 'importando'} onClick={parar}>Interromper consulta local</button>}
+            {atual.importacaoId && <a className="botao primario" href={`#/importacoes/${atual.importacaoId}`}>Ver importação</a>}
+            {!atual.ativo && !atual.importacaoId && <button className="botao" onClick={()=>retomar(atual.empresa,atual.inicio,atual.fim)}>Retomar sem enviar novo pedido</button>}
+          </div>
+        </> : <p>Selecione a empresa e as datas de entrega. Entre pelo Gov.br na janela que será aberta e confira o perfil no Web Geral. Se a seleção não for automática, escolha a empresa na janela do portal. O sistema procura o pedido, aguarda o ZIP e importa os XMLs.</p>}
+        {progresso.erro && <Erro texto={progresso.erro} />}
+        <span className="legenda">Requer Edge ou Chrome instalado. Digite sua senha e confirme o acesso apenas no portal oficial. Não feche a janela durante a busca. Se houver CAPTCHA, resolva no portal.</span>
+      </section>
 
       <div className="grade grade-2">
         <section className="cartao">
-          <h2>Nova consulta no portal web</h2>
+          <h2>Empresa e período de entrega</h2>
           <div className="etapas" style={{ marginTop: 12 }}>
             <div className={`etapa ${empresa ? 'feita' : ''}`}>
               <span className="n">1</span>
@@ -1265,6 +1330,7 @@ function AbaPortalAssistido() {
                     value={emp}
                     onChange={(e) => {
                       setEmp(e.target.value);
+                      setSomenteConsulta(false);
                       setDocDigitado('');
                       setConfirmado(false);
                     }}
@@ -1303,7 +1369,7 @@ function AbaPortalAssistido() {
                 {perfil.startsWith('Procurador') && (
                   <div className="aviso alerta">
                     <div>
-                      O comunicado oficial informa que o menu Download é restrito ao titular e ao responsável legal. Antes de continuar, verifique no portal se o seu perfil de procurador tem acesso a essa função. Se não tiver, use a aba <strong>Conexão Direta A1</strong> ou peça ao cliente para fazer o download.
+                      Verifique se a procuração inclui o serviço eSocial Download e use o certificado se o portal exigir.
                     </div>
                   </div>
                 )}
@@ -1328,7 +1394,7 @@ function AbaPortalAssistido() {
                   </Campo>
                 )}
                 <span className="legenda">
-                  O portal define os limites de período, quantidade de pedidos e volume. Este sistema não impõe esses limites: siga o que o portal mostrar.
+                  As datas são de entrega dos eventos, que podem ser diferentes da competência da folha. A busca automática aceita até 185 dias e termina, no máximo, dois dias antes de hoje.
                 </span>
               </div>
             </div>
@@ -1376,19 +1442,26 @@ function AbaPortalAssistido() {
                   </span>
                 </label>
                 {erro && <Erro texto={erro} />}
-                <button type="button" className="botao primario" disabled={!podeIniciar || !portal.dados} onClick={iniciar}>
-                  Registrar e abrir o portal oficial do eSocial
+                {tipo === TIPOS[0] ? <>
+                  <label className="checkbox">
+                    <input type="checkbox" checked={somenteConsulta} onChange={e=>setSomenteConsulta(e.target.checked)} />
+                    <span>Consultar apenas pedidos existentes</span>
+                  </label>
+                  {!somenteConsulta && <span className="legenda">Se não houver pedido para o intervalo, o sistema enviará uma solicitação de download ao eSocial.</span>}
+                  <button type="button" className="botao primario" disabled={iniciando || !!atual?.ativo || !podeIniciar || !ini || !fim || !progresso.dados} onClick={()=>iniciar(true)}>
+                    {iniciando ? 'Abrindo…' : somenteConsulta ? 'Entrar e consultar pedido' : 'Entrar com Gov.br e buscar XMLs'}
+                  </button>
+                </> : <span className="legenda">Para esse filtro, use a consulta manual. A automação cobre todos os eventos por período.</span>}
+                <button type="button" className="botao" disabled={iniciando || !!atual?.ativo || !podeIniciar || !portal.dados} onClick={()=>iniciar()}>
+                  Abrir portal para consulta manual
                 </button>
-                <span className="legenda">
-                  Abre {portal.dados?.urlLogin ?? 'o portal'} em nova aba. Endereço configurável em Configurações (somente domínios .gov.br).
-                </span>
               </div>
             </div>
           </div>
         </section>
 
         <section className="cartao pilha">
-          <h2>Importar o arquivo baixado</h2>
+          <h2>Importação manual ou por pasta</h2>
           <Dropzone
             onFiles={(files) => enviar(files, aberto)}
             accept=".zip,.xml"
@@ -1484,7 +1557,7 @@ function AbaPortalAssistido() {
                     <td className="num">{dataHora(s.confirmado_em)}</td>
                     <td>
                       <label className="sr-only" htmlFor={`st-${s.id}`}>Situação</label>
-                      <select id={`st-${s.id}`} value={s.status} onChange={(e) => mudarStatus(s.id, e.target.value)}>
+                      <select disabled={!!atual?.ativo && atual.solicitacaoId === s.id} id={`st-${s.id}`} value={s.status} onChange={(e) => mudarStatus(s.id, e.target.value)}>
                         {Object.entries(STATUS).map(([k, v]) => (
                           <option key={k} value={k}>
                             {v}
@@ -1493,9 +1566,13 @@ function AbaPortalAssistido() {
                       </select>
                     </td>
                     <td className="linha">
+                      {s.tipo_solicitacao === TIPOS[0] && s.periodo_inicio && s.periodo_fim && s.status !== 'importado' &&
+                        <button type="button" className="botao pequeno" disabled={!!atual?.ativo}
+                          onClick={()=>retomar(s.emp_chave,s.periodo_inicio!,s.periodo_fim!)}>Retomar</button>}
                       <button
                         type="button"
                         className="botao pequeno"
+                        disabled={!!atual?.ativo && atual.solicitacaoId === s.id}
                         onClick={() => {
                           setImportarPara(s.id);
                           arquivoRef.current?.click();
@@ -1503,7 +1580,7 @@ function AbaPortalAssistido() {
                       >
                         Importar arquivo
                       </button>
-                      <button type="button" className="botao pequeno perigo" onClick={() => setRemoverSol(s)}>
+                      <button type="button" className="botao pequeno perigo" disabled={!!atual?.ativo && atual.solicitacaoId === s.id} onClick={() => setRemoverSol(s)}>
                         Remover
                       </button>
                     </td>

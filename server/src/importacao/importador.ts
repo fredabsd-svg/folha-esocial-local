@@ -19,7 +19,7 @@ import { ehZip, lerZip, ZipRejeitadoError } from '../xml/zip.js';
 export interface ArquivoParaImportar {
   nomeArquivo: string;
   dados: Buffer;
-  origem: 'upload' | 'pasta_monitorada' | 'demonstracao';
+  origem: 'portal_esocial' | 'upload' | 'pasta_monitorada' | 'demonstracao';
   solicitacaoId?: number | null;
 }
 
@@ -339,7 +339,7 @@ export async function importarArquivo(
     JSON.stringify(resumo),
     importacaoId,
   );
-  if (arq.solicitacaoId) {
+  if (arq.solicitacaoId && resumo.status === 'concluida' && resumo.eventos.encontrados > 0) {
     db.prepare(`UPDATE solicitacoes SET status = 'importado', atualizado_em = ? WHERE id = ?`).run(agora(), arq.solicitacaoId);
   }
   arm.auditar('importacao', `importacao=${importacaoId} eventos=${resumo.eventos.encontrados} novos=${resumo.eventos.novos}`);
