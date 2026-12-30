@@ -219,7 +219,12 @@ function montarDm(
   const compativeis = candidatos.filter((x) => x.tpPgto === tpPgtoEsperado);
   // Não escolher arbitrariamente entre dois pagamentos do mesmo demonstrativo.
   const pagamento = compativeis.length === 1 ? compativeis[0] : undefined;
-  const pago = pagamento?.vrLiq ?? va(`S-1210 com o pagamento do demonstrativo ${ideDmDev} não encontrado`, 'moeda');
+  const pago = pagamento?.vrLiq ?? va(
+    compativeis.length > 1
+      ? `Há ${compativeis.length} pagamentos no S-1210 para o demonstrativo ${ideDmDev}: confira qual vale`
+      : `S-1210 com o pagamento do demonstrativo ${ideDmDev} não encontrado`,
+    'moeda',
+  );
   const cmp = comparar(liq.valor, pagamento?.vNum ?? null, tab.tolerancia, !!liq.ref.incompleto);
   return {
     ideDmDev,
@@ -248,6 +253,11 @@ function montarDm(
 }
 
 // ------------------------------------------------------------------ totalizadores
+/** Sem base conhecida não há tributo a mostrar: o resultado fica sem valor, nunca 0,00. */
+function exigirBase(r: Resultado, base: Resultado): Resultado {
+  return base.valor == null ? { valor: null, ref: { ...r.ref, parametros: undefined, memoria: undefined } } : r;
+}
+
 const TP_VALOR_5001_SEGURADO = new Set(['11', '12', '13', '14', '19']);
 export const fgtsCompensatorio = (tp?: string) => !!tp && /^(?:4[1-9]|50)$/.test(tp);
 
@@ -349,9 +359,10 @@ export function vxRubricas(itens: ItemRem[], codigos: string[], campo: 'cp' | 'i
   const sel2 = comInc.filter((i) => i.rub.tp !== '3' && i.rub.tp !== '4');
   const informativas = comInc.length - sel2.length;
   if (!sel2.length) return va(`Nenhuma rubrica de desconto com incidência ${codigos.join('/')} (${rotulo})`, 'moeda');
+  if (sel2.some((i) => i.vNum == null)) return va(`Rubrica sem valor entre as de incidência ${codigos.join('/')} (${rotulo})`, 'moeda');
   if (sel2.length === 1 && sel2[0].rub.tp !== '1' && !informativas) return sel2[0].valor;
   return {
-    v: sel2.reduce((s, i) => s + (i.rub.tp === '1' ? -1 : 1) * cent(i.vNum ?? 0), 0) / 100,
+    v: sel2.reduce((s, i) => s + (i.rub.tp === '1' ? -1 : 1) * cent(i.vNum!), 0) / 100,
     o: 'calculado',
     f: 'moeda',
     c: {
@@ -369,7 +380,8 @@ function situacaoNaCompetencia(d: Dados, cpf: string, matricula: string | undefi
   const fimMes = ultimoDiaMes(per);
   const iniMes = `${per}-01`;
   const deslig = desligamento(d, cpf, matricula);
-  const dtDeslig = deslig?.dataRef;
+  // término anterior à admissão atual pertence a outro vínculo
+  const dtDeslig = deslig?.dataRef && !(dtAdm && deslig.dataRef < dtAdm) ? deslig.dataRef : undefined;
   const afs = afastamentos(d, cpf, matricula).filter((a) => (a.ini ?? '') <= fimMes && (!a.fim || a.fim >= iniMes));
   let texto = 'Ativo';
   if (dtDeslig && dtDeslig <= fimMes) texto = dtDeslig >= iniMes ? `Desligado em ${dtBr(dtDeslig)}` : `Desligado (${dtBr(dtDeslig)})`;
@@ -378,7 +390,7 @@ function situacaoNaCompetencia(d: Dados, cpf: string, matricula: string | undefi
     texto = `Afastado: ${descricaoAfastamento(a.codMot)} (${dtBr(a.ini)}${a.fim ? ` a ${dtBr(a.fim)}` : ', sem término informado'})`;
   } else if (dtAdm && dtAdm >= iniMes && dtAdm <= fimMes) texto = `Admitido em ${dtBr(dtAdm)}`;
   const fontes: RefXml[] = [];
-  if (deslig) fontes.push({ tipoEvento: deslig.tipo, eventoId: deslig.eventoId, recibo: deslig.recibo, arquivo: deslig.arquivo, campo: 'dtDeslig' });
+  if (deslig && dtDeslig) fontes.push({ tipoEvento: deslig.tipo, eventoId: deslig.eventoId, recibo: deslig.recibo, arquivo: deslig.arquivo, campo: 'dtDeslig' });
   for (const a of afs) if (a.evIni) fontes.push({ tipoEvento: 'S-2230', eventoId: a.evIni.eventoId, recibo: a.evIni.recibo, arquivo: a.evIni.arquivo, campo: a.ctxIni?.caminho ?? '' });
   return vc(texto, {
     regra: 'SITUACAO_COMPETENCIA',
@@ -394,6 +406,35 @@ export function dtBr(s?: string | null) {
   if (!s) return '';
   const [a, m, dd] = s.slice(0, 10).split('-');
   return dd ? `${dd}/${m}/${a}` : `${m}/${a}`;
+}
+
+// ------------------------------------------------------------------ FGTS
+/** Aprendiz (2%) e empregado (8%) no mesmo mês: cada categoria com a sua alíquota. */
+function fgtsPorCategoria(dms: Demonstrativo[], categoria: string, indApuracao: string, per: string, tab: Tabelas, baseTotal: Resultado): Resultado {
+  const grupos = new Map<string, ItemRem[]>();
+  for (const dm of dms) {
+    const c = dm.categ || categoria;
+    grupos.set(c, [...(grupos.get(c) ?? []), ...dm.itens]);
+  }
+  if (grupos.size <= 1) return exigirBase(calcularFgts(baseTotal.valor ?? 0, categoria, per, tab), baseTotal);
+  const partes = [...grupos].map(([c, itens]) => {
+    const base = basePorIncidencia(
+      itens.map((i) => ({ valor: i.vNum, tpRubr: i.rub.tp, codInc: i.rub.fgts })),
+      indApuracao === '2' ? ['12'] : ['11', '12', '21'], 'base do FGTS', 'BASE_FGTS_RUBRICAS',
+    );
+    return { c, r: exigirBase(calcularFgts(base.valor ?? 0, c, per, tab), base), base: base.valor };
+  });
+  const incompleto = [...new Set(partes.flatMap((p) => p.r.ref.incompleto ?? []))];
+  return {
+    valor: partes.some((p) => p.r.valor == null) ? null : somar(partes.map((p) => p.r.valor)),
+    ref: {
+      ...partes[0].r.ref,
+      formula: 'Σ por categoria: base do FGTS × alíquota da categoria (truncado em centavos)',
+      parametros: { categorias: partes.length },
+      memoria: partes.map((p) => ({ descricao: `Categoria ${p.c || 'não informada'}: base ${fmt(p.base)}`, valor: p.r.valor })),
+      incompleto: incompleto.length ? incompleto : undefined,
+    },
+  };
 }
 
 // ------------------------------------------------------------------ folha
@@ -474,6 +515,12 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
     for (const dm of dms) {
       if (!dm.pagamento) {
         // a folha mensal costuma ser paga (e informada no S-1210) no mês seguinte
+        const tp = dm.origem === 'S-1200' ? '1' : dm.origem === 'S-2299' ? '2' : '3';
+        const repetidos = pgtos.filter((x) => x.ideDmDev === dm.ideDmDev && x.perRef === per && x.tpPgto === tp).length;
+        if (repetidos > 1) {
+          pend.push({ nivel: 'alerta', categoria: 'divergencia', mensagem: `Há ${repetidos} pagamentos no S-1210 para o demonstrativo ${dm.ideDmDev} (${dm.origem}): confira qual vale.`, cpf, competencia: per, eventoId: dm.ev.eventoId });
+          continue;
+        }
         const mensagem =
           dm.origem === 'S-1200' && seguinte && !temS1210Seguinte
             ? `Pagamento (S-1210) do demonstrativo ${dm.ideDmDev} não encontrado. A folha de ${compBr(per)} normalmente é paga e informada no S-1210 de ${compBr(seguinte)}, que ainda não foi importado.`
@@ -512,7 +559,7 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
         bases.inssCalc = va(`Recálculo não aplicável: ${motivo}`, 'moeda');
         conf.push({ id: 'inss13', titulo: 'INSS sobre 13º salário', calculado: bases.inssCalc, referencias: [], status: 'nao_aplicavel', diferenca: null, obs: motivo });
       } else {
-        const r13 = calcularInss(base13.valor ?? 0, per, tab);
+        const r13 = exigirBase(calcularInss(base13.valor ?? 0, per, tab), base13);
         if (base13.ref.incompleto) r13.ref.incompleto = [...(r13.ref.incompleto ?? []), ...base13.ref.incompleto];
         bases.inssCalc = vc(r13.valor, r13.ref, 'moeda');
         conf.push(
@@ -537,7 +584,7 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
         bases.inssCalc = va(`Recálculo não aplicável: ${motivo}`, 'moeda');
         conf.push({ id: 'inss', titulo: 'INSS do segurado', calculado: bases.inssCalc, referencias: [], status: 'nao_aplicavel', diferenca: null, obs: motivo });
       } else {
-        const r = calcularInss(baseCP.valor ?? 0, per, tab);
+        const r = exigirBase(calcularInss(baseCP.valor ?? 0, per, tab), baseCP);
         if (baseCP.ref.incompleto) r.ref.incompleto = [...(r.ref.incompleto ?? []), ...baseCP.ref.incompleto];
         bases.inssCalc = vc(r.valor, r.ref, 'moeda');
         // Com 13º no mesmo mês (rescisão), o S-5001 soma as duas contribuições:
@@ -590,7 +637,7 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
     bases.fgtsBaseCalc = vc(baseF.valor, baseF.ref, 'moeda');
     bases.fgtsBaseXml = vxSoma(somaFgts5003(s5003, 'remFGTS'), 'remFGTS (S-5003)', 'S-5003 (totalizador do FGTS) não importado');
     bases.fgtsDepXml = vxSoma(somaFgts5003(s5003, 'dpsFGTS'), 'dpsFGTS (S-5003)', 'S-5003 não importado');
-    const rF = calcularFgts(baseF.valor ?? 0, categoria, per, tab);
+    const rF = fgtsPorCategoria(dms, categoria, indApuracao, per, tab, baseF);
     // base incompleta (incidências desconhecidas) torna o depósito recalculado incompleto,
     // em vez de gerar divergência falsa com o S-5003
     if (baseF.ref.incompleto?.length) rF.ref.incompleto = [...(rF.ref.incompleto ?? []), ...baseF.ref.incompleto];
@@ -698,6 +745,7 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
         ...caixa.motivos,
       ];
       if (!r.ref.incompleto.length) delete r.ref.incompleto;
+      if (rend.valor == null) r.valor = null;
       resIr[t.tipo] = r;
       const refsIr = [{ rotulo: `Retido (codIncIRRF ${t.ret.join('/')})`, val: retido }];
       if (t.tipo === 'mensal' && !temFeriasIr) {

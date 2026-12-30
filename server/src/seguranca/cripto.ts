@@ -61,14 +61,29 @@ export function modoChavePadrao(): ModoChave {
 export async function obterChaveMestra(dir: string, modo: ModoChave): Promise<Buffer> {
   const arqDpapi = path.join(dir, 'chave.dpapi');
   const arqLocal = path.join(dir, 'chave.local');
+  const arquivo = modo === 'dpapi' ? arqDpapi : arqLocal;
+  // Uma chave nova não abre o banco antigo: melhor parar e pedir a chave original.
+  if (!existsSync(arquivo) && existsSync(path.join(dir, 'folha.db'))) {
+    throw new Error(
+      `A chave que protege os dados (${path.basename(arquivo)}) não foi encontrada em ${dir}. ` +
+        'Recupere o arquivo da chave ou, se ele foi perdido, mova a pasta e restaure uma cópia de segurança.',
+    );
+  }
+  // Grava em arquivo temporário para que uma queda de energia não deixe a chave pela metade.
+  const gravar = async (conteudo: Buffer) => {
+    await fs.writeFile(`${arquivo}.tmp`, conteudo, { mode: 0o600 });
+    await fs.rename(`${arquivo}.tmp`, arquivo);
+  };
   if (modo === 'dpapi') {
     if (existsSync(arqDpapi)) {
-      const chave = await dpapiAbrir(await fs.readFile(arqDpapi));
+      const chave = await dpapiAbrir(await fs.readFile(arqDpapi)).catch(() => {
+        throw new Error('O Windows não conseguiu abrir a chave dos dados. Use o mesmo usuário do Windows que a criou ou restaure uma cópia de segurança.');
+      });
       if (chave.length !== 32) throw new Error('Chave-mestra inválida.');
       return chave;
     }
     const chave = randomBytes(32);
-    await fs.writeFile(arqDpapi, await dpapiProteger(chave), { mode: 0o600 });
+    await gravar(await dpapiProteger(chave));
     return chave;
   }
   if (existsSync(arqLocal)) {
@@ -77,7 +92,7 @@ export async function obterChaveMestra(dir: string, modo: ModoChave): Promise<Bu
     return chave;
   }
   const chave = randomBytes(32);
-  await fs.writeFile(arqLocal, chave, { mode: 0o600 });
+  await gravar(chave);
   return chave;
 }
 

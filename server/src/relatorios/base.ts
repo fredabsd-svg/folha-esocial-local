@@ -179,9 +179,16 @@ export const col = (id: string, rotulo: string, tipo?: Coluna['tipo'], alinhar?:
 
 export const linha = (c: Record<string, Celula>, tipo?: Linha['tipo']): Linha => ({ c, tipo });
 
+// guardado por documento: remontar o conjunto a cada trabalhador deixava a geração quadrática
+const pendenciasVistas = new WeakMap<Pendencia[], Set<string>>();
+
 export function contarPendencias(doc: Documento, pend: Pendencia[]) {
   const mascarar = !!doc.parametros.mascararCpf;
-  const vistos = new Set(doc.pendencias.map((p) => `${p.categoria}|${p.cpf}|${p.mensagem}`));
+  let vistos = pendenciasVistas.get(doc.pendencias);
+  if (!vistos) {
+    vistos = new Set(doc.pendencias.map((p) => `${p.categoria}|${p.cpf}|${p.mensagem}`));
+    pendenciasVistas.set(doc.pendencias, vistos);
+  }
   for (const orig of pend) {
     const cpf = mascararCpfTexto(orig.cpf, mascarar);
     const p = cpf !== orig.cpf ? { ...orig, cpf } : orig;

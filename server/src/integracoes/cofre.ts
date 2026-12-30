@@ -69,6 +69,8 @@ const NOME_COFRE_CERTIFICADO = 'certificado-a1';
 const NOME_COFRE_IA = 'copiloto-ia';
 const SENTINELA_MANTER_CHAVE = '__MANTER__';
 const MS_POR_DIA = 86_400_000;
+// Modelos com raciocínio gastam parte deste limite antes de escrever a resposta; 2048 cortava com frequência.
+export const MAX_TOKENS_PADRAO = 8192;
 
 function calcularValidade(validoAte: string): { vencido: boolean; diasRestantes: number } {
   const ateMs = Date.parse(validoAte);
@@ -204,7 +206,7 @@ export async function salvarIaCofre(
     chaveApi: chaveFinal,
     mascararPii: Boolean(cfg.mascararPii),
     temperatura: Number.isFinite(cfg.temperatura) ? cfg.temperatura : 0.2,
-    maxTokens: Number.isFinite(cfg.maxTokens) ? cfg.maxTokens : 2048,
+    maxTokens: Number.isFinite(cfg.maxTokens) ? cfg.maxTokens : MAX_TOKENS_PADRAO,
     atualizadoEm: cfg.atualizadoEm || new Date().toISOString(),
   };
 
@@ -225,7 +227,7 @@ export async function obterIaPublica(arm: Armazenamento): Promise<ConfigIaPublic
       configurado: false,
       mascararPii: true,
       temperatura: 0.2,
-      maxTokens: 2048,
+      maxTokens: MAX_TOKENS_PADRAO,
     };
   }
   return iaParaPublica(cfg);

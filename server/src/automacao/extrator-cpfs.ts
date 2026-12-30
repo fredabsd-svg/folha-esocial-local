@@ -77,6 +77,20 @@ const PALAVRAS_CABECALHO_NOME = new Set([
   'razão social',
 ]);
 
+/**
+ * PIS, telefone, conta e afins também têm 11 dígitos e cerca de 1 em cada 100 passa na
+ * validação de CPF. O rótulo (na linha ou no cabeçalho da coluna) diz o que o número é.
+ */
+const REGEX_ROTULO_NAO_CPF =
+  /(?<![a-zà-ú])(pis|pasep|nit|nis|telefone|tel|fone|celular|cel|whats(?:app)?|conta|c\/c|ag[eê]ncia|cnh|renavam|t[ií]tulo(?: de eleitor)?|protocolo|boleto|pedido)\s*(?:\/\s*(?:pasep|nit|nis)\s*)?(?:n[º°o.]{0,2}\s*)?[.:#=-]?\s*(?:\+?55\s*)?$/i;
+const REGEX_COLUNA_NAO_CPF =
+  /^(?:(?:n|no|num|numero)(?: do)? )?(pis|pasep|nit|nis|telefone|tel|fone|celular|cel|whatsapp|conta|agencia|cnh|renavam|titulo|protocolo|boleto|pedido)\b/;
+
+function ehColunaNaoCpf(cabecalho: string): boolean {
+  const h = normalizarCabecalho(cabecalho);
+  return !/\bcpf\b/.test(h) && REGEX_COLUNA_NAO_CPF.test(h);
+}
+
 // ------------------------------------------------------------------ Validações Mod-11
 
 /** Valida CPF (11 dígitos, rejeita sequências repetidas e valida os 2 DVs Módulo 11). */
@@ -289,6 +303,16 @@ function extrairCpfsDeTextoLivre(
   const linhas = sanitizado.split(/\r?\n/);
   const reCpf = /(?<![\d/])(\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})(?!\d)/g;
 
+  // Planilha em texto: colunas cujo cabeçalho é PIS, telefone, conta...
+  const cabecalho = linhas.find((l) => l.trim().length > 0) ?? '';
+  const separador = [';', '\t', '|', ','].find((s) => cabecalho.includes(s));
+  const colunasIgnoradas = new Set<number>();
+  if (separador) {
+    cabecalho.split(separador).forEach((c, idx) => {
+      if (ehColunaNaoCpf(c)) colunasIgnoradas.add(idx);
+    });
+  }
+
   for (let i = 0; i < linhas.length; i++) {
     const linha = linhas[i];
     reCpf.lastIndex = 0;
@@ -297,6 +321,12 @@ function extrairCpfsDeTextoLivre(
       const bruto = m[1];
       const dig = bruto.replace(/\D/g, '');
       if (!validarCpfMod11(dig)) continue;
+      // Com pontuação de CPF não há dúvida; só os 11 dígitos soltos precisam do contexto.
+      if (!bruto.includes('.')) {
+        const antes = linha.slice(Math.max(0, m.index - 40), m.index);
+        if (REGEX_ROTULO_NAO_CPF.test(antes)) continue;
+        if (separador && colunasIgnoradas.has(linha.slice(0, m.index).split(separador).length - 1)) continue;
+      }
 
       if (opcoes.filtrarContador) {
         const linhaAnt = i > 0 ? linhas[i - 1] : '';
@@ -860,6 +890,16 @@ function textoCelulaExcel(valor: ExcelJS.CellValue): string {
   return String(valor).trim();
 }
 
+/** O ExcelJS descompacta tudo na memória: confere antes os limites contra "zip bomb". */
+async function conferirTamanhoXlsx(dados: Buffer): Promise<void> {
+  const limites = { ...LIMITES_ZIP_PADRAO, maxEntradas: 10_000, maxBytesTotal: 200 * 1024 * 1024 };
+  for await (const item of lerZip(dados, limites, ['xml', 'rels'])) {
+    if (item.erro !== undefined && /zip bomb|tamanho máximo/i.test(item.erro)) {
+      throw new Error(`planilha recusada por segurança (${item.erro})`);
+    }
+  }
+}
+
 async function extrairDeExcel(nomeArquivo: string, dados: Buffer): Promise<ResultadoExtracaoCpfs> {
   const cpfs: CandidatoTrabalhador[] = [];
   const recibos = new Set<string>();
@@ -867,6 +907,7 @@ async function extrairDeExcel(nomeArquivo: string, dados: Buffer): Promise<Resul
   const avisos: string[] = [];
 
   try {
+    await conferirTamanhoXlsx(dados);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(dados as unknown as Parameters<typeof wb.xlsx.load>[0]);
 
@@ -876,6 +917,7 @@ async function extrairDeExcel(nomeArquivo: string, dados: Buffer): Promise<Resul
       let colMatCab = -1;
       let colAdmCab = -1;
       let colSalCab = -1;
+      const colunasIgnoradas = new Set<number>();
 
       ws.eachRow((row, rowNumber) => {
         const valores: Array<{ col: number; texto: string; bruto: ExcelJS.CellValue }> = [];
@@ -887,6 +929,7 @@ async function extrairDeExcel(nomeArquivo: string, dados: Buffer): Promise<Resul
 
         // Detecta linha de cabeçalho nas primeiras 15 linhas
         if (rowNumber <= 15 && colCpfCab < 0) {
+          for (const v of valores) if (ehColunaNaoCpf(v.texto)) colunasIgnoradas.add(v.col);
           const achouCpf = valores.find((v) => {
             const h = normalizarCabecalho(v.texto);
             return h === 'cpf' || h.includes('cpf trabalhador') || h.includes('cpf do trabalhador') || h.startsWith('cpf ');
@@ -933,7 +976,13 @@ async function extrairDeExcel(nomeArquivo: string, dados: Buffer): Promise<Resul
           } else if (/^\d{3}\.\d{3}\.\d{3}-\d{2}$/.test(v.texto.trim()) && validarCpfMod11(dig)) {
             cpfValido = dig;
             confianca = 'alta';
-          } else if (dig.length === 11 && /^\d{11}$/.test(v.texto.trim()) && validarCpfMod11(dig)) {
+          } else if (
+            // Havendo coluna CPF, número solto em outra coluna não é CPF.
+            colCpfCab < 0 &&
+            !colunasIgnoradas.has(v.col) &&
+            /^\d{11}$/.test(v.texto.trim()) &&
+            validarCpfMod11(dig)
+          ) {
             cpfValido = dig;
             confianca = 'media';
           }

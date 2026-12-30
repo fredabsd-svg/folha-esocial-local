@@ -8,7 +8,7 @@
  */
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { existsSync } from 'node:fs';
 import type { WatcherRealtime } from './automacao/watcher-realtime.js';
 import type { Config } from './config.js';
@@ -31,7 +31,8 @@ export async function criarEstado(cfg: Config): Promise<Estado> {
     cfg,
     arm: await Armazenamento.abrir(cfg),
     async reabrir() {
-      estado.arm = await Armazenamento.abrir(cfg);
+      // Mantém o mesmo objeto: o monitor de pastas e outras partes guardam a referência.
+      Object.assign(estado.arm, await Armazenamento.abrir(cfg));
     },
   };
   await atualizarDadosAntigos(estado);
@@ -61,6 +62,8 @@ const CSP = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+const ehApi = (req: FastifyRequest) => (req.routeOptions?.url ?? '').startsWith('/api/') || req.url.startsWith('/api/');
+
 export async function criarApp(estado: Estado): Promise<FastifyInstance> {
   const { cfg } = estado;
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024, trustProxy: false });
@@ -74,15 +77,17 @@ export async function criarApp(estado: Estado): Promise<FastifyInstance> {
     if (!hosts.has(host)) {
       return reply.code(403).send({ erro: 'Acesso permitido somente pelo endereço local deste computador.' });
     }
-    if (req.url.startsWith('/api/')) {
-      const pathname = req.url.split('?')[0];
+    // O roteador decodifica o endereço (/%61pi/ chega às rotas de /api/): decide pela rota
+    // encontrada, e trata todo método que altera dados como protegido.
+    if (ehApi(req) || (req.method !== 'GET' && req.method !== 'HEAD')) {
+      const rota = req.routeOptions?.url ?? req.url.split('?')[0];
       const origem = req.headers.origin;
       const site = req.headers['sec-fetch-site'];
       if ((origem && !origens.has(origem)) || (site && site !== 'same-origin' && site !== 'none')) {
         return reply.code(403).send({ erro: 'Origem não permitida.' });
       }
-      const ehSaude = (req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/saude';
-      const ehStreamSse = req.method === 'GET' && pathname === '/api/automacao/stream';
+      const ehSaude = (req.method === 'GET' || req.method === 'HEAD') && rota === '/api/saude';
+      const ehStreamSse = req.method === 'GET' && rota === '/api/automacao/stream';
       if (!ehSaude && !ehStreamSse && req.headers['x-folha-local'] !== '1') {
         return reply.code(403).send({ erro: 'Requisição sem o cabeçalho de segurança da aplicação.' });
       }
@@ -97,7 +102,7 @@ export async function criarApp(estado: Estado): Promise<FastifyInstance> {
     reply.header('Cross-Origin-Opener-Policy', 'same-origin');
     reply.header('Cross-Origin-Resource-Policy', 'same-origin');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (req.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
+    if (ehApi(req)) reply.header('Cache-Control', 'no-store');
     else if (req.url.startsWith('/assets/')) reply.header('Cache-Control', 'public, max-age=31536000, immutable');
     else reply.header('Cache-Control', 'no-cache');
     return payload;

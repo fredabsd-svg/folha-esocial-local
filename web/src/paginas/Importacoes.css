@@ -1,0 +1,23 @@
+.imp-progresso {width:100%;height:6px;accent-color:var(--cor-primaria)}
+.imp-fila, .imp-resultado {list-style:none;margin:0;padding:0}
+.imp-fila li, .imp-resultado li {display:flex;flex-wrap:wrap;gap:4px var(--e3);align-items:baseline;padding:8px 0;border-top:1px solid var(--cor-borda-suave);overflow-wrap:anywhere}
+.imp-resultado li {display:grid;grid-template-columns:104px minmax(0,1fr)}
+.imp-resultado .etiqueta {justify-self:start}
+.imp-tabela td {vertical-align:top}
+.imp-arquivo {min-width:220px;overflow-wrap:anywhere}
+.conteudo h1.imp-titulo {margin-top:var(--e2)}
+.imp-quebra, .imp-caminho {overflow-wrap:anywhere}
+.imp-xsd {margin-top:var(--e3)}
+.imp-arquivos {max-height:420px}
+.imp-caminho {min-width:220px}
+
+@media screen and (max-width:1100px) {
+  #imp-arquivos {grid-column:1/-1}
+}
+@media screen and (max-width:650px) {
+  .imp-resultado li {grid-template-columns:minmax(0,1fr);gap:4px}
+  .imp-tabela thead {display:none}
+  .imp-tabela, .imp-tabela tbody, .imp-tabela tr {display:block;width:100%}
+  .imp-tabela tr {border-bottom:1px solid var(--cor-borda-suave);padding:8px 0}
+  table.dados.imp-tabela td {display:block;border:0;padding:3px 10px;min-width:0}
+}
