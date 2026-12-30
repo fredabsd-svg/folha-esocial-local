@@ -12,7 +12,7 @@
 import { arred, diasEntre, fmtMoeda, somar, somarDias } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento } from '../db/armazenamento.js';
-import { descreverCr, MTV_DESLIG } from '../esocial/catalogo.js';
+import { descreverCr, MTV_DESLIG, MULTA_FGTS_POR_MOTIVO } from '../esocial/catalogo.js';
 import { desc, txt } from '../xml/arvore.js';
 import { cadastro } from './cadastros.js';
 import { Dados, num, str } from './dados.js';
@@ -108,12 +108,6 @@ const CR_FALLBACK: Record<string, string> = {
   '356201': 'IRRF — Participação nos Lucros ou Resultados (PLR)',
 };
 
-/**
- * Motivos de desligamento (Tabela 19) com multa do FGTS: Lei 8.036/1990, art. 18
- * (40%; 20% na culpa recíproca e na força maior) e CLT, art. 484-A (acordo, 20%).
- */
-const MOTIVOS_MULTA_FGTS = new Set(['02', '03', '05', '17', '27', '33']);
-const MOTIVOS_MULTA_20 = new Set(['05', '27', '33']);
 /** Transferência, sucessão e mudança cadastral: não há rescisão nem verbas a pagar. */
 const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '13', '34', '36', '37', '43', '44']);
 
@@ -392,7 +386,7 @@ export function calcularEspelhoGuias(
 
     const mtv = txt(ev.raiz, 'infoDeslig/mtvDeslig') ?? '';
     if (MOTIVOS_SEM_RESCISAO.has(mtv)) continue;
-    const temMulta = MOTIVOS_MULTA_FGTS.has(mtv);
+    const temMulta = mtv in MULTA_FGTS_POR_MOTIVO;
     if (temMulta) desligamentosComMulta++;
 
     const dataLimite = somarDias(dataIso, 10);
@@ -400,7 +394,7 @@ export function calcularEspelhoGuias(
     const nomeTrab = ev.cpf ? str(cadastro(d, ev.cpf, dataIso).nome) : undefined;
     const ident = nomeTrab || (ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId);
     const descMotivo = MTV_DESLIG[mtv] ? `${mtv} - ${MTV_DESLIG[mtv]}` : mtv || 'não informado';
-    const pctMulta = MOTIVOS_MULTA_20.has(mtv) ? '20%' : '40%';
+    const pctMulta = MULTA_FGTS_POR_MOTIVO[mtv] === 0.2 ? '20%' : '40%';
 
     prazos.push({
       tipo: 'rescisao',

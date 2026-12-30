@@ -12,6 +12,7 @@ import { gerarBackup, restaurarBackup } from '../src/servicos/backup.js';
 import { gerarDocumento } from '../src/servicos/relatorios.js';
 import type { Armazenamento } from '../src/db/armazenamento.js';
 import type { Documento, Val } from '../src/compartilhado/tipos.js';
+import { descrever, INC_IRRF, MTV_DESLIG, NAT_RUBR } from '../src/esocial/catalogo.js';
 import { abrirArmazenamento, armComDemo, cfgTeste, dirTemporario, EMPRESA } from './apoio.js';
 
 const EMP = '1:11223344';
@@ -323,5 +324,59 @@ describe('iniciar.bat', () => {
 describe('PDF', () => {
   it('troca os sinais que a fonte padrão não desenha, preservando acentos', () => {
     expect(textoParaPdf('Variação ≥ 10% · proventos − descontos → Σ “ação” — R$ 1,00 ł')).toBe('Variação >= 10% · proventos - descontos -> Soma de “ação” — R$ 1,00 ?');
+  });
+});
+
+describe('tabelas do leiaute S-1.3', () => {
+  it('usa os nomes da Tabela 03 (naturezas de rubrica)', () => {
+    expect(NAT_RUBR['1300']).toMatch(/PLR/);
+    expect(NAT_RUBR['1601']).toBe('Ajuda de custo - Aeronauta');
+    expect(NAT_RUBR['1602']).toBe('Ajuda de custo de transferência');
+    expect(NAT_RUBR['6001']).toBe('13º salário relativo ao aviso prévio indenizado');
+    expect(NAT_RUBR['6002']).toBe('13° salário proporcional na rescisão');
+    expect(NAT_RUBR['6004']).toBe('Férias - Dobro na rescisão');
+    expect(NAT_RUBR['9253']).toMatch(/eConsignado/);
+  });
+
+  it('traz os motivos de desligamento da Tabela 19', () => {
+    for (const c of ['08', '09', '13', '17', '26', '34', '36', '37', '41', '42', '44', '47', '48', '49']) expect(MTV_DESLIG[c], c).toBeTruthy();
+  });
+
+  it('lê o rótulo de incidência que vem com um dígito', () => {
+    expect(descrever(INC_IRRF, '9')).toMatch(/^9 - /);
+    expect(descrever(INC_IRRF, '0')).toBe('0 - Rendimento não tributável');
+  });
+
+  const rescisao = async (mtv: string, verbas: Array<[string, string]>) => {
+    const arm = await abrirArmazenamento();
+    const itens = verbas.map(([nat, v]) => `<detVerbas><codRubr>${nat}</codRubr><ideTabRubr>T</ideTabRubr><vrRubr>${v}</vrRubr></detVerbas>`).join('');
+    const rubs = verbas.map(([nat]) => rubrica(nat, '1').replace('<natRubr>1000</natRubr>', `<natRubr>${nat}</natRubr>`));
+    await importarVarios(arm, [...rubs, admissao('M1', 'Cargo').replace('<vrSalFx>1000.00', '<vrSalFx>1200.00'),
+      comIde(xml('evtDeslig', `<ideVinculo><cpfTrab>11111111111</cpfTrab><matricula>M1</matricula></ideVinculo><infoDeslig><mtvDeslig>${mtv}</mtvDeslig>` +
+        `<dtDeslig>2026-06-30</dtDeslig><indPagtoAPI>S</indPagtoAPI><dtProjFimAPI>2026-07-31</dtProjFimAPI><verbasResc><dmDev><ideDmDev>R</ideDmDev>` +
+        `<infoPerApur><ideEstabLot><codLotacao>L</codLotacao>${itens}</ideEstabLot></infoPerApur></dmDev></verbasResc></infoDeslig>`), '<indRetif>1</indRetif>')]);
+    const d = gerarDocumento(arm, 'rescisao', { empresa: EMP, competencia: '2026-06' });
+    arm.fechar();
+    const memoria = d.blocos.find((b) => b.destaque === 'memoria')!.tabela!.linhas;
+    return { d, linha: (item: string) => memoria.find((l) => String(l.c.item).startsWith(item))?.c };
+  };
+
+  it('separa o 13º do aviso indenizado (6001) do 13º proporcional (5001/6002)', async () => {
+    const r = await rescisao('02', [['6002', '600.00'], ['6001', '100.00']]);
+    expect(val(r.linha('13º salário proporcional')!.calc).v).toBe(600);
+    expect(val(r.linha('13º salário proporcional')!.xml).v).toBe(600);
+    expect(val(r.linha('13º sobre aviso')!.calc).v).toBe(100);
+    expect(val(r.linha('13º sobre aviso')!.xml).v).toBe(100);
+    const junto = await rescisao('02', [['6002', '700.00']]);
+    expect(val(junto.linha('13º salário proporcional')!.calc).v).toBe(700);
+    expect(junto.linha('13º sobre aviso')).toBeUndefined();
+  });
+
+  it('confere a rescisão indireta (17) e a por força maior (27)', async () => {
+    for (const [mtv, multa] of [['17', '40%'], ['27', '20%']]) {
+      const r = await rescisao(mtv, [['6000', '1200.00']]);
+      expect(r.linha(`Motivo ${mtv}`)).toBeUndefined();
+      expect(r.linha(`Multa rescisória do FGTS (${multa})`)).toBeDefined();
+    }
   });
 });
