@@ -685,7 +685,7 @@ function PortalCfg() {
     <>
       <section className="cartao pilha">
         <h2>Endereço do portal oficial</h2>
-        <p className="suave">Usado pelo botão “abrir o portal oficial”. Aceita somente endereços https em domínio .gov.br.</p>
+        <p className="suave">Endereço da consulta manual em HTTPS no domínio .gov.br. A busca automática sempre parte de login.esocial.gov.br.</p>
         <div className="linha" style={{ alignItems: 'flex-end' }}>
           <div className="campo" style={{ flex: '1 1 360px' }}>
             <label htmlFor="url-portal">URL</label>
@@ -699,7 +699,7 @@ function PortalCfg() {
         <ul className="pilha" style={{ paddingLeft: 20, margin: 0 }}>
           <li>O serviço escuta somente em 127.0.0.1 e recusa acessos de outros computadores ou de outros sites (verificação de Host, Origem e cabeçalho próprio).</li>
           <li>O processamento da folha é local. Integrações e serviços de IA externos podem receber dados. Confira o provedor e o mascaramento antes de usar. A interface não carrega fontes, scripts ou imagens de terceiros.</li>
-          <li>Senhas do Gov.br, códigos, certificados, tokens e cookies nunca são solicitados nem armazenados. O login no eSocial acontece no site oficial, fora deste sistema.</li>
+          <li>Faça o login Gov.br apenas no portal oficial. A busca automática usa uma janela temporária. O aplicativo não salva a senha ou os cookies do Gov.br no banco.</li>
           <li>Banco e arquivos cifrados; chave protegida pelo usuário do Windows (DPAPI).</li>
           <li>Relatórios são prévias para conferência profissional e não são documentos oficiais do eSocial. Nenhum evento é transmitido, alterado ou excluído no eSocial por este sistema.</li>
           <li>Os cálculos são determinísticos (regras versionadas e tabelas com fonte). Nenhum modelo de linguagem decide valores.</li>

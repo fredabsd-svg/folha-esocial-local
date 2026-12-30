@@ -87,7 +87,7 @@ Em **Copiloto IA → Chat**, use **Nova conversa** para começar outro assunto n
 - **Memória de cálculo de rescisão** por motivo de desligamento: aviso proporcional, saldo, 13º, férias e multa do FGTS.
 - **Pendências automáticas**: vínculo sem remuneração, remuneração sem pagamento, competência sem S-1299, rubrica sem S-1010, duplicidades.
 - **14 relatórios** exportáveis em **PDF, XLSX e CSV**, com a marca do seu escritório e histórico de exportações.
-- **Fluxo assistido do eSocial Download**: confirmação do CPF/CNPJ e da autorização, abertura do portal oficial e importação do arquivo baixado — sem nunca pedir senha.
+- **Busca no eSocial Download** com autenticação manual no Gov.br e importação automática por período.
 - **Validação XSD** com o pacote oficial de esquemas, localmente.
 - **Privacidade por padrão**: banco cifrado, chave protegida pelo Windows, acesso só pelo próprio computador, logs sem dados pessoais.
 
@@ -109,7 +109,7 @@ flowchart LR
     I["Tabelas legais<br/>com vigência e fonte"] --> F
 ```
 
-1. **Obter** — você pede os eventos no eSocial Download (portal oficial) e baixa o ZIP.
+1. **Obter** — escolha o período e faça login no eSocial para buscar o ZIP ou importe um arquivo já baixado.
 2. **Importar** — o sistema lê eventos, recibos e totalizadores, valida, deduplica e identifica retificações.
 3. **Conferir** — veja divergências entre o XML e o recálculo e complemente o que o eSocial não recebe.
 4. **Exportar** — gere os relatórios com a sua marca e guarde no histórico.
@@ -169,19 +169,18 @@ Menu **Cadastros → Empresas**. As empresas encontradas nos XMLs aparecem sozin
 
 ### 2. Obtenha os XMLs pelo eSocial Download
 
-Menu **Obter XMLs (eSocial)**:
+Em **Obter XMLs → Gov.br e downloads**, use a busca pontual por período no eSocial Web Geral. O modo automático usa Edge ou Chrome instalado e abre uma janela temporária. O endereço das configurações só se aplica à opção manual.
 
-1. Escolha a empresa, o perfil (titular, responsável legal ou procurador), o tipo e o período do pedido.
-2. **Digite o CPF/CNPJ para confirmar** e marque a declaração de autorização. A solicitação fica registrada com data e hora.
-3. Clique em **Registrar e abrir o portal oficial**: o portal (`https://login.esocial.gov.br`) abre numa nova aba e **o login Gov.br é feito por você**.
-4. No portal: **Download → Solicitação** e, quando pronto, **Download → Painel de download**.
-5. Volte ao sistema e importe o ZIP — ou ative a **pasta monitorada** (por exemplo, sua pasta Downloads).
+1. Escolha empresa, perfil e **Todos os eventos entregues no período**. Informe as datas de entrega dos eventos. Uma folha de junho enviada em julho exige incluir a data de envio de julho.
+2. Confirme o documento e a autorização. Para apenas acompanhar um pedido já feito, marque **Consultar apenas pedidos existentes**. Caso contrário, uma solicitação poderá ser criada se não houver uma correspondente.
+3. Clique em **Entrar com Gov.br e buscar XMLs**. Faça login, inclusive certificado, segundo fator ou CAPTCHA se exigidos, diretamente no site oficial. O sistema tenta selecionar o perfil quando reconhece a tela e há documento completo. Caso necessário, selecione a empresa e o módulo **Web Geral** na janela aberta.
+4. Aguarde o resultado no sistema. A aplicação verifica a empresa, o tipo e as datas do pedido, baixa o ZIP, confere o empregador nos XMLs e importa os eventos. A janela temporária é fechada ao final. **Ver importação** abre o resultado, incluindo conflitos e duplicidades.
 
-<p align="center"><img src="docs/assets/capturas/obter-xmls.png" alt="Fluxo assistido do eSocial Download" width="820"></p>
+O login e a escolha do perfil têm limite de dez minutos. O acompanhamento é limitado a cerca de dez minutos com intervalo de um minuto. O processamento no eSocial pode levar mais tempo. **Interromper consulta local** não cancela solicitações no governo. Use **Retomar** no histórico para consultar sem enviar novo pedido. Cada tentativa gera um registro local. Se o portal mudar, o perfil estiver mascarado ou o filtro for diferente, use a consulta manual e importe o ZIP ou use a pasta monitorada. Não use outra aba para alterar o perfil enquanto o processo estiver em andamento.
 
-> No fluxo assistido do eSocial Download, você faz o login no portal oficial e importa o arquivo baixado. Não envie credenciais no chat.
->
-> Segundo a orientação oficial, o menu Download é restrito ao **titular ou responsável legal**; se você é procurador, confira no portal se o seu perfil tem acesso. Limites de pedidos, período, volume e prazo são definidos pelo portal e podem mudar — siga o que ele exibir.
+O [manual do Web Geral](https://www.gov.br/esocial/pt-br/empresas/manual-web-geral/manual-web-geral) informa intervalo máximo de 185 dias e data final até dois dias antes da data atual. Confira os limites no portal e os poderes da procuração para Download. O eSocial orienta o [uso pontual da ferramenta](https://www.gov.br/esocial/pt-br/noticias/ferramenta-download-tem-pedidos-regularizados). Não há agendamento nem automação do login. A aplicação não exporta cookies nem salva credenciais do Gov.br. O navegador pode usar arquivos temporários durante a sessão.
+
+A integração foi testada com telas simuladas e XMLs sintéticos. Para reproduzir após `npm run build`, execute `node scripts/testar-portal.mjs` com o Edge instalado ou defina `TEST_CHROMIUM` com o caminho do navegador de teste. Falta homologação com um perfil real.
 
 ### 3. Importe
 
@@ -426,7 +425,7 @@ Não. São **prévias para conferência profissional**, identificadas com marca 
 <details>
 <summary><strong>O sistema precisa da minha senha do Gov.br ou do certificado?</strong></summary>
 
-Não. O login no eSocial é feito por você, no site oficial, numa aba do seu navegador. O sistema só registra a solicitação e importa o arquivo que você baixar.
+Não. O login no eSocial é feito por você, no site oficial, numa aba do seu navegador. A busca por período inicia a consulta após a autenticação. O portal pode exigir certificado de acordo com o perfil de acesso.
 </details>
 
 <details>

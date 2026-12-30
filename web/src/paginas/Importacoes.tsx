@@ -27,7 +27,7 @@ interface Importacao {
   solicitacao_id: number | null;
 }
 
-const ORIGEM: Record<string, string> = { upload: 'Envio manual', pasta_monitorada: 'Pasta monitorada', demonstracao: 'Demonstração' };
+const ORIGEM: Record<string, string> = { portal_esocial: 'eSocial Web', upload: 'Envio manual', pasta_monitorada: 'Pasta monitorada', demonstracao: 'Demonstração' };
 const STATUS: Record<string, { rotulo: string; classe: string }> = {
   concluida: { rotulo: 'Concluída', classe: 'ok' },
   concluida_com_erros: { rotulo: 'Concluída com erros', classe: 'alerta' },
