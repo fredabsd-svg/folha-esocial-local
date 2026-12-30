@@ -1,22 +1,34 @@
 # Copiloto da folha
 
-Na aba Chat, o modo inicial é Consultas locais. Escolha uma sugestão ou informe o período, como “Resumo da folha 2026-08”. Esse modo oferece consultas por palavras-chave e não chama modelos. Para perguntas abertas, abra Conector Universal, escolha o provedor, informe URL base, modelo e chave quando necessária. Use Testar conexão, salve e selecione o modelo no chat. O teste usa o formulário sem sobrescrever a configuração.
+O Copiloto tem dois modos, que usam as mesmas consultas ao banco local. Nenhum deles calcula valores: o cálculo é sempre do motor da folha.
 
-## O que foi corrigido
+| Modo | Como responde | O que sai do computador |
+|---|---|---|
+| **Consulta local** (padrão) | Interpreta a pergunta com regras e exemplos, consulta a folha e a base de conhecimento do eSocial | Nada |
+| **Modelo configurado** | O modelo de IA escolhe as consultas e redige a resposta | Pergunta, até 12 turnos anteriores resumidos e o resultado das consultas |
 
-- O histórico anterior existia apenas na tela. Cada conversa agora pertence a uma empresa e competência no SQLite cifrado. A primeira resposta salva o par completo de mensagens. Nova conversa preserva a anterior. Ao trocar de empresa, os dados da conversa anterior deixam a tela. Revisões impedem que uma aba antiga substitua mensagens novas ou recupere conversas excluídas.
-- O formulário testava as credenciais antigas. A chave salva agora só pode ser reutilizada para o mesmo servidor e protocolo. O cliente recusa redirecionamentos e permite HTTP apenas no endereço local. Uma falha temporária elegível admite uma única repetição curta, que pode consumir nova cota do provedor.
-- A configuração tinha um hook depois do retorno de carregamento. A lista de protocolos agora independe da ordem dos hooks. O Raio-X usa o campo correto do líquido e conta as rubricas sem cadastro pela extensão da lista.
-- O modelo dispõe de 14 ferramentas de leitura e preparação, incluindo consulta de períodos, eventos, tabelas, comparações em centavos e prévias. A ferramenta de melhoria sugere arquivos candidatos e testes. Use Salvar resposta para exportar a proposta. O sistema não executa comandos, edita o repositório, publica alterações ou transmite eventos do eSocial por instrução do modelo.
+## Consulta local
 
-## Revisão de código opcional
+Entende perguntas do dia a dia, com ou sem acento, competência por extenso ("agosto"), nome parcial do trabalhador e perguntas de continuação ("e em julho?"). Quando não entende, diz o que entendeu e oferece as consultas mais próximas. Arquivos: `server/src/integracoes/consulta-local.ts` e `server/src/integracoes/local/`.
 
-Com o modelo ativo, escolha um dos oito módulos em **Revisão de código opcional** e descreva o problema. A ferramenta adicional `consultar_codigo_selecionado` fica disponível apenas para essa mensagem. O modelo pode consultar até quatro trechos de até 60 linhas do arquivo escolhido. A seleção não autoriza comandos, gravação de arquivos nem leitura livre de pastas.
+A base de conhecimento (`server/src/integracoes/conhecimento/`) traz eventos, prazos, incidências, rejeições e roteiros, cada um com fonte oficial. É uma foto de 30/12/2026: revise quando mudarem o leiaute ou as tabelas do ano.
 
-Verifique se o código local contém dados confidenciais antes de enviar. O filtro de possíveis chaves é limitado. Trechos reproduzidos na resposta podem permanecer no histórico e voltar ao provedor como contexto. Inicie outra conversa para não reutilizar esse contexto.
+## Modelo configurado
 
-## Dados e testes
+Em **Configurar IA**, escolha o provedor, informe a chave, use **Testar conexão** e salve. **Ver modelos do servidor** lista o que a sua chave oferece. Os modelos sugeridos mudam com o tempo.
 
-Com IA selecionada, o servidor configurado recebe a pergunta, até 12 turnos anteriores e os resultados das ferramentas. O mascaramento substitui CPFs reconhecidos e nomes completos conhecidos. Não anonimiza todos os campos, abreviações, identificadores, metadados e valores. Revise o conteúdo antes do envio. A exclusão na base atual não apaga cópias de segurança nem registros externos.
+- **Conferência dos valores**: cada valor em reais e cada contagem citados são comparados com os dados consultados. Valor que não existe na base gera um pedido de correção ao modelo. Se persistir, a resposta aparece com o aviso "Confira". A conferência confirma que o número existe nos dados, e não que a interpretação está certa.
+- **Privacidade**: com a opção ligada (padrão), nomes, CPFs, matrículas e dados da empresa viram apelidos antes do envio e voltam ao normal só na sua tela. Valores, cargos, datas e eventos são enviados. Nome de pessoa que não está na base não é reconhecido.
+- **Limites**: resposta cortada é continuada até duas vezes e, se ainda faltar, sai com aviso. Falha temporária do provedor é repetida até três vezes, o que pode consumir cota. A mesma consulta repetida três vezes encerra a investigação.
+- **Interromper** cancela o pedido ao provedor. A conversa só é salva com resposta completa.
+- O modelo não envia eventos, não altera dados, não executa comandos e não transmite nada ao governo.
 
-O teste integrado usa dados sintéticos, banco temporário e provedor simulado. Cobre isolamento, conflito, exclusão, teste sem salvar, resposta 429, mascaramento, chamada de ferramenta e restrição da chave. A conectividade com o provedor de produção depende da configuração do escritório e não foi testada com credenciais reais.
+A chave salva só é usada no mesmo servidor e protocolo. HTTP sem criptografia só é aceito para endereços deste computador.
+
+## Conversas
+
+Cada conversa pertence a uma empresa e competência e fica no banco cifrado. É possível renomear, buscar pelo conteúdo e excluir. A exclusão não apaga cópias de segurança nem registros do provedor.
+
+## Testes
+
+Os testes usam dados sintéticos e provedores simulados nos três protocolos: ferramentas, resposta em partes, corte por tamanho, cancelamento, falha temporária, valor inventado e dados pessoais. **Não houve teste com chave real de nenhum provedor**, nem avaliação da qualidade de cada modelo.

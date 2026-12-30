@@ -77,7 +77,7 @@ A importação, a conferência e os relatórios rodam no seu computador. Integra
 - [Roteiro de fechamento e testes dos relatórios](docs/AUDITORIA-RELATORIOS.md)
 - [Configuração, privacidade e testes da IA](docs/AUDITORIA-IA.md)
 
-Em **Copiloto IA → Chat**, use **Nova conversa** para começar outro assunto na empresa e competência selecionadas. As consultas locais funcionam sem API. Para perguntas abertas, configure o **Conector Universal de IA**, use **Testar conexão**, salve e selecione o modelo no chat. A **Revisão de código opcional** permite que o modelo consulte trechos do módulo escolhido na próxima mensagem e sugira mudanças para análise.
+Em **Copiloto IA → Conversa**, pergunte com suas palavras: "por que a folha não fecha?", "quem foi desligado?", "o que mudou em relação ao mês anterior?", "o que é o S-1298?". O modo **Consulta local** responde sem API e sem enviar nada: usa os XMLs importados, as regras do sistema e uma base de conhecimento do eSocial com fontes. Para perguntas abertas, ligue um modelo em **Configurar IA**, use **Testar conexão** e salve. O modelo consulta as mesmas ferramentas, e o sistema confere se cada valor citado existe nos dados. A **Revisão de código opcional** permite que o modelo consulte trechos do módulo escolhido na próxima mensagem e sugira mudanças para análise.
 
 ## ✨ Principais recursos
 
@@ -87,7 +87,8 @@ Em **Copiloto IA → Chat**, use **Nova conversa** para começar outro assunto n
 - **Memória de cálculo de rescisão** por motivo de desligamento: aviso proporcional, saldo, 13º, férias e multa do FGTS.
 - **Pendências automáticas**: vínculo sem remuneração, remuneração sem pagamento, competência sem S-1299, rubrica sem S-1010, duplicidades.
 - **14 relatórios** exportáveis em **PDF, XLSX e CSV**, com a marca do seu escritório e histórico de exportações.
-- **Busca no eSocial Download** com autenticação manual no Gov.br e importação automática por período.
+- **Busca no eSocial Download** por competência ou período, com autenticação manual no Gov.br, acompanhamento por etapas e importação automática.
+- **Copiloto da folha** que responde em português sem internet e, se você quiser, com o modelo de IA da sua escolha.
 - **Validação XSD** com o pacote oficial de esquemas, localmente.
 - **Privacidade por padrão**: banco cifrado, chave protegida pelo Windows, acesso só pelo próprio computador, logs sem dados pessoais.
 
@@ -176,9 +177,9 @@ Em **Obter XMLs → Gov.br e downloads**, use a busca pontual por período no eS
 3. Clique em **Entrar com Gov.br e buscar XMLs**. Faça login, inclusive certificado, segundo fator ou CAPTCHA se exigidos, diretamente no site oficial. O sistema tenta selecionar o perfil quando reconhece a tela e há documento completo. Caso necessário, selecione a empresa e o módulo **Web Geral** na janela aberta.
 4. Aguarde o resultado no sistema. A aplicação verifica a empresa, o tipo e as datas do pedido, baixa o ZIP, confere o empregador nos XMLs e importa os eventos. A janela temporária é fechada ao final. **Ver importação** abre o resultado, incluindo conflitos e duplicidades.
 
-Os atalhos de 7, 30 e 90 dias terminam na última data de entrega permitida pelo portal, no horário de Brasília. O histórico acompanha a empresa selecionada. Quando a tela de consulta exibe várias páginas ou não permite identificar a empresa e o pedido com segurança, a busca automática é interrompida. Use a consulta manual nesse caso.
+Você pode informar a **competência**: o sistema sugere o intervalo de datas de entrega e mostra a conta antes de confirmar. Períodos acima de 185 dias são divididos em até seis pedidos consecutivos, feitos um de cada vez com um único login. A consulta percorre as páginas de pedidos do portal. Se não for possível ler todas, ou identificar com segurança a empresa e o pedido, nenhuma solicitação nova é enviada.
 
-O login e a escolha do perfil têm limite de dez minutos. O acompanhamento é limitado a cerca de dez minutos com intervalo de um minuto. O processamento no eSocial pode levar mais tempo. **Interromper consulta local** não cancela solicitações no governo. Use **Retomar** no histórico para consultar sem enviar novo pedido. A retomada mantém o número, a empresa, as datas e a confirmação original no histórico local. Se a conexão for interrompida durante o envio, o pedido fica como **Envio a confirmar**. Confira o painel do eSocial antes de alterar a situação local. A retomada só consulta pedidos existentes. O atalho **Abrir importação** permite revisar o resultado depois de fechar o sistema. Se o portal mudar, o perfil estiver mascarado ou o filtro for diferente, use a consulta manual e importe o ZIP ou use a pasta monitorada. Não use outra aba para alterar o perfil enquanto o processo estiver em andamento.
+O login e a escolha do perfil têm limite de dez minutos. O acompanhamento dura cerca de dez minutos, com intervalo crescente entre as consultas e o horário da próxima na tela. Se a sessão do eSocial expirar, o sistema pede novo login na mesma janela e continua sem repetir o pedido. Em caso de falha, **Copiar diagnóstico** traz informações para suporte sem CPF, CNPJ ou nome. O processamento no eSocial pode levar mais tempo. **Interromper consulta local** não cancela solicitações no governo. Use **Retomar** no histórico para consultar sem enviar novo pedido. A retomada mantém o número, a empresa, as datas e a confirmação original no histórico local. Se a conexão for interrompida durante o envio, o pedido fica como **Envio a confirmar**. Confira o painel do eSocial antes de alterar a situação local. A retomada só consulta pedidos existentes. O atalho **Abrir importação** permite revisar o resultado depois de fechar o sistema. Se o portal mudar, o perfil estiver mascarado ou o filtro for diferente, use a consulta manual e importe o ZIP ou use a pasta monitorada. Não use outra aba para alterar o perfil enquanto o processo estiver em andamento.
 
 O [manual do Web Geral](https://www.gov.br/esocial/pt-br/empresas/manual-web-geral/manual-web-geral) informa intervalo máximo de 185 dias e data final até dois dias antes da data atual. Confira os limites no portal e os poderes da procuração para Download. O eSocial orienta o [uso pontual da ferramenta](https://www.gov.br/esocial/pt-br/noticias/ferramenta-download-tem-pedidos-regularizados). Não há agendamento nem automação do login. A aplicação não exporta cookies nem salva credenciais do Gov.br. O navegador pode usar arquivos temporários durante a sessão.
 
@@ -365,6 +366,8 @@ folha-esocial-local/
 │  ├─ src/importacao/       importação e histórico
 │  ├─ src/dominio/          cadastros vigentes, folha por competência, conferências
 │  ├─ src/calculo/          tabelas com vigência e regras determinísticas
+│  ├─ src/integracoes/      copiloto (consulta local, conhecimento, provedores), eSocial WS, certificado
+│  ├─ src/automacao/        navegação no portal, pasta monitorada, avisos e guias
 │  ├─ src/relatorios/       os 14 relatórios e o mapa de campos
 │  ├─ src/exportacao/       PDF (pdfmake), XLSX (exceljs), CSV
 │  ├─ src/xsd/              validação XSD
@@ -396,11 +399,15 @@ Os testes usam **apenas dados sintéticos** e cobrem:
 7. Funcionamento local em 127.0.0.1 e bloqueio de Host, Origem e requisições sem o cabeçalho próprio
 8. Operação offline do fluxo de importação e exportação, proteção dos arquivos, logs, backup, restauração e DPAPI
 9. Conversas isoladas, troca de empresa, configuração e chamadas de ferramentas com provedor simulado
+10. Consulta local com perguntas do dia a dia, conferência de valores citados pela IA e mascaramento de dados pessoais
+11. Navegação no portal com telas simuladas: `node scripts/testar-portal.mjs` após `npm run build`
 
 ## ⚠️ Limitações conhecidas
 
-- **Tabelas de códigos**: o catálogo em `server/src/esocial/catalogo.ts` descreve só os códigos usados pelas regras; os demais aparecem pelo número. Confira sempre as tabelas do leiaute vigente.
-- **Rescisão**: a comparação por natureza usa 6000 (saldo), 6003 (aviso indenizado), 5001/6001 (13º) e 6006 (férias proporcionais). Se a empresa usar outras naturezas, aparece "sem valor no XML".
+- **Tabelas de códigos**: naturezas de rubrica (Tabela 03) e motivos de desligamento (Tabela 19) seguem a NT 07/2026 do leiaute S-1.3. Confira sempre as tabelas vigentes.
+- **Portal do eSocial**: a navegação automática foi testada com telas simuladas. Falta homologação com um perfil real.
+- **Certificado A1, SERPRO e Dataprev**: conferidos contra a documentação disponível e com respostas simuladas, sem chamada aos serviços reais.
+- **Rescisão**: a comparação por natureza usa 6000 (saldo), 6003 (aviso indenizado), 5001/6002 (13º proporcional), 6001 (13º sobre o aviso) e 6006 (férias proporcionais). Se a empresa usar outras naturezas, aparece "sem valor no XML".
 - **IRRF** depende do período de caixa. Confira pagamentos acumulados, meses distintos, datas ausentes e o tratamento das férias pagas em separado.
 - **INSS**: trabalhadores com múltiplos vínculos (`infoMV`) e categorias fora da regra progressiva do empregado não são recalculados.
 - **13º anual** (`indApuracao=2`) tem conferência própria de INSS. Revise adiantamentos, outras fontes e a integralidade dos dados importados.
