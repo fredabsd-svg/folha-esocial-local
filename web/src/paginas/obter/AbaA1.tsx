@@ -506,7 +506,7 @@ export function AbaConexaoDiretaA1() {
         </Aviso>
 
         <div className="grade grade-2">
-          <Campo rotulo="Empresa alvo" id="sync-emp" ajuda="Cadastre novas empresas em Cadastros › Empresas.">
+          <Campo rotulo="Empresa alvo" id="sync-emp" ajuda="Cadastre novas empresas em Escritório › Empresas.">
             <select id="sync-emp" value={emp} onChange={(e) => setEmp(e.target.value)}>
               <option value="">Selecione a empresa…</option>
               {empresas.map((e) => (

@@ -234,7 +234,7 @@ export function FormularioBusca({
       )}
       {empresa.tp_insc === '1' && !empresa.documento_completo && (
         <p className="legenda">
-          O cadastro só tem a raiz do CNPJ ({empresa.nr_insc}). Complete em Cadastros › Empresas para o sistema escolher o
+          O cadastro só tem a raiz do CNPJ ({empresa.nr_insc}). Complete em Escritório › Empresas para o sistema escolher o
           perfil sozinho no portal.
         </p>
       )}
