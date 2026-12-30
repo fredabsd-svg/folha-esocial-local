@@ -15,7 +15,7 @@ import {
   Vazio,
 } from '../componentes';
 import { useApp, useCarregar, useRota } from '../contexto';
-import { bytes, competencia as fmtComp, dataHora, documentoEmpresa } from '../formato';
+import { bytes, competencia as fmtComp, cpf as fmtCpf, dataHora } from '../formato';
 import './Relatorios.css';
 import { IconeCarteira, IconeUsuarios, IconeGrafico, IconeEscudo, IconeBaixar, IconeImprimir, IconeLixeira, IconeRelatorio, IconeZip } from '../icones';
 
@@ -54,45 +54,128 @@ function lerSessao(chave: string) {
 }
 
 export function Relatorios({ tipo, auto }: { tipo?: string; auto?: boolean }) {
-  const { empresa, competencia, competencias } = useApp();
+  const { empresa, setEmpresa, empresas, competencia, setCompetencia, competencias } = useApp();
   const [rota] = useRota();
   const [busca, setBusca] = useState('');
-  const origem = auto ? rota[4] : undefined;
+  const catalogo = useCarregar(() => api.get<DefinicaoRelatorio[]>('/api/relatorios/catalogo'), []);
   const periodo = auto ? rota[3] : undefined;
+  const origem = auto ? rota[4] : undefined;
   if (!empresa) return <SemEmpresa />;
-  if ((origem && empresa !== origem) || (periodo && competencia !== periodo)) return (
-    <div className="cartao pilha">
-      <h2>O link pertence a outra empresa ou competência</h2>
-      <p>Selecione a empresa e a competência de origem no topo para abrir a prévia solicitada.</p>
-      <a href="#/relatorios">Voltar à central de relatórios</a>
-    </div>
+  if ((origem && empresa !== origem) || (periodo && competencia !== periodo)) {
+    const conhecida = !origem || empresas.some((e) => e.chave === origem);
+    return (
+      <div className="cartao pilha rel-outro">
+        <h2>O link é de outra empresa ou competência</h2>
+        <p>A prévia pedida {periodo ? `é da competência ${fmtComp(periodo)}` : 'pertence a outra empresa'}.</p>
+        <div className="linha">
+          {conhecida && (
+            <button
+              type="button"
+              className="botao primario"
+              onClick={() => {
+                if (origem) setEmpresa(origem);
+                if (periodo) setCompetencia(periodo);
+              }}
+            >
+              Abrir a prévia do link
+            </button>
+          )}
+          <a href="#/relatorios">Voltar aos relatórios</a>
+        </div>
+      </div>
+    );
+  }
+  if (catalogo.erro) return <Erro texto={catalogo.erro} aoTentar={catalogo.recarregar} />;
+  if (!catalogo.dados) return <Carregando />;
+  return (
+    <EditorRelatorio
+      key={[empresa, competencia, tipo, auto, competencias.join(',')].join('|')}
+      catalogo={catalogo.dados}
+      tipo={tipo}
+      auto={auto}
+      buscaRel={busca}
+      setBuscaRel={setBusca}
+    />
   );
-  return <EditorRelatorio key={[empresa, competencia, tipo, auto, competencias.join(',')].join('|')}
-    tipo={tipo} auto={auto} buscaRel={busca} setBuscaRel={setBusca}/>;
 }
 
-function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
-  tipo?: string; auto?: boolean; buscaRel: string; setBuscaRel: (s: string) => void;
+const MENSAL = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function parametrosPadrao(def: DefinicaoRelatorio | undefined, competencia: string, competencias: string[]) {
+  const p: Record<string, string | boolean> = {};
+  if (!def) return p;
+  for (const x of def.parametros) if (x.padrao !== undefined) p[x.id] = x.padrao;
+  const mensais = competencias.filter((c) => MENSAL.test(c)).sort();
+  p.competencia = MENSAL.test(competencia) ? competencia : (mensais[mensais.length - 1] ?? '');
+  if (competencia.length === 4) {
+    p.competencia = aceitaAnual(def) ? competencia : '';
+    if (aceitaAnual(def)) p.indApuracao = '2';
+  }
+  if (def.parametros.some((x) => x.id === 'mascararCpf')) p.mascararCpf = true;
+  p.perIni = mensais[0] ?? '';
+  p.perFim = mensais[mensais.length - 1] ?? '';
+  try {
+    const trabalhador = sessionStorage.getItem('folha.trabalhador');
+    if (trabalhador) p.trabalhador = trabalhador;
+  } catch {
+    /* sem armazenamento */
+  }
+  return p;
+}
+
+/** Motivo pelo qual a prévia ainda não pode ser gerada, ou vazio se os parâmetros bastam. */
+function faltaParametro(def: DefinicaoRelatorio, p: Record<string, string | boolean>) {
+  for (const x of def.parametros) {
+    if (x.tipo === 'periodo') {
+      if (!p.perIni || !p.perFim) return 'Escolha a competência inicial e a final.';
+      if (String(p.perIni) > String(p.perFim)) return 'A competência inicial é posterior à final.';
+    } else if (x.obrigatorio && !p[x.id]) return `Escolha o parâmetro “${x.rotulo}”.`;
+  }
+  return '';
+}
+
+function EditorRelatorio({ catalogo, tipo, auto, buscaRel, setBuscaRel }: {
+  catalogo: DefinicaoRelatorio[]; tipo?: string; auto?: boolean; buscaRel: string; setBuscaRel: (s: string) => void;
 }) {
   const { empresa, competencia, competencias, notificar, versaoDados } = useApp();
-  const catalogo = useCarregar(() => api.get<DefinicaoRelatorio[]>('/api/relatorios/catalogo'), []);
   const [aba, setAba] = useState<Aba>('gerar');
   const tipoAtual = tipo ?? 'resumo';
-  const def = catalogo.dados?.find((d) => d.tipo === tipoAtual);
-  const [params, gravarParams] = useState<Record<string, string | boolean>>({});
+  const def = catalogo.find((d) => d.tipo === tipoAtual);
+  const [params, gravarParams] = useState(() => parametrosPadrao(def, competencia, competencias));
+  const [revisao, setRevisao] = useState(0);
   const [doc, setDoc] = useState<Documento | null>(null);
   const [gerando, setGerando] = useState(false);
   const [erro, setErro] = useState('');
   const [mostrarOrigem, setMostrarOrigem] = useState(true);
+  const [zoom, setZoom] = useState('100');
+  const [catalogoAberto, setCatalogoAberto] = useState(false);
   const [exportando, setExportando] = useState('');
   const sequencia = useRef(0);
   const setParams = (p: Record<string, string | boolean>) => {
     sequencia.current++;
     setDoc(null);
     setErro('');
-    setGerando(false);
     gravarParams(p);
+    setRevisao((v) => v + 1);
   };
+  const falta = def ? faltaParametro(def, params) : '';
+  const usaTrabalhador = !!def?.parametros.some((p) => p.tipo === 'trabalhador');
+  const trabalhadores = useCarregar(
+    () => (usaTrabalhador
+      ? api.get<Array<{ cpf: string; nome: { v: string | null } }>>(`/api/trabalhadores?empresa=${encodeURIComponent(empresa)}`)
+      : Promise.resolve([])),
+    [empresa, usaTrabalhador, versaoDados],
+  );
+
+  // O trabalhador escolhido no dossiê vale uma vez só.
+  useEffect(() => {
+    if (!competencias.length) return;
+    try {
+      sessionStorage.removeItem('folha.trabalhador');
+    } catch {
+      /* sem armazenamento */
+    }
+  }, [competencias.length]);
 
   // Modal de pacote ZIP
   const [modalPacote, setModalPacote] = useState(false);
@@ -101,39 +184,15 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
   const [baixandoPacote, setBaixandoPacote] = useState(false);
 
   const anual = params.indApuracao === '2';
-  const pacoteDisponiveis = (catalogo.dados ?? []).filter(d => !anual || aceitaAnual(d));
-  const selecionados = pacoteTipos.filter(tipo => pacoteDisponiveis.some(d => d.tipo === tipo));
+  const pacoteDisponiveis = catalogo.filter((d) => !anual || aceitaAnual(d));
+  const selecionados = pacoteTipos.filter((t) => pacoteDisponiveis.some((d) => d.tipo === t));
   const [mascaraPacote, setMascaraPacote] = useState(true);
 
-  // parâmetros padrão a cada troca de relatório
-  useEffect(() => {
-    if (!def) return;
-    const p: Record<string, string | boolean> = {};
-    for (const x of def.parametros) if (x.padrao !== undefined) p[x.id] = x.padrao;
-    const mensais = competencias.filter((c) => /^\d{4}-\d{2}$/.test(c)).sort();
-    p.competencia = /^\d{4}-\d{2}$/.test(competencia) ? competencia : (mensais[mensais.length - 1] ?? competencia);
-    if (competencia.length === 4 && aceitaAnual(def)) {
-      p.competencia = competencia;
-      p.indApuracao = '2';
-    } else if (competencia.length === 4) p.competencia = '';
-    if (def.parametros.some(x => x.id === 'mascararCpf')) p.mascararCpf = true;
-    p.perIni = mensais[0] ?? '';
-    p.perFim = mensais[mensais.length - 1] ?? '';
-    const trab = lerSessao('folha.trabalhador');
-    if (trab) p.trabalhador = trab;
-    setParams(p);
-    setDoc(null);
-    setErro('');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def?.tipo]);
-
-
   const gruposFiltrados = useMemo(() => {
-    const lista = catalogo.dados ?? [];
     const termo = normalizar(buscaRel.trim());
     const filtrados = termo
-      ? lista.filter((d) => normalizar(`${d.titulo} ${d.descricao} ${d.tipo}`).includes(termo))
-      : lista;
+      ? catalogo.filter((d) => normalizar(`${d.titulo} ${d.descricao} ${d.tipo}`).includes(termo))
+      : catalogo;
     const alocados = new Set<string>();
     const saida = GRUPOS_RELATORIO.map((g) => {
       const itens = g.tipos
@@ -149,7 +208,7 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
       else saida.push({ id: 'outros', titulo: 'Outros', itens: restantes });
     }
     return saida;
-  }, [catalogo.dados, buscaRel]);
+  }, [catalogo, buscaRel]);
 
   const corpo = () => {
     const ids = new Set<string>();
@@ -163,41 +222,39 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
     return { tipo: tipoAtual, parametros: { ...enviados, empresa } };
   };
 
-  const visualizar = async () => {
+  // A prévia acompanha os parâmetros: gera sozinha quando estão completos.
+  // Cada pedido tem um número; resposta de pedido antigo é descartada.
+  useEffect(() => {
     const id = ++sequencia.current;
+    if (!def || falta) {
+      setGerando(false);
+      return;
+    }
     setGerando(true);
     setErro('');
-    try {
-      const documento = await api.post<Documento>('/api/relatorios/visualizar', corpo());
-      if (id === sequencia.current) setDoc(documento);
-    } catch (e) {
-      if (id !== sequencia.current) return;
-      setErro((e as Error).message);
-      setDoc(null);
-    } finally {
-      if (id === sequencia.current) setGerando(false);
-    }
-  };
-
-  // #/relatorios/<tipo>/previa abre a prévia diretamente (link compartilhável)
-  const [autoFeito, setAutoFeito] = useState(false);
-  useEffect(() => {
-    if (auto && def && empresa && params.competencia && !autoFeito) {
-      setAutoFeito(true);
-      visualizar();
-    }
+    api
+      .post<Documento>('/api/relatorios/visualizar', corpo())
+      .then((documento) => {
+        if (id !== sequencia.current) return;
+        setDoc(documento);
+        setGerando(false);
+      })
+      .catch((e: Error) => {
+        if (id !== sequencia.current) return;
+        setErro(e.message);
+        setDoc(null);
+        setGerando(false);
+      });
+    return () => {
+      sequencia.current++;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, def?.tipo, empresa, params.competencia, autoFeito]);
+  }, [revisao, versaoDados, def?.tipo]);
 
+  // link compartilhável (#/relatorios/<tipo>/previa): leva a tela até o documento
   useEffect(() => {
     if (auto && doc) document.querySelector('article.documento')?.scrollIntoView({ block: 'start' });
   }, [auto, doc]);
-
-  // atualiza a prévia depois de complementar um dado
-  useEffect(() => {
-    if (doc) visualizar();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [versaoDados]);
 
   const exportar = async (formato: string) => {
     setExportando(formato);
@@ -237,22 +294,43 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
     }
   };
 
-  if (!empresa) return <SemEmpresa />;
-  if (catalogo.carregando) return <Carregando />;
-  if (catalogo.erro) return <Erro texto={catalogo.erro} />;
+  const mensais = competencias.filter((c) => MENSAL.test(c));
+  const anos = [...new Set(competencias.map((c) => c.slice(0, 4)))].sort().reverse();
+  const opcoesComp = (valor: string, anualAtual: boolean) => {
+    const base = anualAtual ? anos : mensais;
+    return (valor && !base.includes(valor) ? [valor, ...base] : base).map((c) => (
+      <option key={c} value={c}>{fmtComp(c)}</option>
+    ));
+  };
+  const seletorComp = (id: string, rotulo: string, chave: string, vazio: string, anualAtual = false) => (
+    <Campo key={chave} rotulo={rotulo} id={id}>
+      <select id={id} value={String(params[chave] ?? '')} onChange={(e) => setParams({ ...params, [chave]: e.target.value })}>
+        <option value="">{vazio}</option>
+        {opcoesComp(String(params[chave] ?? ''), anualAtual)}
+      </select>
+    </Campo>
+  );
+  const pendencias = doc?.pendencias.length ?? 0;
+  const situacao = exportando
+    ? `Gerando arquivo ${exportando.toUpperCase()}…`
+    : gerando
+      ? 'Gerando a prévia…'
+      : erro
+        ? 'A prévia não foi gerada.'
+        : falta || '';
 
   return (
     <>
       <div className="cabecalho-pagina nao-imprimir">
         <div>
           <h1>Relatórios da folha</h1>
-          <p>Confira os valores por trabalhador, veja a origem de cada lançamento e exporte os documentos.</p>
+          <p>Escolha o relatório: a prévia aparece sozinha, com a origem de cada valor.</p>
         </div>
       </div>
       <div className="nao-imprimir">
         <Tabs
           abas={[
-            { id: 'gerar', rotulo: 'Catálogo' },
+            { id: 'gerar', rotulo: 'Gerar' },
             { id: 'historico', rotulo: 'Histórico' },
             { id: 'mapa', rotulo: 'Mapa de campos' },
             { id: 'modelo', rotulo: 'Configurar modelo' },
@@ -264,103 +342,63 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
 
       {aba === 'gerar' && (
         <div className="relatorios-layout">
-          {/* Rail lateral esquerdo */}
-          <aside className="relatorios-rail nao-imprimir" aria-label="Lista de relatórios">
+          <aside className={`relatorios-rail nao-imprimir ${catalogoAberto ? 'aberto' : ''}`} aria-label="Lista de relatórios">
+            <button type="button" className="botao rel-trocar" aria-expanded={catalogoAberto} onClick={() => setCatalogoAberto((v) => !v)}>
+              <IconeRelatorio size={16} />
+              {catalogoAberto ? 'Fechar a lista' : `Trocar relatório (${def?.titulo ?? 'escolher'})`}
+            </button>
             <label className="sr-only" htmlFor="busca-relatorio">Buscar relatório</label>
             <input
               id="busca-relatorio"
               type="search"
-              placeholder="Filtrar relatórios…"
+              placeholder="Buscar relatório…"
               value={buscaRel}
               onChange={(e) => setBuscaRel(e.target.value)}
             />
             <nav className="rel-catalogo">
-              {gruposFiltrados.map(g => {
-                const Icone = GRUPOS_RELATORIO.find(v => v.id === g.id)?.icone ?? IconeRelatorio;
-                return <section key={g.id}>
-                  <h3><Icone size={16}/>{g.titulo}</h3>
-                  {g.itens.map(d => (
-                    <a key={d.tipo} href={`#/relatorios/${d.tipo}`} aria-current={d.tipo === tipoAtual ? 'page' : undefined} title={d.descricao}>
-                      {d.titulo}
-                    </a>
-                  ))}
-                </section>;
+              {gruposFiltrados.map((g) => {
+                const Icone = GRUPOS_RELATORIO.find((v) => v.id === g.id)?.icone ?? IconeRelatorio;
+                return (
+                  <section key={g.id}>
+                    <h3><Icone size={16} />{g.titulo}</h3>
+                    {g.itens.map((d) => (
+                      <a
+                        key={d.tipo}
+                        href={`#/relatorios/${d.tipo}`}
+                        aria-current={d.tipo === tipoAtual ? 'page' : undefined}
+                        title={d.descricao}
+                        onClick={() => setCatalogoAberto(false)}
+                      >
+                        {d.titulo}
+                      </a>
+                    ))}
+                  </section>
+                );
               })}
-              {!gruposFiltrados.length && <p className="pequeno suave">Nenhum relatório encontrado.</p>}
+              {!gruposFiltrados.length && <p className="pequeno suave">Nenhum relatório com esse nome.</p>}
             </nav>
           </aside>
 
-          {/* Painel direito: parâmetros + toolbar sticky + documento */}
-          <div className="pilha" style={{ minWidth: 0 }}>
+          <div className="pilha rel-principal">
             {!def && <Erro texto="Este relatório não pertence ao catálogo." />}
             {def && (
-              <form
-                id="form-relatorio"
-                className="cartao pilha nao-imprimir"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  visualizar();
-                }}
-              >
-                <div className="cartao-titulo" style={{ marginBottom: 0 }}>
-                  <div>
-                    <h2>{def.titulo}</h2>
-                    <span className="legenda">{def.descricao}</span>
-                  </div>
-                  <span className="legenda num">{documentoEmpresa(empresa)}</span>
+              <section className="cartao rel-painel nao-imprimir">
+                <div>
+                  <h2>{def.titulo}</h2>
+                  <p className="legenda">{def.descricao}</p>
                 </div>
-                <div className="grade rel-parametros">
+                <div className="rel-parametros">
                   {def.parametros.flatMap((p) => {
                     const id = `p-${p.id}`;
                     if (p.tipo === 'competencia') {
-                      return [
-                        <Campo
-                          key={p.id}
-                          rotulo={p.rotulo}
-                          id={id}
-                          ajuda={params.indApuracao === '2' ? 'Para 13º, use o ano (AAAA).' : undefined}
-                        >
-                          {params.indApuracao === '2' ? (
-                            <input
-                              id={id}
-                              type="text"
-                              inputMode="numeric"
-                              value={String(params[p.id] ?? '').slice(0, 4)}
-                              pattern="[0-9]{4}" maxLength={4} required={!!p.obrigatorio}
-                              onChange={(e) => setParams({ ...params, [p.id]: e.target.value })}
-                            />
-                          ) : (
-                            <input
-                              id={id}
-                              type="month"
-                              value={String(params[p.id] ?? '')}
-                              onChange={(e) => setParams({ ...params, [p.id]: e.target.value })}
-                              required={!!p.obrigatorio}
-                            />
-                          )}
-                        </Campo>,
-                      ];
+                      return p.obrigatorio
+                        ? [seletorComp(id, p.rotulo, p.id, anual ? 'Escolha o ano' : 'Escolha', anual)]
+                        : [seletorComp(id, 'Comparar com', p.id, 'Anterior disponível', anual)];
                     }
                     if (p.tipo === 'periodo') {
                       return [
-                        <Campo key={`${p.id}-ini`} rotulo="Competência inicial" id="p-ini">
-                          <input
-                            id="p-ini"
-                            type="month"
-                            value={String(params.perIni ?? '')}
-                            onChange={(e) => setParams({ ...params, perIni: e.target.value })}
-                            required
-                          />
-                        </Campo>,
-                        <Campo key={`${p.id}-fim`} rotulo="Competência final" id="p-fim">
-                          <input
-                            id="p-fim"
-                            type="month"
-                            value={String(params.perFim ?? '')}
-                            onChange={(e) => setParams({ ...params, perFim: e.target.value })}
-                            required
-                          />
-                        </Campo>,
+                        seletorComp('p-ini', 'De', 'perIni', 'Escolha'),
+                        seletorComp('p-fim', 'Até', 'perFim', 'Escolha'),
                       ];
                     }
                     if (p.tipo === 'selecao') {
@@ -372,15 +410,13 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
                             onChange={(e) => {
                               const valor = e.target.value;
                               if (p.id !== 'indApuracao') return setParams({ ...params, [p.id]: valor });
-                              const ano = String(params.competencia ?? '').slice(0,4);
+                              const ano = String(params.competencia ?? '').slice(0, 4);
                               setParams({ ...params, indApuracao: valor, competenciaBase: '',
-                                competencia: valor === '2' ? ano : competencias.find(c => c.length === 7 && c.startsWith(ano)) ?? '' });
+                                competencia: valor === '2' ? ano : mensais.find((c) => c.startsWith(ano)) ?? '' });
                             }}
                           >
                             {p.opcoes!.map((o) => (
-                              <option key={o.valor} value={o.valor}>
-                                {o.rotulo}
-                              </option>
+                              <option key={o.valor} value={o.valor}>{o.rotulo}</option>
                             ))}
                           </select>
                         </Campo>,
@@ -388,75 +424,99 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
                     }
                     if (p.tipo === 'booleano') {
                       return [
-                        <div key={p.id} className="campo" style={{ justifyContent: 'flex-end' }}>
-                          <label className="checkbox">
-                            <input
-                              type="checkbox"
-                              checked={!!params[p.id]}
-                              onChange={(e) => setParams({ ...params, [p.id]: e.target.checked })}
-                            />
-                            <span>{p.rotulo}</span>
-                          </label>
-                        </div>,
+                        <label key={p.id} className="checkbox rel-marcar">
+                          <input
+                            type="checkbox"
+                            checked={!!params[p.id]}
+                            onChange={(e) => setParams({ ...params, [p.id]: e.target.checked })}
+                          />
+                          <span>{p.rotulo}</span>
+                        </label>,
                       ];
                     }
+                    const escolhido = String(params[p.id] ?? '');
+                    const lista = trabalhadores.dados ?? [];
                     return [
-                      <Campo key={p.id} rotulo={p.rotulo} id={id} ajuda="Deixe vazio para todos.">
-                        <input
-                          id={id}
-                          type="search"
-                          value={String(params[p.id] ?? '')}
-                          onChange={(e) => setParams({ ...params, [p.id]: e.target.value })}
-                        />
+                      <Campo key={p.id} rotulo="Trabalhador" id={id}>
+                        <select id={id} value={escolhido} onChange={(e) => setParams({ ...params, [p.id]: e.target.value })}>
+                          <option value="">Todos</option>
+                          {escolhido && !lista.some((t) => t.cpf === escolhido) && <option value={escolhido}>{fmtCpf(escolhido)}</option>}
+                          {lista.map((t) => (
+                            <option key={t.cpf} value={t.cpf}>{t.nome.v ? `${t.nome.v} · ${fmtCpf(t.cpf)}` : fmtCpf(t.cpf)}</option>
+                          ))}
+                        </select>
                       </Campo>,
                     ];
                   })}
                 </div>
-              </form>
+                {trabalhadores.erro && <Erro texto={trabalhadores.erro} aoTentar={trabalhadores.recarregar} />}
+              </section>
             )}
 
-            {/* Toolbar Sticky de ações da prévia */}
             {def && (
               <div className="toolbar-previa nao-imprimir" role="toolbar" aria-label="Ações do relatório">
+                <div className="rel-situacao" role="status" aria-live="polite">
+                  {situacao ? (
+                    <span>{situacao}</span>
+                  ) : doc ? (
+                    <>
+                      <strong>Prévia pronta</strong>
+                      {doc.estatisticas?.trabalhadores !== undefined && <span>{doc.estatisticas.trabalhadores} trabalhador(es)</span>}
+                      <a href="#/pendencias">{pendencias} pendência(s)</a>
+                    </>
+                  ) : null}
+                </div>
                 <div className="barra-acoes">
-                  <button type="submit" form="form-relatorio" className="botao primario" disabled={gerando}>
-                    <IconeRelatorio size={16} />
-                    {gerando ? 'Gerando…' : 'Visualizar prévia'}
-                  </button>
+                  {def.formatos.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={`botao ${f === 'pdf' ? 'primario' : ''}`}
+                      disabled={!!exportando || !!falta}
+                      onClick={() => exportar(f)}
+                    >
+                      <IconeBaixar size={15} />
+                      {f.toUpperCase()}
+                    </button>
+                  ))}
                   <button type="button" className="botao" disabled={!doc} onClick={() => window.print()}>
                     <IconeImprimir size={16} />
                     Imprimir
                   </button>
-                  {def.formatos.map((f) => (
-                    <button key={f} type="button" className="botao" disabled={!!exportando} onClick={() => { if (document.querySelector<HTMLFormElement>('#form-relatorio')?.reportValidity()) exportar(f); }}>
-                      <IconeBaixar size={15} />
-                      {exportando === f ? 'Gerando…' : f.toUpperCase()}
-                    </button>
-                  ))}
                   <button type="button" className="botao" disabled={!params.competencia} onClick={() => setModalPacote(true)}>
                     <IconeZip size={16} />
                     Pacote ZIP
                   </button>
                 </div>
-                <label className="checkbox">
-                  <input type="checkbox" checked={mostrarOrigem} onChange={(e) => setMostrarOrigem(e.target.checked)} />
-                  <span>Selos de origem</span>
-                </label>
+                <div className="rel-leitura">
+                  <label className="checkbox">
+                    <input type="checkbox" checked={mostrarOrigem} onChange={(e) => setMostrarOrigem(e.target.checked)} />
+                    <span>Selos de origem</span>
+                  </label>
+                  <label className="rel-zoom">
+                    <span>Zoom</span>
+                    <select value={zoom} onChange={(e) => setZoom(e.target.value)}>
+                      <option value="85">85%</option>
+                      <option value="100">100%</option>
+                      <option value="125">125%</option>
+                      <option value="150">150%</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             )}
 
-            {erro && <Erro texto={erro} />}
+            {erro && <Erro texto={erro} aoTentar={() => setRevisao((v) => v + 1)} />}
             {gerando && !doc && <Skeleton tipo="documento" linhas={6} />}
-            {doc && <div className="rel-ficha nao-imprimir">
-              <strong>{doc.titulo}</strong>
-              <span>{doc.competencia ? fmtComp(doc.competencia) : fmtComp(String(doc.parametros.perIni)) + ' – ' + fmtComp(String(doc.parametros.perFim))}</span>
-              {doc.estatisticas?.trabalhadores !== undefined && <span>{doc.estatisticas.trabalhadores} trabalhador(es)</span>}
-              <a href="#/pendencias">{doc.pendencias.length} pendência(s)</a>
-            </div>}
-            {doc && <DocumentoView doc={doc} mostrarOrigem={mostrarOrigem} />}
-            {!doc && !gerando && !erro && def && (
-              <Vazio titulo="Escolha os parâmetros e clique em “Visualizar prévia”">
-                <p>A prévia mostra de onde vem cada valor. Valores ausentes podem ser complementados clicando no selo “AUSENTE”.</p>
+            {doc && (
+              <div className={`rel-folha rel-zoom-${zoom}`}>
+                <DocumentoView doc={doc} mostrarOrigem={mostrarOrigem} />
+              </div>
+            )}
+            {!doc && !gerando && !erro && def && !!falta && (
+              <Vazio titulo={falta}>
+                <p>{competencias.length ? 'A prévia aparece assim que os parâmetros estiverem completos.' : 'Esta empresa ainda não tem competências importadas.'}</p>
+                {!competencias.length && <a className="botao primario" href="#/importacoes">Importar XMLs</a>}
               </Vazio>
             )}
           </div>
@@ -465,7 +525,7 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
 
       {aba === 'historico' && <HistoricoRelatorios />}
       {aba === 'mapa' && def && <MapaCampos def={def} />}
-      {aba === 'modelo' && def && <ConfigModelo def={def} doc={doc} />}
+      {aba === 'modelo' && def && <ConfigModelo def={def} doc={doc} aoSalvar={() => setRevisao((v) => v + 1)} />}
 
       {modalPacote && (
         <Modal titulo="Baixar pacote de relatórios (ZIP)" aoFechar={() => setModalPacote(false)}>
@@ -481,7 +541,7 @@ function EditorRelatorio({ tipo, auto, buscaRel, setBuscaRel }: {
               <option value="ambos">PDF e XLSX</option>
             </select>
           </Campo>
-          <div className="grade grade-2" style={{ gap: 'var(--e2)' }}>
+          <div className="grade grade-2 rel-pacote">
             {pacoteDisponiveis.map((d) => (
               <label key={d.tipo} className="checkbox">
                 <input
@@ -535,7 +595,7 @@ function HistoricoRelatorios() {
   };
 
   if (h.carregando && !h.dados) return <Carregando />;
-  if (h.erro) return <Erro texto={h.erro} />;
+  if (h.erro) return <Erro texto={h.erro} aoTentar={h.recarregar} />;
   if (!h.dados?.length) return <Vazio titulo="Nenhum relatório exportado para esta empresa" />;
   return (
     <section className="cartao">
@@ -565,7 +625,7 @@ function HistoricoRelatorios() {
                 <td className="num">{dataHora(r.gerado_em)}</td>
                 <td className="dir num">{r.qtd_pendencias}</td>
                 <td className="dir num">{bytes(r.tamanho)}</td>
-                <td className="linha">
+                <td className="rel-acoes">
                   <button
                     type="button"
                     className="botao pequeno"
@@ -638,7 +698,7 @@ function MapaCampos({ def }: { def: DefinicaoRelatorio }) {
   );
 }
 
-function ConfigModelo({ def, doc }: { def: DefinicaoRelatorio; doc: Documento | null }) {
+function ConfigModelo({ def, doc, aoSalvar }: { def: DefinicaoRelatorio; doc: Documento | null; aoSalvar: () => void }) {
   const { notificar } = useApp();
   const m = useCarregar(
     () => api.get<{ titulo?: string; rodape?: string; colunasOcultas?: string[] }>(`/api/relatorios/modelos/${def.tipo}`),
@@ -662,6 +722,7 @@ function ConfigModelo({ def, doc }: { def: DefinicaoRelatorio; doc: Documento | 
     try {
       await api.put(`/api/relatorios/modelos/${def.tipo}`, { titulo, rodape, colunasOcultas: ocultas });
       notificar('Modelo salvo. Vale para as próximas prévias e exportações.');
+      aoSalvar();
     } catch (e) {
       notificar((e as Error).message, 'erro');
     }
@@ -683,7 +744,7 @@ function ConfigModelo({ def, doc }: { def: DefinicaoRelatorio; doc: Documento | 
         {!colunas.length ? (
           <p className="suave">Gere uma prévia deste relatório para escolher as colunas visíveis.</p>
         ) : (
-          <div className="linha" style={{ marginTop: 8 }}>
+          <div className="linha">
             {colunas.map(([id, rotulo]) => (
               <label key={id} className="checkbox">
                 <input
