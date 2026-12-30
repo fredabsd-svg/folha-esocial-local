@@ -1,0 +1,167 @@
+/* Área de trabalho. As cores de impressão seguem o documento e não o tema da tela. */
+@media screen {
+  :root {
+    --cor-fundo:#f4f7f6; --cor-superficie-2:#f7faf9; --cor-superficie-3:#eaf1ef;
+    --cor-borda:#c7d6d3; --cor-borda-suave:#dce6e3; --cor-texto:#132f32;
+    --cor-texto-2:#445e61; --cor-texto-3:#566f72; --tr-hover:#f2f9f7; --tr-total:#e7f3ef;
+    --cor-primaria:#08695f; --cor-primaria-hover:#00564e; --cor-primaria-forte:#074c48;
+    --cor-primaria-suave:#e3f5ef; --cor-primaria-borda:#a1d7c5;
+    --cor-primaria-btn:#087267; --cor-primaria-btn-hover:#055951;
+    --graf-proventos:#078878; --graf-descontos:#e7a349; --graf-liquido:#4058a2;
+    --graf-ativo-bg:#e8f5f1; --graf-grade:#dce7e4; --graf-eixo:#90a9a4;
+    --sombra:0 2px 3px #133c3510; --raio-g:14px; --t-titulo:25px;
+    --menu-largura:228px; --topo-altura:68px;
+  }
+  [data-tema='escuro'] {
+    --cor-fundo:#0b1c20; --cor-superficie:#11282c; --cor-superficie-2:#193337;
+    --cor-superficie-3:#213f43; --cor-borda:#406064; --cor-borda-suave:#2c484c;
+    --cor-superficie-vidro:#10272af7; --cor-texto:#f2fcfa; --cor-texto-2:#c8d9d7; --cor-texto-3:#aac1be;
+    --cor-primaria:#82e4c7; --cor-primaria-hover:#a3f1da; --cor-primaria-forte:#aaeedd;
+    --cor-primaria-suave:#16433f; --cor-primaria-borda:#37776b; --tr-total:#213b3b; --tr-hover:#1d393b;
+    --graf-proventos:#56d4b4; --graf-liquido:#afbcff; --graf-ativo-bg:#254346; --graf-grade:#385253;
+    --sombra:0 2px 4px #0002;
+  }
+  .app {
+    --sidebar-bg:#0b3034; --sidebar-borda:#ffffff1c; --sidebar-texto:#d3e9e6;
+    --sidebar-bg-ativo:#1c514f; --sidebar-indicador:#8eebc7; --sidebar-muted:#94b5b6;
+  }
+  .menu { height:100dvh; scrollbar-width:thin; scrollbar-color:#416265 transparent }
+  .menu .marca {padding:6px 9px 17px;gap:11px}
+  .menu .marca strong {font-size:17px;font-weight:650}
+  .menu .marca small {font-size:11.5px;letter-spacing:.01em}
+  .menu .grupo {padding:20px 11px 6px;font-size:10px;letter-spacing:.13em}
+  .menu a {min-height:39px;font-size:13.5px;padding-inline:12px}
+  .menu a[aria-current='page']::before {width:3px;top:11px;bottom:11px;border-radius:2px}
+  .menu a[href="#/copiloto"] .menu-icone {color:#a2f2d2}
+  .menu-badge.alerta {color:#ffe1ab;background:#79501f}
+  .menu-badge.erro {color:#fff;background:#b63440}
+  .menu-icone {stroke-width:1.7}
+  .menu a[aria-current='page'] .menu-icone {stroke-width:1.95}
+  .rodape-menu-texto {line-height:1.5}
+  .topo .contexto {flex:1 1 auto; gap:18px}
+  .seletor-inline {display:grid;gap:1px}
+  .seletor-inline label {font-size:11px;font-weight:550;color:var(--cor-texto-3)}
+  .seletor-inline select {border:0;background-color:transparent;box-shadow:none;padding:0 12px 0 0;
+    min-width:0;max-width:100%;width:100%;height:24px;font-size:14px;cursor:pointer;
+    font-weight:600;letter-spacing:-.015em;text-overflow:ellipsis;border-radius:4px}
+  .seletor-inline select:disabled {opacity:.8;cursor:default}
+  .seletor-inline select:hover:enabled {background-color:var(--cor-superficie-3)}
+  .seletor-inline option,.seletor-inline optgroup {background:var(--cor-superficie);color:var(--cor-texto)}
+  .seletor-empresa {width:clamp(180px,29vw,480px);padding-right:18px;border-right:1px solid var(--cor-borda-suave)}
+  .seletor-competencia {flex:0 0 136px}
+  .topo-dir {flex-shrink:0}
+  .topo .selo-local {color:var(--cor-primaria);background:var(--cor-primaria-suave);border-color:transparent}
+  .conteudo {padding:clamp(18px,2vw,32px);gap:18px}
+  .conteudo > * {min-width:0}
+  h1,h2,h3 {text-wrap:balance}
+  h1 {font-weight:650;letter-spacing:-.033em}
+  h2 {letter-spacing:-.02em;font-weight:650}
+  .cabecalho-pagina {align-items:center}
+  .cabecalho-pagina p {font-size:13px;line-height:1.5}
+  .botao,.botao-icone {font-weight:550}
+  .botao.primario {box-shadow:inset 0 1px #ffffff20,0 1px 2px #06231d15}
+  .botao:active:not(:disabled) {transform:translateY(1px)}
+  .cartao-kpi[class*="destaque-"] {border-top:1px solid var(--cor-borda-suave)}
+  .cartao-kpi {padding:16px 18px;gap:7px}
+  .resumo-folha .cartao-kpi {container-type:inline-size}
+  .resumo-folha .valor {font-size:clamp(17px,10.7cqi,27px);overflow-wrap:anywhere;font-weight:650;letter-spacing:-.04em}
+  .cartao-kpi .rotulo {font-weight:550}
+  .cartao-kpi .kpi-icone {width:29px;height:29px}
+  .cartao-kpi.liquido-painel {background:#104b49;border-color:#104b49;color:#fff}
+  .liquido-painel .rotulo,.liquido-painel .legenda {color:#cbede3}
+  .liquido-painel .kpi-icone {background:#246360;color:#aeebd9}
+  .visual-folha,.visual-acervo {display:grid;grid-template-columns:minmax(0,1.85fr) minmax(310px,1fr);gap:16px}
+  .visual-acervo {grid-template-columns:minmax(270px,1fr) minmax(0,1.7fr)}
+  .visual-folha .grafico-card {flex:1;justify-content:center}
+  .visual-folha .grafico-svg {max-height:295px}
+  .visual-folha .grafico-palco {width:100%}
+  .grafico-tooltip,.graf-linha-liquido {pointer-events:none}
+  .ponto-divergencia {display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--cor-erro);vertical-align:1px}
+  .conciliacao {display:flex;flex-direction:column;gap:12px}
+  .conciliacao .cartao-titulo {margin:0}
+  .anel-resumo {display:flex;align-items:center;gap:16px;flex:1}
+  .anel-pagamentos {position:relative;width:32%;max-width:120px;min-width:78px;flex-shrink:0}
+  .anel-pagamentos svg {display:block;width:100%}
+  .anel-pagamentos strong {position:absolute;inset:0;display:grid;place-items:center;font-size:19px;font-weight:650}
+  .anel-resumo p {line-height:1.45;margin:4px 0 0}
+  .conciliacao dl {margin:0;font-size:13px}
+  .conciliacao dl div {display:flex;justify-content:space-between;gap:6px;border-top:1px solid var(--cor-borda-suave);padding:9px 0;color:var(--cor-texto-2)}
+  .conciliacao dd {font-weight:650;margin:0;color:var(--cor-texto)}
+  .conciliacao .botao {color:var(--cor-primaria);background:var(--cor-primaria-suave);border-color:transparent}
+  .conciliacao .botao:hover {border-color:var(--cor-primaria-borda)}
+  .inicio-folha {display:grid;gap:20px;max-width:1180px;margin:clamp(0px,4vh,52px) auto}
+  .inicio-chamada {padding:clamp(28px,4vw,62px);display:grid;grid-template-columns:1.45fr 1fr;gap:4%;align-items:center;
+    background:linear-gradient(115deg,var(--cor-superficie) 26%,var(--cor-primaria-suave));border:1px solid var(--cor-borda-suave);border-radius:20px}
+  .inicio-chamada h1 {font-size:clamp(29px,3.1vw,46px);line-height:1.09;letter-spacing:-.045em;margin:14px 0 18px}
+  .inicio-chamada p {font-size:15px;color:var(--cor-texto-2);line-height:1.6;margin-bottom:26px;max-width:510px}
+  .inicio-arte {width:100%}
+  .sobretitulo {font-size:11px;font-weight:700;color:var(--cor-primaria);text-transform:uppercase;letter-spacing:.14em}
+  .inicio-folha .grade a {display:flex;flex-direction:column;padding:24px;gap:8px;background:var(--cor-superficie);
+    border:1px solid var(--cor-borda-suave);border-radius:var(--raio-g);text-decoration:none;transition:border-color var(--transicao)}
+  .inicio-folha .grade a:hover {border-color:var(--cor-primaria)}
+  .inicio-folha .grade a strong {font-size:16px;color:var(--cor-texto);margin-top:8px}
+  .inicio-folha .grade a span {font-size:13px;color:var(--cor-texto-2);line-height:1.5}
+  .dropzone {border-radius:16px;background:var(--cor-superficie);border-color:var(--cor-primaria-borda)}
+  .dropzone:hover:not(.desabilitado) {background:var(--cor-primaria-suave)}
+  .dados td.num {font-variant-numeric:tabular-nums}
+  .dados td.dir {white-space:nowrap}
+  .dados th {font-weight:600;letter-spacing:.005em}
+  .tabela-rolagem {scrollbar-width:thin;scrollbar-color:var(--cor-borda) transparent}
+  :where(button,a,select,input,textarea):focus-visible {outline:2px solid var(--cor-primaria);outline-offset:3px}
+  .menu :focus-visible {outline-color:var(--sidebar-indicador)}
+}
+@media screen and (max-height:780px) {
+  .menu .grupo {padding-top:12px}
+  .menu a {min-height:35px;padding-block:6px}
+  .menu .rodape-menu {padding-top:6px}
+}
+@media screen and (max-width:1180px) {
+  .topo .selo-local {display:none}
+  .seletor-empresa {width:24vw}
+  .topo .contexto {gap:12px}
+  .resumo-folha {gap:10px}
+  .resumo-folha .cartao-kpi {padding:14px}
+}
+@media screen and (max-width:1040px) {
+  .visual-folha,.visual-acervo {grid-template-columns:minmax(0,1fr)}
+  .conciliacao .anel-pagamentos {width:100px}
+  .inicio-chamada {grid-template-columns:1fr}
+  .inicio-arte,.topo .status-comp {display:none}
+}
+@media screen and (max-width:860px) {
+  .app,.app.menu-colapsado {grid-template-columns:minmax(0,1fr)}
+  .topo .contexto {flex-wrap:nowrap}
+  .seletor-empresa {width:auto;flex:1}
+  .resumo-folha,.triagem-kpis {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .conteudo {padding:16px}
+  .inicio-folha {margin-top:0}
+  .inicio-folha .grade a {padding:18px}
+}
+@media screen and (max-width:580px) {
+  .topo {gap:4px;padding:9px 12px;display:grid;grid-template-columns:40px minmax(0,1fr) auto}
+  .topo-esq,.topo .contexto {display:contents}
+  .topo .botao-menu {grid-area:1/1}
+  .topo .topo-dir {grid-area:1/3;gap:2px}
+  .topo .seletor-empresa {grid-area:2/1/3/3;border:0;padding:0 6px}
+  .topo .seletor-competencia {grid-area:2/3;max-width:126px}
+  .seletor-inline select {font-size:13px;padding-right:4px}
+  .conteudo {padding:12px;gap:12px}
+  .conteudo .cartao {padding:14px}
+  .resumo-folha,.triagem-kpis {gap:9px}
+  .resumo-folha .kpi-icone {display:none}
+  .resumo-folha .cartao-kpi {padding:12px}
+  .resumo-folha .rotulo {font-size:12px}
+  .resumo-folha .valor {font-size:clamp(14px,11cqi,21px)}
+  .inicio-chamada {padding:24px}
+  .inicio-chamada .botao {width:100%}
+  .conteudo .barra-acoes {flex-wrap:wrap;gap:6px}
+  .conteudo .barra-acoes .botao {padding-inline:10px;font-size:12px}
+  .conteudo .cabecalho-pagina {gap:12px}
+  .conteudo .cabecalho-pagina .pilha {min-width:0}
+}
+@media screen and (max-width:360px) {
+  .resumo-folha,.triagem-kpis {grid-template-columns:minmax(0,1fr)}
+}
+@media print {
+  .anel-pagamentos svg,.inicio-arte {display:none}
+}

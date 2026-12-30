@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ProvedorApp } from './contexto';
 import './estilos.css';
+import './folha.css';
 
 // Aplica tema e densidade sincronamente antes da primeira renderização (zero FOUC, 100% CSP script-src 'self').
 (function aplicarPreferenciasIniciais() {
