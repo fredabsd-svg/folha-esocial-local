@@ -66,9 +66,19 @@ describe('eSocial Download após autenticação manual', () => {
     espera[4] = 'Solicitado';
     expect(classificarLinhas([espera], pedido)?.disponivel).toBe(false);
     expect(() => classificarLinhas([linha, linha], pedido)).toThrow();
+    // Outro período: pronto para baixar não impede novo pedido; em andamento ou ilegível impede.
     const mes = [...linha];
     mes[3] = '01/01/2026 30/01/2026';
-    expect(() => classificarLinhas([mes], pedido)).toThrow();
+    expect(classificarLinhas([mes], pedido)).toBeNull();
+    expect(classificarLinhas([mes, linha], pedido)).toEqual({ i: 1, disponivel: true });
+    for (const situacao of ['Solicitado', 'Em processamento', 'Processando', 'Situação nova']) {
+      const andamento = [...mes];
+      andamento[4] = situacao;
+      expect(() => classificarLinhas([andamento], pedido)).toThrow(/outro período/);
+    }
+    const semDatas = [...linha];
+    semDatas[3] = 'Janeiro de 2026';
+    expect(() => classificarLinhas([semDatas], pedido)).toThrow(/outro período/);
   });
   it('verifica todo o ZIP antes de importar qualquer evento', async () => {
     const sinal = new AbortController().signal;

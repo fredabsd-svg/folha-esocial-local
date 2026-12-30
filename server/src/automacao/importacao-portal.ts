@@ -6,7 +6,14 @@ import { extrairDoDocumento } from '../esocial/extrair.js';
 import { importarArquivo } from '../importacao/importador.js';
 import { lerXml, texto, type XNode } from '../xml/arvore.js';
 import { ehZip, lerZip } from '../xml/zip.js';
-import { abrirNavegador, AvisoPortal, executarPortal, type FaseWeb, type PedidoWeb } from './portal-web.js';
+import {
+  abrirNavegador,
+  AvisoPortal,
+  executarPortal,
+  type FaseWeb,
+  type PedidoWeb,
+  type SessaoPortal,
+} from './portal-web.js';
 
 export async function validarPacote(dados: Buffer, cfg: Config, empresa: string, sinal: AbortSignal) {
   sinal.throwIfAborted();
@@ -109,7 +116,8 @@ const semDocumentos = (s: string) =>
   s.replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b|\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b|\d{11,}/g, '[omitido]');
 
 function montarDiagnostico(estado: EstadoPortal, erro: unknown) {
-  const detalhes = (erro as { diagnostico?: unknown } | null)?.diagnostico;
+  const bruto = (erro as { diagnostico?: unknown } | null)?.diagnostico;
+  const detalhes = typeof bruto === 'string' ? bruto : bruto ? JSON.stringify(bruto) : '';
   return [
     'Folha eSocial Local: diagnóstico da busca no portal',
     'Quando: ' + new Date().toISOString(),
@@ -118,7 +126,7 @@ function montarDiagnostico(estado: EstadoPortal, erro: unknown) {
     'Etapa em que parou: ' + (estado.faseFalha ?? estado.fase),
     'Mensagem: ' + estado.mensagem,
     ...(erro instanceof Error && !(erro instanceof AvisoPortal) ? ['Tipo do erro: ' + erro.name] : []),
-    ...(detalhes && typeof detalhes === 'object' ? ['Detalhes: ' + semDocumentos(JSON.stringify(detalhes)).slice(0, 4000)] : []),
+    ...(detalhes ? ['Detalhes: ' + semDocumentos(detalhes).slice(0, 4000)] : []),
   ].join('\n');
 }
 
@@ -143,11 +151,19 @@ export function recuperarConsultaEncerrada(arm: Armazenamento) {
   arm.salvarConfig(CHAVE_EM_ANDAMENTO, null);
 }
 
+type OpcoesSequencia = {
+  /** Consulta de uma lista de blocos: pode usar a janela deixada pelo bloco anterior. */
+  sequencia?: boolean;
+  /** Há outro bloco depois: não fechar o navegador se este baixar e importar. */
+  manterJanela?: boolean;
+};
+
 export class ImportacaoPortal {
   private atual: EstadoPortal | null = null;
   private controle?: AbortController;
   private navegador?: Browser;
   private tarefa?: Promise<void>;
+  private reserva?: { navegador: Browser; sessao: SessaoPortal; empresa: string };
   constructor(private abrir = abrirNavegador) {}
   get status() {
     return this.atual;
@@ -165,6 +181,7 @@ export class ImportacaoPortal {
     pedido: PedidoWeb,
     solicitacaoId: number,
     depois: (id: number) => void | Promise<void>,
+    opcoes: OpcoesSequencia = {},
   ) {
     if (this.atual?.ativo) throw new AvisoPortal('Já há uma consulta em andamento.');
     const estado: EstadoPortal = {
@@ -183,7 +200,7 @@ export class ImportacaoPortal {
     arm.salvarConfig(CHAVE_EM_ANDAMENTO, { solicitacaoId, inicio: pedido.inicio, fim: pedido.fim });
     this.atual = estado;
     this.controle = new AbortController();
-    this.tarefa = this.executar(arm, cfg, pedido, estado, this.controle.signal, depois);
+    this.tarefa = this.executar(arm, cfg, pedido, estado, this.controle.signal, depois, opcoes);
     return estado;
   }
   async parar() {
@@ -192,6 +209,13 @@ export class ImportacaoPortal {
       await this.navegador?.close().catch(() => {});
     }
     await this.tarefa;
+    await this.encerrarJanela();
+  }
+  /** Fecha a janela guardada entre os blocos de uma lista. */
+  async encerrarJanela() {
+    const reserva = this.reserva;
+    this.reserva = undefined;
+    await reserva?.navegador.close().catch(() => {});
   }
   limpar() {
     if (!this.atual?.ativo) this.atual = null;
@@ -203,6 +227,7 @@ export class ImportacaoPortal {
     estado: EstadoPortal,
     sinal: AbortSignal,
     depois: (id: number) => void | Promise<void>,
+    opcoes: OpcoesSequencia,
   ) {
     const atualizar = (fase: EstadoPortal['fase'], mensagem: string) => {
       if (fase === 'erro' || fase === 'interrompido') estado.faseFalha = estado.fase;
@@ -245,12 +270,22 @@ export class ImportacaoPortal {
         .get(estado.solicitacaoId, pedido.empresa);
       if (!existente) throw new AvisoPortal('Solicitação local indisponível. Operação interrompida.');
       sinal.throwIfAborted();
-      const browser = (this.navegador = await this.abrir());
+      let reserva = opcoes.sequencia ? this.reserva : undefined;
+      if (reserva && (reserva.empresa !== pedido.empresa || !reserva.navegador.isConnected())) {
+        await this.encerrarJanela();
+        reserva = undefined;
+      }
+      if (reserva) this.reserva = undefined;
+      const browser = (this.navegador = reserva?.navegador ?? (await this.abrir()));
       sinal.throwIfAborted();
-      const dados = await executarPortal(browser, pedido, progresso, sinal, cfg.maxUploadBytes);
+      let sessao: SessaoPortal | undefined;
+      const dados = await executarPortal(browser, pedido, progresso, sinal, cfg.maxUploadBytes, {
+        sessao: reserva?.sessao,
+        guardarSessao: opcoes.manterJanela ? (s) => (sessao = s) : undefined,
+      });
       sinal.throwIfAborted();
       atualizar('validando', 'Conferindo o empregador dos XMLs antes de importar.');
-      await browser.close();
+      if (!sessao) await browser.close();
       await validarPacote(dados, cfg, pedido.empresa, sinal);
       sinal.throwIfAborted();
       // O ZIP ainda está somente em memória; mantenha a disponibilidade do portal
@@ -263,6 +298,11 @@ export class ImportacaoPortal {
         solicitacaoId: estado.solicitacaoId,
       });
       estado.importacaoId = r.importacaoId;
+      if (sessao) {
+        // Passa para a reserva: o encerramento desta consulta não fecha a janela.
+        this.reserva = { navegador: browser, sessao, empresa: pedido.empresa };
+        this.navegador = undefined;
+      }
       try {
         await depois(r.importacaoId);
       } catch {
