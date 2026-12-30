@@ -15,6 +15,7 @@ import { fmtMoeda } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento, DB } from '../db/armazenamento.js';
 import { Dados } from '../dominio/dados.js';
+import { dtBr } from '../dominio/folha.js';
 import { calcularEspelhoGuias, type EspelhoGuias } from '../dominio/guias.js';
 import { importarArquivo } from '../importacao/importador.js';
 import { lerCertificadoCofre, lerIaCofre } from '../integracoes/cofre.js';
@@ -120,40 +121,19 @@ function pareceXmlOuZip(nome: string, dados: Buffer): boolean {
   return inicio.startsWith('<?xml') || inicio.startsWith('<eSocial');
 }
 
-function extrairLacunaProvaReal(provaReal: unknown): {
-  temLacuna: boolean;
-  resumoLacuna: string | null;
-  acaoRecomendada: string | null;
-} {
-  if (!provaReal || typeof provaReal !== 'object') {
-    return { temLacuna: false, resumoLacuna: null, acaoRecomendada: null };
-  }
-  const p = provaReal as Partial<ResultadoProvaReal> & Record<string, unknown>;
-  const status = typeof p.status === 'string' ? p.status.toLowerCase() : '';
-  const deltaInss =
-    p.inss && typeof p.inss === 'object' && typeof p.inss.delta === 'number' ? p.inss.delta : 0;
-  const deltaFgts =
-    p.fgts && typeof p.fgts === 'object' && typeof p.fgts.delta === 'number' ? p.fgts.delta : 0;
+function compBr(c: string | null): string {
+  if (!c) return 'mais recente';
+  return c.length === 4 ? `13º de ${c}` : dtBr(c);
+}
 
-  const temLacuna =
-    status === 'faltam_clt' ||
-    status === 'faltam_socios_tsve' ||
-    status === 'faltam_ambos' ||
-    status === 'divergencia_calculo' ||
-    Math.abs(deltaInss) > 0.05 ||
-    Math.abs(deltaFgts) > 0.05;
-
-  const diagnostico = typeof p.diagnostico === 'string' && p.diagnostico.trim() ? p.diagnostico.trim() : null;
-  const acao =
-    typeof p.acaoRecomendada === 'string' && p.acaoRecomendada.trim() ? p.acaoRecomendada.trim() : null;
-
-  const resumo =
-    diagnostico ??
-    (temLacuna
-      ? `Diferença detectada na Prova Real (INSS Δ ${deltaInss.toFixed(2)}, FGTS Δ ${deltaFgts.toFixed(2)}).`
-      : null);
-
-  return { temLacuna, resumoLacuna: resumo, acaoRecomendada: acao };
+/** Os totais da empresa não fecham com a soma dos trabalhadores recebidos. */
+function temLacunaProvaReal(provaReal: ResultadoProvaReal | undefined): boolean {
+  if (!provaReal) return false;
+  return (
+    ['faltam_clt', 'faltam_socios_tsve', 'faltam_ambos', 'divergencia_calculo'].includes(provaReal.status) ||
+    Math.abs(provaReal.inss.delta ?? 0) > 0.05 ||
+    Math.abs(provaReal.fgts.delta ?? 0) > 0.05
+  );
 }
 
 function montarMensagemCobranca(params: {
@@ -162,12 +142,12 @@ function montarMensagemCobranca(params: {
   ultimaCompetencia: string | null;
   raioX: ReturnType<typeof construirRaioXEmpresa>;
   espelho: EspelhoGuias | null;
-  provaReal: unknown;
+  provaReal: ResultadoProvaReal | undefined;
   pendCad: ReturnType<typeof pendenciasCadastro>;
   cpfsDescobertos: number;
 }): string {
   const { empChave, razaoSocial, ultimaCompetencia, raioX, espelho, provaReal, pendCad, cpfsDescobertos } = params;
-  const divergeCalculo = (provaReal as { status?: string } | undefined)?.status === 'divergencia_calculo';
+  const divergeCalculo = provaReal?.status === 'divergencia_calculo';
   const nomeEmp = razaoSocial || empChave;
   const itens: string[] = [];
 
@@ -198,29 +178,28 @@ function montarMensagemCobranca(params: {
 
   const abertas = raioX.competencias.filter((c) => !c.fechada).map((c) => c.competencia);
   if (abertas.length > 0) {
-    itens.push(`• Enviar eventos de fechamento S-1299 e totalizadores (S-5011/S-5012/S-5013) das competências: ${abertas.slice(0, 6).join(', ')}.`);
+    itens.push(`• Enviar eventos de fechamento S-1299 e totalizadores (S-5011/S-5012/S-5013) das competências: ${abertas.slice(0, 6).map(compBr).join(', ')}.`);
   }
 
   if (espelho) {
     if (!espelho.dctfweb.disponivel) {
-      itens.push(`• Enviar totalizadores S-5011 e S-5012 da competência ${espelho.competencia} para conferência da DCTFWeb.`);
+      itens.push(`• Enviar totalizadores S-5011 e S-5012 da competência ${compBr(espelho.competencia)} para conferência da DCTFWeb.`);
     }
     if (!espelho.fgtsDigital.disponivel) {
-      itens.push(`• Enviar totalizador S-5013 da competência ${espelho.competencia} para conferência do FGTS Digital.`);
+      itens.push(`• Enviar totalizador S-5013 da competência ${compBr(espelho.competencia)} para conferência do FGTS Digital.`);
     }
   }
 
-  const lacuna = extrairLacunaProvaReal(provaReal);
-  if (lacuna.temLacuna && divergeCalculo) {
+  const lacuna = temLacunaProvaReal(provaReal);
+  if (lacuna && divergeCalculo) {
     // Soma individual maior que o total: faltam exclusões ou retificações, não CPFs.
     itens.push(
-      `• Enviar os XMLs de exclusão (S-3000), retificações e o último fechamento da competência ${ultimaCompetencia ?? 'mais recente'}: os totais da empresa não batem com a soma dos trabalhadores.`,
+      `• Enviar os XMLs de exclusão (S-3000), retificações e o último fechamento da competência ${compBr(ultimaCompetencia)}: os totais da empresa não batem com a soma dos trabalhadores.`,
     );
-  } else if (lacuna.temLacuna) {
+  } else if (lacuna) {
+    // Texto para o cliente: sem o diagnóstico interno nem instruções dirigidas ao escritório.
     itens.push(
-      `• Enviar relação completa de CPFs ativos/desligados da competência ${ultimaCompetencia ?? 'mais recente'} (folha anterior, SEFIP/GFIP ou planilha): ${lacuna.resumoLacuna ?? 'há diferença entre os totalizadores consolidados e os trabalhadores importados (Prova Real Δ)'}` +
-        (lacuna.acaoRecomendada ? ` (${lacuna.acaoRecomendada})` : '') +
-        '.',
+      `• Enviar a relação de todos os empregados, sócios e autônomos pagos na competência ${compBr(ultimaCompetencia)} e os XMLs que faltarem: os totais informados pelo eSocial não fecham com os trabalhadores que recebemos.`,
     );
   } else if (raioX.forcaTrabalho.total === 0) {
     itens.push(
@@ -237,14 +216,14 @@ function montarMensagemCobranca(params: {
   }
   if (itens.length === 0) {
     return (
-      `Olá! Fizemos a primeira conferência da empresa ${nomeEmp} (última competência ${ultimaCompetencia}).\n\n` +
+      `Olá! Fizemos a primeira conferência da empresa ${nomeEmp} (última competência ${compBr(ultimaCompetencia)}).\n\n` +
       `Nos arquivos recebidos não identificamos documentos a solicitar.`
     );
   }
 
   return (
-    `Olá! Estamos concluindo a assunção de folha da empresa ${nomeEmp}` +
-    `${ultimaCompetencia ? ` (referência ${ultimaCompetencia})` : ''}. ` +
+    `Olá! Estamos assumindo a folha da empresa ${nomeEmp}` +
+    `${ultimaCompetencia ? ` (referência ${compBr(ultimaCompetencia)})` : ''}. ` +
     `Para concluirmos a conferência da folha e das guias, precisamos dos seguintes itens:\n\n` +
     itens.join('\n') +
     `\n\nAssim que recebermos esses arquivos, concluímos a conferência. Obrigado!`
@@ -587,7 +566,7 @@ export async function executarAssuncaoEmpresa(
     const compComMov = raioX.competencias.find((c) => c.trabalhadores > 0)?.competencia ?? null;
     const ultimaCompetencia = compComMov ?? raioX.competencias[0]?.competencia ?? comps[0] ?? null;
 
-    let provaReal: unknown = undefined;
+    let provaReal: ResultadoProvaReal | undefined;
     let espelhoGuias: EspelhoGuias | null = null;
     const falhasConferencia: string[] = [];
 
@@ -609,7 +588,7 @@ export async function executarAssuncaoEmpresa(
       falhasConferencia.length || !ultimaCompetencia ? 'aviso' : 'concluida',
       `Nota ${raioX.saude.nota}/100 · ${raioX.forcaTrabalho.total} trabalhador(es) · ` +
         `${audS1010.alertas.length} rubrica(s) a revisar` +
-        (ultimaCompetencia ? ` · competência ${ultimaCompetencia}` : ' · nenhuma competência com movimento') +
+        (ultimaCompetencia ? ` · competência ${compBr(ultimaCompetencia)}` : ' · nenhuma competência com movimento') +
         (falhasConferencia.length ? ` · não foi possível fazer: ${falhasConferencia.join('; ')}` : ''),
       58,
     );
@@ -711,7 +690,7 @@ export async function executarAssuncaoEmpresa(
       try {
         const cfgIa = await lerIaCofre(arm);
         if (cfgIa && cfgIa.modelo && cfgIa.baseUrl) {
-          const pr = provaReal as ResultadoProvaReal | undefined;
+          const pr = provaReal;
           const reais = (v: number | null | undefined) => (typeof v === 'number' ? `R$ ${fmtMoeda(v)}` : null);
           // Valores já calculados e formatados; o que não existe vai como null.
           const dados = JSON.stringify(
@@ -772,9 +751,8 @@ export async function executarAssuncaoEmpresa(
       falhaRadar = (e as Error).message;
     }
 
-    const lacunaFinal = extrairLacunaProvaReal(provaReal);
     const semMovimento = raioX.forcaTrabalho.total === 0 && raioX.competencias.length === 0;
-    const precisaCpfs = semMovimento || (raioX.forcaTrabalho.total === 0 && lacunaFinal.temLacuna);
+    const precisaCpfs = semMovimento || (raioX.forcaTrabalho.total === 0 && temLacunaProvaReal(provaReal));
 
     statusGeral = precisaCpfs ? 'aguardando_cpfs' : 'concluido';
     concluidoEm = new Date().toISOString();
