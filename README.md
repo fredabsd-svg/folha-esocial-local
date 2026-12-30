@@ -73,6 +73,8 @@ A importação, a conferência e os relatórios rodam no seu computador. Integra
 
 ### Auditoria da folha e Copiloto
 
+<p align="center"><img src="docs/assets/capturas/copiloto.png" alt="Copiloto respondendo por que a folha não fecha" width="820"></p>
+
 - [Cálculos e limites da conferência](docs/AUDITORIA-CALCULOS.md)
 - [Roteiro de fechamento e testes dos relatórios](docs/AUDITORIA-RELATORIOS.md)
 - [Configuração, privacidade e testes da IA](docs/AUDITORIA-IA.md)

@@ -48,5 +48,5 @@
 }
 
 /* A própria situação leva às pendências da competência. */
-.painel-comp-situacao { padding: 4px 0; border: 0; background: none; cursor: pointer; text-align: left; }
+.painel-comp-situacao { padding: 4px 0; font: inherit; border: 0; background: none; cursor: pointer; text-align: left; }
 .painel-comp-situacao:hover > * { text-decoration: underline; }

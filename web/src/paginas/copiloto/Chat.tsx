@@ -37,13 +37,19 @@ export function Chat({
   const [recolhido, setRecolhido] = useState(() => localStorage.getItem('folha.copiloto.historico') === 'fechado');
   const rolagem = useRef<HTMLDivElement>(null);
   const colado = useRef(true);
+  const alvo = useRef(0);
   const mensagens = c.ativa?.mensagens ?? [];
   const vazio = !mensagens.length && !c.pendente;
 
-  // Acompanha o fim da conversa, sem puxar de volta quem subiu para reler.
+  // Acompanha a resposta até a última pergunta chegar ao topo: a conclusão vem no começo e
+  // precisa ficar à vista. Quem subiu para reler não é puxado de volta.
   useEffect(() => {
     const el = rolagem.current;
-    if (el && colado.current) el.scrollTop = vazio ? 0 : el.scrollHeight;
+    if (!el || !colado.current) return;
+    const pergunta = [...el.querySelectorAll<HTMLElement>('.cop-usuario')].at(-1);
+    const topo = pergunta ? pergunta.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 12 : 0;
+    el.scrollTop = vazio ? 0 : Math.min(el.scrollHeight - el.clientHeight, topo);
+    alvo.current = el.scrollTop;
   }, [mensagens, c.pendente, vazio]);
 
   const perguntar = (p: string, raioX = false) => {
@@ -87,7 +93,7 @@ export function Chat({
           ref={rolagem}
           onScroll={(e) => {
             const el = e.currentTarget;
-            colado.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            colado.current = Math.abs(el.scrollTop - alvo.current) < 40 || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
           role="region"
           aria-label="Mensagens"

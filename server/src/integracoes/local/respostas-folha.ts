@@ -94,7 +94,6 @@ export function naoFecha(ctx: Contexto, comp: string): Resposta {
   if (semVinculo.length) passo(`${pl(semVinculo.length, 'trabalhador', 'trabalhadores')} sem S-2200/S-2300 importado. Caminho: Completar cadastro.`);
   const semRubrica = [...new Set(folha.flatMap((t) => t.dms.flatMap((d) => d.itens.filter((i) => !i.rub.encontrada).map((i) => i.codRubr))))];
   if (semRubrica.length) passo(`${semRubrica.length === 1 ? 'Rubrica' : 'Rubricas'} sem S-1010: ${semRubrica.join(', ')}. Importe a tabela de rubricas. Caminho: Importações.`);
-  const g = ctx.guias(comp);
   const faltamTot = [
     !ctx.d.doPeriodo('S-5011', comp, indDe(comp)).length && 'S-5011',
     comp.length === 7 && !ctx.d.doPeriodo('S-5012', comp).length && 'S-5012',
@@ -113,7 +112,8 @@ export function naoFecha(ctx: Contexto, comp: string): Resposta {
       : `Não encontrei bloqueio nos arquivos importados de ${compBr(comp)}.`;
   return {
     conclusao,
-    linhas: [...passos, `Situação para guias: ${g.motivoProntidao}`],
+    // Sem fechamento, a situação das guias só repetiria o primeiro ponto da lista.
+    linhas: fech === 'fechada' ? [...passos, `Situação para guias: ${ctx.guias(comp).motivoProntidao}`] : passos,
     fazer: ['Se o eSocial recusou o envio, cole aqui o código e a mensagem do retorno: a validação oficial é do portal, e esta lista vem só dos arquivos importados.'],
     acoes,
     ferramentas: ['consultar_espelho_guias', 'listar_pendencias_divergencias'],
