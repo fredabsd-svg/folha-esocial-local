@@ -34,8 +34,8 @@ for %%A in (%*) do (
   if /i "%%~A"=="--recompilar" set "RECOMPILAR=1"
 )
 
-if not exist "node_modules" (
-  echo Instalando dependencias ^(primeira execucao^)...
+if not exist "node_modules\playwright-core\package.json" (
+  echo Instalando dependencias ^(primeira execucao ou atualizacao^)...
   if exist "package-lock.json" (
     call npm ci --no-audit --no-fund
     if errorlevel 1 (
