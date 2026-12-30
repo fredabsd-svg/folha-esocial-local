@@ -5,16 +5,65 @@ import { ultimoDiaMes } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento, DB } from '../db/armazenamento.js';
 import { afastamentos, cadastro, contrato, descricaoAfastamento, desligamento, rubrica, vinculos } from '../dominio/cadastros.js';
-import { desc, txt } from '../xml/arvore.js';
-import { Dados } from '../dominio/dados.js';
+import { desc, txt, um } from '../xml/arvore.js';
+import { Dados, type EvCarregado } from '../dominio/dados.js';
 import { montarFolha, pagamentos, type TrabalhadorFolha } from '../dominio/folha.js';
 import { infoEvento } from '../esocial/catalogo.js';
+
+/**
+ * Carrega de uma vez os eventos cadastrais. Sem isso, cada trabalhador dispara
+ * uma consulta própria por tipo de evento (N+1).
+ */
+function precarregarCadastros(d: Dados) {
+  for (const t of ['S-2200', 'S-2205', 'S-2206', 'S-2300', 'S-2306', 'S-2230', 'S-2299', 'S-2399']) d.todos(t);
+}
+
+const memorias = new WeakMap<DB, { revisao: string; valores: Map<string, unknown> }>();
+
+/** Reaproveita um resultado derivado enquanto nada for gravado na base. */
+function memorizar<T>(db: DB, chave: string, calcular: () => T): T {
+  const { n } = db.prepare('SELECT total_changes() AS n').get() as { n: number };
+  const revisao = `${n}|${String(db.pragma('data_version', { simple: true }))}`;
+  let memoria = memorias.get(db);
+  if (!memoria || memoria.revisao !== revisao || memoria.valores.size > 200) {
+    memoria = { revisao, valores: new Map() };
+    memorias.set(db, memoria);
+  }
+  if (!memoria.valores.has(chave)) memoria.valores.set(chave, calcular());
+  return memoria.valores.get(chave) as T;
+}
+
+/** Vínculo que vale na data: o de início mais recente até ela (cobre readmissão). */
+function vinculoPrincipal<T extends { dtInicio?: string }>(lista: T[], ateData: string): T | undefined {
+  const ordenados = [...lista].sort((a, b) => (a.dtInicio ?? '').localeCompare(b.dtInicio ?? ''));
+  return ordenados.filter((v) => (v.dtInicio ?? '') <= ateData).pop() ?? ordenados[0];
+}
+
+/** Nome informado no próprio S-1200 (trabalhador sem S-2200/S-2300). */
+function nomeDaRemuneracao(eventos: EvCarregado[]) {
+  for (let i = eventos.length - 1; i >= 0; i--) {
+    const c = um(eventos[i].raiz, 'ideTrabalhador/infoComplem/nmTrab');
+    if (c) return { ev: eventos[i], c };
+  }
+  return undefined;
+}
+
+const semAcento = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+
+/**
+ * Competência de folha de um evento: remuneração, fechamento, totalizador ou rescisão.
+ * Pagamento (S-1210) fica de fora: o mês que só tem pagamento não é a última folha.
+ */
+const COMPETENCIA_FOLHA = `CASE
+  WHEN tipo IN ('S-1200','S-1298','S-1299','S-5001','S-5003') THEN per_apur
+  WHEN tipo IN ('S-2299','S-2399') THEN substr(data_ref, 1, 7)
+END`;
 
 export function listarEmpresas(db: DB) {
   const empresas = db.prepare('SELECT * FROM empresas ORDER BY coalesce(razao_social, chave)').all() as Array<Record<string, unknown>>;
   const stats = db
     .prepare(
-      `SELECT emp_chave, count(*) AS eventos, count(DISTINCT cpf) AS trabalhadores, max(per_apur) AS ultima
+      `SELECT emp_chave, count(*) AS eventos, count(DISTINCT cpf) AS trabalhadores, max(${COMPETENCIA_FOLHA}) AS ultima
          FROM eventos WHERE situacao = 'ativo' GROUP BY emp_chave`,
     )
     .all() as Array<{ emp_chave: string; eventos: number; trabalhadores: number; ultima: string }>;
@@ -49,7 +98,7 @@ export function resumoCarteira(arm: Armazenamento): Map<string, ResumoCarteiraEm
       `WITH ev_agg AS (
          SELECT
            emp_chave,
-           max(CASE WHEN situacao = 'ativo' AND tipo IN ('S-1200','S-1299','S-5001','S-5003') AND per_apur IS NOT NULL THEN per_apur END) AS ultima_comp,
+           max(CASE WHEN situacao = 'ativo' THEN ${COMPETENCIA_FOLHA} END) AS ultima_comp,
            max(CASE WHEN situacao = 'ativo' AND tipo = 'S-1010' THEN 1 ELSE 0 END) AS tem_s1010,
            max(CASE WHEN situacao = 'ativo' AND tipo IN ('S-2200','S-2300') THEN 1 ELSE 0 END) AS tem_s2200,
            sum(CASE WHEN situacao = 'ativo' AND xsd_status = 'invalido' THEN 1 ELSE 0 END) AS xsd_invalidos
@@ -70,12 +119,13 @@ export function resumoCarteira(arm: Armazenamento): Map<string, ResumoCarteiraEm
            CASE
              WHEN a.ultima_comp IS NULL THEN 0
              WHEN (
-               SELECT e2.tipo FROM eventos e2
+               SELECT e2.tipo FROM eventos e2 LEFT JOIN recibos r2 ON r2.evento_id = e2.evento_id
                WHERE e2.emp_chave = a.emp_chave
                  AND e2.situacao = 'ativo'
                  AND e2.per_apur = a.ultima_comp
                  AND e2.tipo IN ('S-1299','S-1298')
-               ORDER BY e2.id DESC
+               ORDER BY coalesce(replace(replace(replace(substr(r2.dh_processamento, 1, 19), '-', ''), 'T', ''), ':', ''), substr(e2.evento_id, 18, 19)) DESC,
+                 substr(e2.evento_id, 18, 19) DESC, e2.id DESC
                LIMIT 1
              ) = 'S-1299' THEN 1
              ELSE 0
@@ -158,12 +208,14 @@ export function painel(db: DB, tab: Tabelas, empresa?: string, selecionada?: str
   const porTipo = db
     .prepare(`SELECT tipo, count(*) n FROM eventos WHERE emp_chave = ? AND situacao = 'ativo' GROUP BY tipo ORDER BY tipo`)
     .all(empresa);
-  const resumo = comps.map((c) => {
+  const marcaTabelas = JSON.stringify(tab);
+  const resumirCompetencia = (c: string) => {
     const ind = /^\d{4}$/.test(c) ? '2' : '1';
     const f = montarFolha(d, tab, c, ind);
     const fech = [...d.doPeriodo('S-1299', c, ind), ...d.doPeriodo('S-1298', c, ind)].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
-    const soma = (k: 'proventos' | 'descontos' | 'liquido' | 'pago') =>
-      Math.round(f.reduce((a, t) => a + (typeof t[k].v === 'number' ? (t[k].v as number) * 100 : 0), 0)) / 100;
+    // Sem demonstrativo não há total: ausente, e não zero.
+    const soma = (k: 'proventos' | 'descontos' | 'liquido') =>
+      f.length ? f.reduce((a, t) => a + (typeof t[k].v === 'number' ? Math.round((t[k].v as number) * 100) : 0), 0) / 100 : null;
     const dms = f.flatMap(t => t.dms);
     const pagos = dms.filter(dm => typeof dm.pago.v === 'number');
     const conciliados = pagos.filter(dm => ['ok', 'arredondamento'].includes(dm.conferenciaLiquido.status));
@@ -183,7 +235,8 @@ export function painel(db: DB, tab: Tabelas, empresa?: string, selecionada?: str
       pendencias: f.reduce((a, t) => a + t.pendencias.filter((p) => p.nivel !== 'info').length, 0),
       fechamento: fech ? (fech.tipo === 'S-1299' ? 'fechada' : 'reaberta') : 'sem S-1299',
     };
-  });
+  };
+  const resumo = comps.map((c) => memorizar(db, `painel|${empresa}|${c}|${marcaTabelas}`, () => resumirCompetencia(c)));
   return { geral, ultimasImportacoes, empresa: { porTipo, competencias: comps, resumo, totalPeriodos: periodos.length } };
 }
 
@@ -236,9 +289,15 @@ export function buscarEventos(db: DB, f: FiltroEventos) {
     args.push(Number(f.importacao));
   }
   if (f.q) {
-    const q = f.q.replace(/["%_\\]/g, '');
-    cond.push('(e.evento_id LIKE ? OR e.cpf LIKE ? OR e.matricula LIKE ? OR e.arvore_json LIKE ?)');
-    args.push(`%${q}%`, `%${q.replace(/\D/g, '') || q}%`, `%${q}%`, `%"n":"nmTrab","t":"%${q}%`);
+    const q = f.q.replace(/["\\]/g, '');
+    const padrao = `%${q.replace(/[%_]/g, '\\$&')}%`;
+    const digitos = /^[\d.\-/\s]+$/.test(q) ? q.replace(/\D/g, '') : '';
+    // Recorta só o valor de nmTrab: um LIKE no JSON inteiro casaria texto de outros campos.
+    const marca = '"n":"nmTrab","t":"';
+    const resto = `substr(e.arvore_json, instr(e.arvore_json, '${marca}') + ${marca.length})`;
+    const nome = `CASE WHEN instr(e.arvore_json, '${marca}') > 0 THEN substr(${resto}, 1, instr(${resto}, '"') - 1) END`;
+    cond.push(`(e.evento_id LIKE ? ESCAPE '\\' OR e.cpf LIKE ? ESCAPE '\\' OR e.matricula LIKE ? ESCAPE '\\' OR ${nome} LIKE ? ESCAPE '\\')`);
+    args.push(padrao, digitos ? `%${digitos}%` : padrao, padrao, padrao);
   }
   const where = cond.length ? `WHERE ${cond.join(' AND ')}` : '';
   const total = (db.prepare(`SELECT count(*) n FROM eventos e ${where}`).get(...args) as { n: number }).n;
@@ -293,6 +352,7 @@ export function detalheEvento(db: DB, id: number) {
 
 export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, competencia?: string, q?: string) {
   const d = new Dados(db, empresa);
+  precarregarCadastros(d);
   const todosVinculos = vinculos(d);
   const vinculosPorCpf = new Map<string, typeof todosVinculos>();
   const cpfs = new Set<string>();
@@ -302,7 +362,7 @@ export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, compe
     if (lista) lista.push(v);
     else vinculosPorCpf.set(v.cpf, [v]);
   }
-  const s1200PorCpf = new Map<string, ReturnType<Dados['todos']>>();
+  const s1200PorCpf = new Map<string, EvCarregado[]>();
   for (const e of d.todos('S-1200')) {
     if (!e.cpf) continue;
     cpfs.add(e.cpf);
@@ -314,26 +374,32 @@ export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, compe
   const refData = competencia ? ultimoDiaMes(anual ? competencia + '-12' : competencia) : new Date().toISOString().slice(0, 10);
   const folha = new Map<string, TrabalhadorFolha>(competencia ? montarFolha(d, tab, competencia, anual ? '2' : '1').map((t) => [t.cpf, t]) : []);
   for (const cpf of folha.keys()) cpfs.add(cpf);
-  const termo = q ? q.toLowerCase() : '';
-  const termoDigitos = q ? q.replace(/\D/g, '') || '§' : '';
+  const termo = q ? semAcento(q.trim()) : '';
+  // Só trata a busca como CPF quando ela é um número: "M001" não pode casar com todo CPF que contenha 001.
+  const termoDigitos = /^[\d.\-\s]+$/.test(termo) ? termo.replace(/\D/g, '') : '';
   const r = [];
   for (const cpf of cpfs) {
     const vinc = vinculosPorCpf.get(cpf) ?? [];
     const s1200s = s1200PorCpf.get(cpf) ?? [];
-    const s1200 = s1200s[0];
-    const mat = vinc[0]?.matricula ?? s1200?.matricula;
-    const cad = cadastro(d, cpf, refData, s1200 ? { ev: s1200, c: undefined } : undefined);
-    const nome = String(cad.nome.v ?? '');
-    if (q) {
-      if (!nome.toLowerCase().includes(termo) && !cpf.includes(termoDigitos) && (mat ?? '').toLowerCase() !== termo) continue;
+    const principal = vinculoPrincipal(vinc, refData);
+    const mat = principal?.matricula ?? s1200s[0]?.matricula;
+    const cad = cadastro(d, cpf, refData, nomeDaRemuneracao(s1200s));
+    if (termo) {
+      const bate =
+        semAcento(String(cad.nome.v ?? '')).includes(termo) ||
+        (!!termoDigitos && cpf.includes(termoDigitos)) ||
+        semAcento(mat ?? '').includes(termo);
+      if (!bate) continue;
     }
     const ctr = contrato(d, cpf, mat, refData);
     const desl = desligamento(d, cpf, mat);
+    const desligado = !!desl?.dataRef && desl.dataRef <= refData;
     let ultimaRemuneracao: string | null = null;
     for (const e of s1200s) {
       if (e.perApur && (!ultimaRemuneracao || e.perApur > ultimaRemuneracao)) ultimaRemuneracao = e.perApur;
     }
     const f = folha.get(cpf);
+    const admissaoFutura = typeof ctr.dtAdm.v === 'string' && ctr.dtAdm.v > refData;
     r.push({
       cpf,
       nome: cad.nome,
@@ -342,8 +408,12 @@ export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, compe
       cargo: ctr.cargo.v,
       admissao: ctr.dtAdm.v,
       desligamento: desl?.dataRef ?? null,
+      desligadoNaCompetencia: desligado,
+      temVinculo: vinc.length > 0,
       ultimaRemuneracao,
-      situacao: f?.situacao.v ?? (desl?.dataRef && desl.dataRef <= refData ? 'Desligado' : vinc.length ? 'Com vínculo' : 'Sem vínculo importado'),
+      situacao:
+        f?.situacao.v ??
+        (desligado ? 'Desligado' : admissaoFutura ? 'Admitido depois da competência' : vinc.length ? 'Com vínculo' : 'Sem vínculo importado'),
       liquido: f?.liquido.v ?? null,
       pendencias: f ? f.pendencias.filter((p) => p.nivel !== 'info').length : null,
     });
@@ -355,8 +425,8 @@ export function detalheTrabalhador(db: DB, tab: Tabelas, empresa: string, cpf: s
   const d = new Dados(db, empresa);
   const hoje = new Date().toISOString().slice(0, 10);
   const vinc = vinculos(d).filter((v) => v.cpf === cpf);
-  const mat = vinc[0]?.matricula;
-  const cad = cadastro(d, cpf, hoje);
+  const mat = vinculoPrincipal(vinc, hoje)?.matricula;
+  const cad = cadastro(d, cpf, hoje, nomeDaRemuneracao(d.doTrabalhador('S-1200', cpf)));
   const historicoContratual = [
     ...d.doTrabalhador('S-2200', cpf),
     ...d.doTrabalhador('S-2206', cpf),
@@ -394,6 +464,8 @@ export function detalheTrabalhador(db: DB, tab: Tabelas, empresa: string, cpf: s
       pago: t?.pago,
       demonstrativos: t?.dms.map((x) => x.ideDmDev) ?? [],
       divergencias: t?.pendencias.filter((p) => p.categoria === 'divergencia').length ?? 0,
+      incompletas: t?.conferencias.filter((c) => c.status === 'incompleto').length ?? 0,
+      semPagamento: t?.dms.filter((x) => !x.pagamento).length ?? 0,
     };
   });
   return {
@@ -422,6 +494,7 @@ export function detalheTrabalhador(db: DB, tab: Tabelas, empresa: string, cpf: s
  */
 export function pendenciasCadastro(db: DB, empresa: string) {
   const d = new Dados(db, empresa);
+  precarregarCadastros(d);
   const hoje = new Date().toISOString().slice(0, 10);
   const cpfs = new Map<string, string | undefined>();
   for (const t of ['S-1200', 'S-2299', 'S-2206', 'S-1210']) for (const e of d.todos(t)) if (e.cpf && !cpfs.has(e.cpf)) cpfs.set(e.cpf, e.matricula);
@@ -434,7 +507,7 @@ export function pendenciasCadastro(db: DB, empresa: string) {
   const trabalhadores = [];
   for (const [cpf, mat] of cpfs) {
     const temVinculo = cpfsComVinculo.has(cpf);
-    const cad = cadastro(d, cpf, hoje);
+    const cad = cadastro(d, cpf, hoje, nomeDaRemuneracao(d.doTrabalhador('S-1200', cpf)));
     const ctr = contrato(d, cpf, mat, hoje);
     const campos = { nome: cad.nome, cargo: ctr.cargo, cbo: ctr.cbo, salario: ctr.salario, data_admissao: ctr.dtAdm, dependentes_irrf: cad.dependentesVal };
     if (temVinculo && Object.values(campos).every((v) => v.o === 'xml' || v.o === 'calculado')) continue;
@@ -469,7 +542,7 @@ export function coberturaEmpresa(db: DB, empresa: string) {
     (db.prepare("SELECT count(*) n FROM eventos WHERE emp_chave = ? AND tipo = ? AND situacao = 'ativo'").get(empresa, tipo) as { n: number }).n;
   const rubRecibo = (db.prepare('SELECT count(DISTINCT cod_rubr) n FROM rubricas_recibo WHERE emp_chave = ?').get(empresa) as { n: number }).n;
   const emp = db.prepare('SELECT razao_social FROM empresas WHERE chave = ?').get(empresa) as { razao_social: string | null } | undefined;
-  const pend = pendenciasCadastro(db, empresa);
+  const pend = memorizar(db, `cadastro|${empresa}`, () => pendenciasCadastro(db, empresa));
   return {
     s1000: n('S-1000'),
     s1010: n('S-1010'),

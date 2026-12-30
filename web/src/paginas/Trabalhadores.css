@@ -1,0 +1,65 @@
+.trab-barra { display: flex; flex-wrap: wrap; gap: var(--e3); align-items: center; }
+.trab-barra input { flex: 1 1 260px; max-width: 380px; }
+.trab-filtros { display: flex; flex-wrap: wrap; gap: var(--e2); }
+.trab-ordem-celular { display: none; }
+
+.trab-tabela th { white-space: nowrap; }
+.trab-tabela td .legenda { display: block; }
+.trab-tabela .trab-pessoa { min-width: 220px; }
+.trab-pessoa a { font-weight: 600; }
+.trab-pessoa .legenda { white-space: nowrap; }
+.trab-situacao .etiqueta { white-space: nowrap; }
+/* Linhas fora da tela não são desenhadas: mantém listas grandes leves. */
+.trab-tabela tbody tr { content-visibility: auto; contain-intrinsic-size: auto 56px; }
+
+.trab-ficha { display: flex; flex-direction: column; gap: var(--e4); }
+.trab-identidade { display: flex; flex-wrap: wrap; gap: var(--e4); align-items: center; }
+.trab-identidade > div:nth-child(2) { flex: 1 1 260px; min-width: 0; }
+.trab-identidade h1 { font-size: var(--t-titulo); overflow-wrap: anywhere; margin: 0 0 var(--e1); }
+.trab-linha { display: flex; flex-wrap: wrap; gap: var(--e1) var(--e3); align-items: center; }
+.trab-resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--e3); margin: 0; border-top: 1px solid var(--cor-borda-suave); padding-top: var(--e3); }
+.trab-resumo dt { font-size: var(--t-legenda); color: var(--cor-texto-3); }
+.trab-resumo dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.trab-liquido { display: flex; flex-wrap: wrap; gap: var(--e2); align-items: center; }
+.trab-liquido .num { white-space: nowrap; }
+
+.trab-historico { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--e4); align-items: start; }
+.trab-tempo { list-style: none; margin: var(--e3) 0 0 var(--e1); padding: 0; }
+.trab-tempo li { position: relative; padding: 0 0 var(--e4) var(--e5); border-left: 2px solid var(--cor-borda-suave); }
+.trab-tempo li:last-child { border-left-color: transparent; padding-bottom: 0; }
+.trab-tempo li::before { content: ''; position: absolute; left: -6px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--cor-primaria); }
+.trab-quando { display: block; font-size: var(--t-legenda); color: var(--cor-texto-3); }
+
+@media (max-width: 1100px) {
+  .trab-adm { display: none; }
+  .trab-historico { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Os demonstrativos têm muitas colunas de valor: viram cartões antes da lista. */
+@media (max-width: 1180px) {
+  table.dados.trab-cartoes { display: block; }
+  .trab-cartoes thead { display: none; }
+  .trab-cartoes tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--e2); }
+  .trab-cartoes tr { display: block; border: 1px solid var(--cor-borda-suave); border-radius: var(--raio); padding: var(--e2) 0; }
+  table.dados.trab-cartoes td { display: flex; justify-content: space-between; gap: var(--e3); border: 0; padding: var(--e1) var(--e3); text-align: right; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+  .trab-cartoes td[data-rotulo]::before { content: attr(data-rotulo); color: var(--cor-texto-3); text-align: left; }
+}
+
+@media (max-width: 720px) {
+  .trab-barra input { max-width: none; flex-basis: 100%; }
+  .trab-barra .botao, .trab-ficha .botao { min-height: 40px; }
+  .trab-ordem-celular { display: flex; gap: var(--e2); align-items: center; font-size: var(--t-pequeno); }
+  .trab-extrato { width: 100%; justify-content: center; }
+
+  /* A lista vira cartões: cada célula ganha o rótulo da coluna. */
+  .trab-rolagem { border: 0; background: transparent; }
+  table.dados.trab-tabela { display: block; }
+  .trab-tabela thead { display: none; }
+  .trab-tabela tbody { display: flex; flex-direction: column; gap: var(--e2); }
+  .trab-tabela tr { display: block; border: 1px solid var(--cor-borda-suave); border-radius: var(--raio); padding: var(--e2) 0; }
+  table.dados.trab-tabela td { display: flex; justify-content: space-between; gap: var(--e3); border: 0; padding: var(--e1) var(--e3); text-align: right; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+  .trab-tabela td[data-rotulo]::before { content: attr(data-rotulo); color: var(--cor-texto-3); text-align: left; }
+  .trab-tabela td[data-rotulo] .legenda { display: none; }
+  table.dados.trab-tabela td.trab-pessoa { display: block; text-align: left; }
+  table.dados.trab-tabela td.trab-adm { display: flex; }
+}
