@@ -1,6 +1,7 @@
 import { ImportacaoPortal } from './automacao/importacao-portal.js';
 import { validarDatas } from './automacao/portal-web.js';
-import { listarConversas, abrirConversa, excluirConversa, gravarTurno } from './integracoes/conversas.js';
+import { listarConversas, abrirConversa, excluirConversa, gravarTurno, renomearConversa, sugerirPerguntas } from './integracoes/conversas.js';
+import type { EventoChat, OpcoesChat } from './integracoes/ferramentas-base.js';
 import { consultaLocal } from './integracoes/consulta-local.js';
 import type { MultipartFile } from '@fastify/multipart';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -60,7 +61,7 @@ import {
   obterStatusCotaEsocial,
   sincronizarEmpresaEsocial,
 } from './integracoes/esocial-ws.js';
-import { PRESETS_IA, testarConexaoIa, validarUrlProvedor } from './integracoes/ia-provedores.js';
+import { PRESETS_IA, listarModelosIa, testarConexaoIa, validarUrlProvedor } from './integracoes/ia-provedores.js';
 import {
   consultarCaixaPostalSerpro,
   consultarDctfWebSerpro,
@@ -1214,6 +1215,29 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     }
   });
 
+  app.post('/api/copiloto/modelos', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    let cfgIa: ConfigIaCofre | null;
+    if (b.provedor || b.baseUrl) {
+      // O modelo ainda pode estar em branco: a lista serve justamente para escolhê-lo.
+      cfgIa = await extrairConfigIaBody({ ...b, modelo: texto(b.modelo, 120) || 'a-escolher' }, false);
+    } else {
+      cfgIa = await lerIaCofre(arm());
+      if (!cfgIa) throw new ErroHttp(400, 'Configure um provedor antes de listar os modelos.');
+    }
+    try {
+      const lista: unknown = await listarModelosIa(cfgIa);
+      const modelos = (Array.isArray(lista) ? lista : [])
+        .map((m) => (typeof m === 'string' ? m : String((m as { id?: unknown } | null)?.id ?? '')))
+        .filter(Boolean);
+      return { modelos: [...new Set(modelos)].sort().slice(0, 500) };
+    } catch (e) {
+      let msg = (e as Error).message || 'Não foi possível listar os modelos.';
+      if (cfgIa.chaveApi.length >= 6) msg = msg.split(cfgIa.chaveApi).join('[CHAVE_OCULTADA]');
+      throw new ErroHttp(400, msg.slice(0, 600));
+    }
+  });
+
   app.get('/api/copiloto/raio-x', async (req) => {
     const q = req.query as Q;
     return construirRaioXEmpresa(arm(), empresaValida(q.empresa), tabelasEfetivas(arm()));
@@ -1225,11 +1249,22 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   const escopoConversa = (q: Q) => ({empresa:empresaValida(q.empresa),competencia:compValida(q.competencia) || ''});
-  app.get('/api/copiloto/conversas', async (req) => listarConversas(db(), escopoConversa(req.query as Q)));
+  app.get('/api/copiloto/conversas', async (req) => {
+    const q = req.query as Q;
+    return listarConversas(db(), escopoConversa(q), texto(q.q, 100));
+  });
   app.get('/api/copiloto/conversas/:id', async (req) => {
     const c = abrirConversa(db(), escopoConversa(req.query as Q), String((req.params as Q).id));
     if (!c) throw new ErroHttp(404, 'Conversa não encontrada neste período.');
     return c;
+  });
+  app.put('/api/copiloto/conversas/:id', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const titulo = texto(b.titulo, 80)?.replace(/\s+/g, ' ');
+    if (!titulo) throw new ErroHttp(400, 'Informe o nome da conversa.');
+    if (!renomearConversa(db(), escopoConversa(req.query as Q), String((req.params as Q).id), Number(b.revisao), titulo))
+      throw new ErroHttp(409, 'A conversa mudou. Reabra a conversa e tente de novo.');
+    return { ok: true, titulo };
   });
   app.delete('/api/copiloto/conversas/:id', async (req) => {
     const q = req.query as Q;
@@ -1238,8 +1273,9 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     return {ok:true};
   });
 
-  app.post('/api/copiloto/chat', async (req) => {
-    const b = (req.body ?? {}) as Record<string, unknown>;
+  /** Valida o pedido (erros viram resposta HTTP normal) e devolve a execução, comum às duas rotas de chat. */
+  const prepararChat = (corpo: unknown) => {
+    const b = (corpo ?? {}) as Record<string, unknown>;
     const empresa = empresaValida(texto(b.empresa, 20));
     const competencia = compValida(texto(b.competencia, 10));
     const modoRaioX = b.modoRaioX === undefined ? undefined : Boolean(b.modoRaioX);
@@ -1266,30 +1302,87 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if (persistir && pergunta?.role !== 'user') throw new ErroHttp(400, 'Informe a pergunta.');
     const historico = persistir && pergunta
       ? [...(anterior?.mensagens ?? []).slice(-24).map(({ role, content })=>({role,content})), pergunta] : mensagens;
-    const origem = arm();
+
+    return async (opcoes: OpcoesChat = {}) => {
+      const origem = arm();
+      try {
+        const r = b.local === true
+          ? await consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia, historico.slice(0, -1))
+          : await conversarComCopiloto(origem, tabelasEfetivas(origem), {empresa,competencia,mensagens:historico,modoRaioX,moduloCodigo:b.moduloCodigo}, opcoes);
+        // Resposta cancelada no navegador não entra no histórico.
+        if (opcoes.sinal?.aborted) throw new ErroHttp(409, 'Resposta interrompida.');
+        if (origem !== arm()) throw new ErroHttp(409,'A base mudou durante a conversa.');
+        const extras = r as { verificacao?: unknown; uso?: unknown; sugestoes?: string[] };
+        const verificacao = extras.verificacao as Parameters<typeof gravarTurno>[4]['verificacao'];
+        const sugestoes = extras.sugestoes?.length
+          ? extras.sugestoes.slice(0, 4)
+          : sugerirPerguntas(r.ferramentasUsadas, pergunta?.content ?? '');
+        const conversa = persistir && pergunta ? gravarTurno(db(),escopo,anterior,pergunta.content,{
+          content:r.resposta, ferramentasUsadas:r.ferramentasUsadas.map(({nome,resumo})=>({nome,resumo})),
+          acoesSugeridas:r.acoesSugeridas, mascaradoPii:r.mascarouPii, modelo:r.modelo, provedor:r.provedor,
+          verificacao, sugestoes,
+        }) : undefined;
+        if (persistir && !conversa) throw new ErroHttp(409,'Uma outra aba alterou a conversa. Reabra o histórico.');
+        return {
+          conversa,
+          resposta: r.resposta,
+          ferramentasUsadas: r.ferramentasUsadas,
+          acoesSugeridas: r.acoesSugeridas,
+          mascaradoPii: r.mascarouPii,
+          mascarouPii: r.mascarouPii,
+          provedor: r.provedor,
+          modelo: r.modelo,
+          verificacao,
+          uso: extras.uso,
+          sugestoes,
+        };
+      } catch (e) {
+        if (e instanceof ErroHttp) throw e;
+        throw new ErroHttp(400, (e as Error).message || 'Não foi possível concluir a conversa com o Copiloto.');
+      }
+    };
+  };
+
+  app.post('/api/copiloto/chat', async (req) => prepararChat(req.body)());
+
+  // As conferências de Host, Origem e X-Folha-Local rodam no onRequest, antes deste hijack.
+  app.post('/api/copiloto/chat/stream', async (req, reply) => {
+    const executar = prepararChat(req.body);
+    reply.hijack();
+    const saida = reply.raw;
+    saida.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+    saida.flushHeaders();
+
+    const cancelar = new AbortController();
+    saida.on('close', () => { if (!saida.writableFinished) cancelar.abort(); });
+    saida.on('error', () => cancelar.abort());
+    const escrever = (trecho: string) => {
+      if (!saida.writableEnded && !saida.destroyed) saida.write(trecho);
+    };
+    const enviar = (evento: 'evento' | 'fim' | 'erro', dados: unknown) =>
+      escrever(`event: ${evento}\ndata: ${JSON.stringify(dados)}\n\n`);
+    escrever(': conectado\n\n');
+    const pulso = setInterval(() => escrever(': ping\n\n'), 15_000);
+    pulso.unref();
+
     try {
-      const r = b.local === true
-        ? consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia)
-        : await conversarComCopiloto(origem, tabelasEfetivas(origem), {empresa,competencia,mensagens:historico,modoRaioX,moduloCodigo:b.moduloCodigo});
-      if (origem !== arm()) throw new ErroHttp(409,'A base mudou durante a conversa.');
-      const conversa = persistir && pergunta ? gravarTurno(db(),escopo,anterior,pergunta.content,{
-        content:r.resposta, ferramentasUsadas:r.ferramentasUsadas.map(({nome,resumo})=>({nome,resumo})),
-        acoesSugeridas:r.acoesSugeridas, mascaradoPii:r.mascarouPii, modelo:r.modelo, provedor:r.provedor,
-      }) : undefined;
-      if (persistir && !conversa) throw new ErroHttp(409,'Uma outra aba alterou a conversa. Reabra o histórico.');
-      return {
-        conversa,
-        resposta: r.resposta,
-        ferramentasUsadas: r.ferramentasUsadas,
-        acoesSugeridas: r.acoesSugeridas,
-        mascaradoPii: r.mascarouPii,
-        mascarouPii: r.mascarouPii,
-        provedor: r.provedor,
-        modelo: r.modelo,
-      };
+      const resposta = await executar({
+        sinal: cancelar.signal,
+        aoEvento: (evento: EventoChat) => { if (!cancelar.signal.aborted) enviar('evento', evento); },
+      });
+      enviar('fim', resposta);
     } catch (e) {
-      if (e instanceof ErroHttp) throw e;
-      throw new ErroHttp(400, (e as Error).message || 'Não foi possível concluir a conversa com o Copiloto.');
+      enviar('erro', { mensagem: (e as Error).message });
+    } finally {
+      clearInterval(pulso);
+      if (!saida.destroyed) saida.end();
     }
   });
 
