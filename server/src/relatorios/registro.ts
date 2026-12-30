@@ -13,7 +13,7 @@ import {
   remuneracoesPagamentos,
   rubricasPorCompetencia,
 } from './relatorios-eventos.js';
-import { divergencias, extratoMensal, movimentos, reciboPagamento, relacaoLiquidos, resumoMensal } from './relatorios-folha.js';
+import { divergencias, folhaAnalitica, extratoMensal, movimentos, reciboPagamento, relacaoLiquidos, resumoMensal } from './relatorios-folha.js';
 
 const P = {
   competencia: { id: 'competencia', rotulo: 'Competência', tipo: 'competencia', obrigatorio: true } as ParametroRelatorio,
@@ -107,6 +107,16 @@ interface Registro extends DefinicaoRelatorio {
 }
 
 export const RELATORIOS: Registro[] = [
+  {
+    tipo: 'folha_analitica',
+    titulo: 'Folha analítica',
+    descricao: 'Proventos, descontos, líquido e pagamentos por trabalhador. Veja as retenções e o FGTS separadamente.',
+    referencia: false,
+    parametros: [P.competencia, P.indApuracao, P.trabalhador, P.ordenar, P.mascararCpf],
+    mapaCampos: [...MAPA_TRABALHADOR, ...MAPA_BASES, ...MAPA_RUBRICAS],
+    formatos: ['pdf', 'xlsx', 'csv'],
+    gerar: folhaAnalitica,
+  },
   {
     tipo: 'extrato',
     titulo: 'Extrato mensal',
@@ -270,7 +280,7 @@ export const RELATORIOS: Registro[] = [
     titulo: 'Eventos ausentes e pendências',
     descricao: 'Vínculos sem remuneração (por CPF e matrícula), remunerações sem pagamento, tabelas ausentes, fechamento, duplicidades, retificações sem original e dados ausentes.',
     referencia: false,
-    parametros: [P.competencia, P.mascararCpf],
+    parametros: [P.competencia, P.indApuracao, P.mascararCpf],
     mapaCampos: [{ campo: 'Pendências', classe: CALC, regra: 'Verificações determinísticas sobre os eventos importados' }],
     formatos: ['pdf', 'xlsx', 'csv'],
     gerar: eventosAusentes,

@@ -101,6 +101,13 @@ describe('mapeamento e origem dos dados', () => {
 
   it('rescisão: memória de cálculo confere com as verbas do XML e pede o saldo do FGTS', async () => {
     const { arm } = await armComDemo();
+    const previa = gerarDocumento(arm, 'rescisao', { empresa: EMPRESA, competencia: '2026-08' });
+    const linhas = previa.blocos.find(b => b.destaque === 'memoria')!.tabela!.linhas;
+    for (const rubrica of ['Aviso prévio indenizado', '13º salário proporcional', 'Férias proporcionais + 1/3']) {
+      expect(linhas.find(l => l.c.item === rubrica)?.c.sit).toBe('Incompleto');
+    }
+    arm.db.prepare("INSERT INTO complementos (emp_chave, escopo, referencia, campo, valor, origem, informado_em) VALUES (?, 'rescisao', ?, 'medias', '0', 'Teste', ?)")
+      .run(EMPRESA, TRABALHADORES_SINTETICOS[2].cpf + '|2026-08-20', new Date().toISOString());
     const doc = gerarDocumento(arm, 'rescisao', { empresa: EMPRESA, competencia: '2026-08' });
     const mem = doc.blocos.find((b) => b.destaque === 'memoria')!.tabela!.linhas;
     const sit = (item: string) => mem.find((l) => l.c.item === item)?.c.sit;
@@ -161,5 +168,26 @@ describe('exportação', () => {
     expect(bruto.subarray(0, 4).toString()).toBe('FXE1');
     expect(bruto.includes(Buffer.from(TRABALHADORES_SINTETICOS[0].nome))).toBe(false);
     arm.fechar();
+  });
+});
+
+describe('controle de períodos e totalização', () => {
+  it('separa o pago parcial, bloqueia meses inválidos e identifica a folha anual', async () => {
+    const { arm } = await armComDemo();
+    try {
+      const parametros = { empresa: EMPRESA, competencia: '2026-08', mascararCpf: true };
+      const doc = gerarDocumento(arm, 'folha_analitica', parametros);
+      const tabela = doc.blocos[0].tabela!;
+      expect(doc.estatisticas).toEqual({ trabalhadores: 4, demonstrativos: 4, semPagamento: 1 });
+      expect(tabela.linhas.filter(l => l.c.situacao === 'Divergente')).toHaveLength(1);
+      expect((tabela.linhas.at(-1)!.c.pago as Val).o).toBe('ausente');
+      expect((tabela.linhas.at(-1)!.c.liq as Val).v).toBe(16595.71);
+      expect(() => gerarDocumento(arm, 'resumo', { ...parametros, competencia: '2026-13' })).toThrow();
+      expect(gerarDocumento(arm, 'eventos_ausentes', { ...parametros, competencia: '2026' }).parametros.indApuracao).toBe('2');
+      arm.salvarConfig('modelo:folha_analitica', { colunasOcultas: tabela.colunas.map(c => c.id) });
+      const oculta = gerarDocumento(arm, 'folha_analitica', parametros);
+      expect(oculta.blocos[0].tabela).toBeUndefined();
+      expect((await gerarPdf(oculta)).subarray(0,5).toString()).toBe('%PDF-');
+    } finally { arm.fechar(); }
   });
 });

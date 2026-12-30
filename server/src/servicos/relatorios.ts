@@ -37,7 +37,14 @@ export function normalizarParametros(bruto: Record<string, unknown>): Parametros
   if (!p.empresa || !/^[12]:[0-9A-Z]{8,14}$/.test(p.empresa)) throw new ErroParametro('Selecione a empresa.');
   for (const c of ['competencia', 'competenciaBase', 'perIni', 'perFim'] as const) {
     const v = p[c];
-    if (v && !/^\d{4}(-\d{2})?$/.test(v)) throw new ErroParametro(`${c} deve estar no formato AAAA-MM`);
+    if (v && !/^\d{4}(-(0[1-9]|1[0-2]))?$/.test(v)) throw new ErroParametro(`${c} deve estar no formato AAAA-MM`);
+  }
+  if (p.perIni?.length === 4 || p.perFim?.length === 4) throw new ErroParametro('Selecione mês e ano para o intervalo.');
+  if (p.competencia) {
+    const indicador = p.competencia.length === 4 ? '2' : '1';
+    if (p.indApuracao && p.indApuracao !== indicador) throw new ErroParametro('Apuração incompatível com a competência. Use somente o ano no 13º.');
+    p.indApuracao = indicador;
+    if (p.competenciaBase && p.competenciaBase.length !== p.competencia.length) throw new ErroParametro('Escolha duas competências do mesmo tipo.');
   }
   if (p.perIni && p.perFim && p.perIni > p.perFim) throw new ErroParametro('Período inicial posterior ao final.');
   return p;
@@ -47,6 +54,9 @@ export function gerarDocumento(arm: Armazenamento, tipo: string, bruto: Record<s
   const def = obterRelatorio(tipo);
   if (!def) throw new ErroParametro('Relatório desconhecido.');
   const p = normalizarParametros(bruto);
+  if (p.indApuracao === '2' && !def.parametros.some(x => x.id === 'indApuracao')) {
+    throw new ErroParametro('Este relatório exige uma competência mensal.');
+  }
   const mod = modelo(arm, tipo);
   const cx = criarContexto(arm.db, tabelasEfetivas(arm), p, marca(arm), mod);
   return aplicarModelo(def.gerar(cx), mod);
@@ -59,7 +69,7 @@ const MIME: Record<string, string> = {
 };
 
 export async function exportarDocumento(arm: Armazenamento, tipo: string, bruto: Record<string, unknown>, formato: string) {
-  if (!MIME[formato]) throw new ErroParametro('Formato inválido.');
+  if (!Object.hasOwn(MIME, formato)) throw new ErroParametro('Formato inválido.');
   const doc = gerarDocumento(arm, tipo, bruto);
   const buf = formato === 'pdf' ? await gerarPdf(doc) : formato === 'xlsx' ? await gerarXlsx(doc) : gerarCsv(doc);
   const nome = nomeArquivo(tipo, doc.empresa.chave, doc.competencia ?? (doc.parametros.perIni as string | undefined), formato);
@@ -109,7 +119,7 @@ export async function exportarPacoteCompetencia(
   },
 ): Promise<{ nome: string; buffer: Buffer; mime: string }> {
   if (!empChave || !/^[12]:[0-9A-Z]{8,14}$/.test(empChave)) throw new ErroParametro('Selecione a empresa.');
-  if (!opcoes.competencia || !/^\d{4}(-\d{2})?$/.test(opcoes.competencia)) {
+  if (!opcoes.competencia || !/^\d{4}(-(0[1-9]|1[0-2]))?$/.test(opcoes.competencia)) {
     throw new ErroParametro('Competência deve estar no formato AAAA-MM (ou AAAA para 13º).');
   }
   if (!['pdf', 'xlsx', 'ambos'].includes(opcoes.formato)) throw new ErroParametro('Formato de pacote inválido.');
@@ -123,13 +133,16 @@ export async function exportarPacoteCompetencia(
   for (const tipo of tiposUnicos) {
     const def = obterRelatorio(tipo);
     if (!def) throw new ErroParametro(`Relatório desconhecido: ${tipo}`);
+    if (opcoes.competencia.length === 4 && !def.parametros.some(x => x.id === 'indApuracao')) {
+      throw new ErroParametro('Relatório incompatível com apuração anual: ' + def.titulo);
+    }
     const ehPeriodo = def.parametros.some((p) => p.tipo === 'periodo');
     const params: Record<string, unknown> = ehPeriodo
       ? { empresa: empChave, perIni: compMensal, perFim: compMensal, mascararCpf: !!opcoes.mascararCpf }
       : {
           empresa: empChave,
           competencia: opcoes.competencia,
-          indApuracao: opcoes.indApuracao ?? '1',
+          indApuracao: opcoes.indApuracao ?? (opcoes.competencia.length === 4 ? '2' : '1'),
           mascararCpf: !!opcoes.mascararCpf,
         };
     const doc = gerarDocumento(arm, tipo, params);
