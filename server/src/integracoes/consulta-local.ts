@@ -31,7 +31,7 @@ function diagnostico(ctx: Contexto, comp: string | undefined): Resposta {
   const info = diagnosticoLocal(ctx.arm, ctx.empresa, ctx.tab, comp);
   const eventos = info.eventosAtivos as Array<{ tipo: string; quantidade: number }>;
   return {
-    conclusao: `Há ${ctx.competencias.length} competência(s) importada(s): ${ctx.competencias.map(compBr).join(', ') || 'nenhuma'}.`,
+    conclusao: `${ctx.competencias.length === 1 ? 'Há 1 competência importada' : `Há ${ctx.competencias.length} competências importadas`}: ${ctx.competencias.map(compBr).join(', ') || 'nenhuma'}.`,
     linhas: [
       `Tabelas de ${comp ? compBr(comp) : 'período ainda não escolhido'}: ${Object.entries(info.tabelas ?? {}).map(([k, v]) => `${k.toUpperCase()} ${v || '[AUSENTE]'}`).join(', ') || '[AUSENTE]'}`,
       `${info.relatorios.length} relatórios disponíveis`,
@@ -69,7 +69,8 @@ async function responder(ctx: Contexto, it: Interpretacao, pergunta: string): Pr
   const sem = (r: Resposta) => ({ r, notas: [] as string[] });
 
   if (i === 'saudacao' || i === 'ajuda') return sem(apoio.ajuda(i === 'saudacao'));
-  if (i === 'conhecimento') return sem(apoio.conhecimento(ctx, it, pergunta));
+  if (i === 'conhecimento') return sem(await apoio.conhecimento(ctx, it, pergunta));
+  if (i === 'fora_do_assunto') return sem(apoio.foraDoAssunto());
   if (i === 'desconhecida') return sem(apoio.naoEntendi(ctx, it, pergunta));
 
   const ativa = ctx.ativa && ctx.competencias.includes(ctx.ativa) ? ctx.ativa : undefined;
@@ -126,6 +127,11 @@ async function responder(ctx: Contexto, it: Interpretacao, pergunta: string): Pr
       case 'relatorio': return obrigacoes.relatorio(ctx, it, comp);
       case 'cobranca': return obrigacoes.cobranca(ctx, it, comp);
       case 'raio_x': return obrigacoes.raioX(ctx);
+      case 'ranking_rubricas': return pessoas.rankingRubricas(ctx, it, comp);
+      case 'prazo_rescisao': return pessoas.prazoRescisao(ctx, it);
+      case 'confianca': return folha.confianca(ctx, comp);
+      case 'faltam_importar': return folha.faltamImportar(ctx, comp);
+      case 'envios': return obrigacoes.envios(ctx, it);
     }
   })();
   return { r, notas };

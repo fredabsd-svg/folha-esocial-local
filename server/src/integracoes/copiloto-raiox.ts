@@ -13,6 +13,9 @@ import { pendenciasCadastro } from '../servicos/consultas.js';
 import { desc, txt, um } from '../xml/arvore.js';
 import { monitorEnviosEsocial } from './esocial-ws.js';
 
+const qtd = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+const mesAno = (c: string) => (c.length === 4 ? `13º de ${c}` : `${c.slice(5)}/${c.slice(0, 4)}`);
+
 // ------------------------------------------------------------------ 2. Auditoria S-1010
 
 export interface AlertaRubricaS1010 {
@@ -406,18 +409,18 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
   }
   if (semS2200 > 0) {
     nota -= Math.min(15, semS2200 * 5);
-    motivosDesconto.push(`${semS2200} trabalhador(es) sem S-2200/S-2300`);
+    motivosDesconto.push(`${qtd(semS2200, 'trabalhador', 'trabalhadores')} sem S-2200/S-2300`);
   }
   if (rubricas.semS1010.length > 0) {
     nota -= Math.min(15, rubricas.semS1010.length * 5);
-    motivosDesconto.push(`${rubricas.semS1010.length} rubrica(s) sem S-1010`);
+    motivosDesconto.push(`${qtd(rubricas.semS1010.length, 'rubrica', 'rubricas')} sem S-1010`);
   }
 
   const errosRubricas = rubricas.alertas.filter((a) => a.severidade === 'erro').length;
   const alertasRubricas = rubricas.alertas.filter((a) => a.severidade === 'alerta').length;
   if (errosRubricas > 0) {
     nota -= Math.min(15, errosRubricas * 5);
-    motivosDesconto.push(`${errosRubricas} erro(s) crítico(s) de incidência no S-1010`);
+    motivosDesconto.push(`${qtd(errosRubricas, 'erro crítico', 'erros críticos')} de incidência no S-1010`);
   }
   if (alertasRubricas > 0) {
     nota -= Math.min(8, alertasRubricas * 2);
@@ -426,16 +429,16 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
   const compsAbertas = competencias.filter((c) => !c.fechada);
   if (competencias.length > 0 && !competencias[0].fechada) {
     nota -= 10;
-    motivosDesconto.push(`última competência (${competencias[0].competencia}) sem fechamento S-1299`);
+    motivosDesconto.push(`última competência (${mesAno(competencias[0].competencia)}) sem fechamento S-1299`);
   } else if (compsAbertas.length > 0) {
     nota -= Math.min(8, compsAbertas.length * 3);
-    motivosDesconto.push(`${compsAbertas.length} competência(s) sem S-1299`);
+    motivosDesconto.push(`${qtd(compsAbertas.length, 'competência', 'competências')} sem S-1299`);
   }
 
   const totalDivergencias = competencias.reduce((acc, c) => acc + c.divergencias, 0);
   if (totalDivergencias > 0) {
     nota -= Math.min(20, totalDivergencias * 4);
-    motivosDesconto.push(`${totalDivergencias} divergência(s) de cálculo nas competências`);
+    motivosDesconto.push(`${qtd(totalDivergencias, 'divergência', 'divergências')} de cálculo nas competências`);
   }
 
   const ultimaComp = competencias[0];
@@ -454,7 +457,7 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
   const resumo =
     motivosDesconto.length === 0
       ? `Base consistente (${nota}/100): cadastros, rubricas, fechamentos e conferências sem alertas relevantes.`
-      : `Nota ${nota}/100 (${nivel}): principais pontos — ${motivosDesconto.slice(0, 4).join('; ')}.`;
+      : `Nota ${nota}/100 (${nivel === 'atencao' ? 'atenção' : nivel === 'critica' ? 'crítica' : 'ótima'}): principais pontos — ${motivosDesconto.slice(0, 4).join('; ')}.`;
 
   // 6) Checklist ordenado de onboarding para empresa nova
   const checklistOnboarding: ItemChecklistOnboarding[] = [
@@ -472,7 +475,7 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
       id: 'tabelas-estrutura',
       titulo: 'Estabelecimentos (S-1005) e Lotações (S-1020)',
       status: qtdEstabelecimentos > 0 && qtdLotacoes > 0 ? 'ok' : qtdEstabelecimentos > 0 || qtdLotacoes > 0 ? 'alerta' : 'pendente',
-      detalhe: `${qtdEstabelecimentos} estabelecimento(s) S-1005 e ${qtdLotacoes} lotação(ões) S-1020 ativos.`,
+      detalhe: `${qtd(qtdEstabelecimentos, 'estabelecimento', 'estabelecimentos')} (S-1005) e ${qtd(qtdLotacoes, 'lotação', 'lotações')} (S-1020) no cadastro ativo.`,
       rota: '#/eventos',
     },
     {
@@ -487,7 +490,7 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
       detalhe:
         rubricas.totalS1010 === 0 && rubricas.semS1010.length === 0
           ? 'Nenhum S-1010 importado até o momento.'
-          : `${rubricas.totalS1010} rubrica(s) S-1010 ativa(s), ${rubricas.semS1010.length} em uso sem S-1010, ${errosRubricas} erro(s) e ${alertasRubricas} alerta(s) de incidência.`,
+          : `${qtd(rubricas.totalS1010, 'rubrica ativa', 'rubricas ativas')} no S-1010, ${rubricas.semS1010.length} em uso sem S-1010, ${qtd(errosRubricas, 'erro', 'erros')} e ${qtd(alertasRubricas, 'alerta', 'alertas')} de incidência.`,
       rota: rubricas.semS1010.length > 0 ? '#/complementos' : '#/eventos',
     },
     {
@@ -497,7 +500,7 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
       detalhe:
         forcaTrabalho.total === 0
           ? 'Nenhum trabalhador encontrado nos XMLs.'
-          : `${forcaTrabalho.total} trabalhador(es) (${ativos} ativo(s), ${afastados} afastado(s), ${desligados} desligado(s))` +
+          : `${qtd(forcaTrabalho.total, 'trabalhador', 'trabalhadores')} (ativos: ${ativos}, afastados: ${afastados}, desligados: ${desligados})` +
             (semS2200 > 0 ? `; ${semS2200} sem S-2200/S-2300 importado.` : '.'),
       rota: semS2200 > 0 ? '#/complementos' : '#/trabalhadores',
     },
@@ -516,8 +519,8 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
         competencias.length === 0
           ? 'Nenhuma competência periódica (S-1200/S-1299) importada.'
           : compsAbertas.length === 0
-            ? `Todas as ${competencias.length} competência(s) analisada(s) possuem fechamento S-1299.`
-            : `${compsAbertas.length} de ${competencias.length} competência(s) sem fechamento S-1299 (ex.: ${compsAbertas.slice(0, 3).map((c) => c.competencia).join(', ')}).`,
+            ? (competencias.length === 1 ? 'A competência analisada tem fechamento S-1299.' : `Todas as ${competencias.length} competências analisadas têm fechamento S-1299.`)
+            : `Sem fechamento S-1299: ${compsAbertas.length} de ${qtd(competencias.length, 'competência', 'competências')} (${compsAbertas.slice(0, 3).map((c) => mesAno(c.competencia)).join(', ')}).`,
       rota: '#/painel',
     },
     {
@@ -530,7 +533,7 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
           : 'alerta',
       detalhe: !ultimaComp
         ? 'Sem competência para verificar totalizadores.'
-        : `Competência ${ultimaComp.competencia}: S-5011 ${ultimaComp.temS5011 ? 'OK' : 'ausente'} · S-5012 ${ultimaComp.temS5012 ? 'OK' : 'ausente'} · S-5013 ${ultimaComp.temS5013 ? 'OK' : 'ausente'}.`,
+        : `Competência ${mesAno(ultimaComp.competencia)}: S-5011 ${ultimaComp.temS5011 ? 'OK' : 'ausente'} · S-5012 ${ultimaComp.temS5012 ? 'OK' : 'ausente'} · S-5013 ${ultimaComp.temS5013 ? 'OK' : 'ausente'}.`,
       rota: '#/relatorios/resumo',
     },
     {
@@ -540,7 +543,7 @@ export function construirRaioXEmpresa(arm: Armazenamento, empChave: string, tab:
       detalhe:
         totalDivergencias === 0
           ? 'Nenhuma divergência de cálculo detectada nas competências analisadas.'
-          : `${totalDivergencias} divergência(s) entre valores dos XMLs e recálculo determinístico. Revise antes de assumir a folha.`,
+          : `${qtd(totalDivergencias, 'divergência', 'divergências')} entre valores dos XMLs e recálculo determinístico. Revise antes de assumir a folha.`,
       rota: '#/pendencias',
     },
     {
@@ -610,122 +613,76 @@ export function montarRascunhoCobrancaCliente(
   const pendCad = pendenciasCadastro(arm.db, empChave);
 
   const itensCobrados: RascunhoCobrancaCliente['itensCobrados'] = [];
+  // a mensagem é para quem não é do ramo: sem siglas de evento nem selos (a origem fica no campo próprio)
+  const pedir = (categoria: string, prioridade: 'alta' | 'media', origem: '[XML]' | '[CALC]' | '[AUSENTE]', descricao: string) =>
+    itensCobrados.push({ categoria, prioridade, origem, descricao });
+  const codigos = (l: string[]) => `${l.length === 1 ? 'código' : 'códigos'} ${l.join(', ')}`;
 
   if (!raioX.empresa.classificacaoTributaria) {
-    itensCobrados.push({
-      categoria: 'Cadastro S-1000',
-      prioridade: 'alta',
-      descricao: 'Evento S-1000 (Informações do Empregador) ausente na base [AUSENTE].',
-      origem: '[AUSENTE]',
-    });
+    pedir('Cadastro da empresa', 'alta', '[AUSENTE]', 'O arquivo com o cadastro da empresa no eSocial.');
   }
   if (raioX.empresa.qtdEstabelecimentos === 0 || raioX.empresa.qtdLotacoes === 0) {
-    itensCobrados.push({
-      categoria: 'Tabelas Estruturais',
-      prioridade: 'media',
-      descricao: `Tabelas incompletas: ${raioX.empresa.qtdEstabelecimentos} S-1005 e ${raioX.empresa.qtdLotacoes} S-1020 ativos [AUSENTE].`,
-      origem: '[AUSENTE]',
-    });
+    pedir('Locais de trabalho', 'media', '[AUSENTE]', 'O cadastro dos estabelecimentos e setores da empresa no eSocial.');
   }
   if (raioX.forcaTrabalho.semS2200 > 0) {
-    itensCobrados.push({
-      categoria: 'Vínculos S-2200 / S-2300',
-      prioridade: 'alta',
-      descricao: `${raioX.forcaTrabalho.semS2200} trabalhador(es) com folha importada sem evento de admissão/vínculo (S-2200/S-2300) [AUSENTE].`,
-      origem: '[AUSENTE]',
-    });
+    pedir('Admissões', 'alta', '[AUSENTE]', `O registro de admissão de ${qtd(raioX.forcaTrabalho.semS2200, 'pessoa que aparece', 'pessoas que aparecem')} na folha.`);
   }
   if (raioX.rubricas.semS1010.length > 0) {
-    itensCobrados.push({
-      categoria: 'Tabela de Rubricas S-1010',
-      prioridade: 'alta',
-      descricao: `${raioX.rubricas.semS1010.length} rubrica(s) utilizada(s) em folha sem evento S-1010 importado (${raioX.rubricas.semS1010.slice(0, 8).join(', ')}) [AUSENTE].`,
-      origem: '[AUSENTE]',
-    });
+    const l = raioX.rubricas.semS1010;
+    pedir('Itens da folha', 'alta', '[AUSENTE]', `O cadastro de ${qtd(l.length, 'item usado', 'itens usados')} na folha (${codigos(l.slice(0, 8))}).`);
   }
   const errosS1010 = raioX.rubricas.alertas.filter((a) => a.severidade === 'erro');
   if (errosS1010.length > 0) {
-    itensCobrados.push({
-      categoria: 'Incidências S-1010',
-      prioridade: 'alta',
-      descricao: `${errosS1010.length} rubrica(s) com alerta crítico de incidência tributária no S-1010 (${errosS1010.slice(0, 5).map((e) => e.codRubr).join(', ')}) [XML].`,
-      origem: '[XML]',
-    });
+    const l = [...new Set(errosS1010.map((e) => e.codRubr))];
+    pedir('Revisão de cadastro', 'alta', '[XML]', `Precisamos revisar juntos o cadastro de ${qtd(l.length, 'item da folha', 'itens da folha')} (${codigos(l.slice(0, 5))}), porque isso muda o valor dos impostos.`);
   }
-
   const compsSemFech = raioX.competencias.filter((c) => !c.fechada);
   if (compsSemFech.length > 0) {
-    itensCobrados.push({
-      categoria: 'Fechamento S-1299',
-      prioridade: 'alta',
-      descricao: `${compsSemFech.length} competência(s) sem fechamento S-1299 importado (${compsSemFech.slice(0, 4).map((c) => c.competencia).join(', ')}) [AUSENTE].`,
-      origem: '[AUSENTE]',
-    });
+    pedir('Fechamento da folha', 'alta', '[AUSENTE]', `O comprovante de encerramento da folha no eSocial de ${compsSemFech.slice(0, 4).map((c) => mesAno(c.competencia)).join(', ')}.`);
   }
-
-  if (provaReal && provaReal.status !== 'reconciliado') {
-    const partesDelta: string[] = [];
-    if (provaReal.inss.delta !== null && Math.abs(provaReal.inss.delta) > 0.05) {
-      partesDelta.push(`Δ INSS R$ ${fmt(provaReal.inss.delta)}`);
+  if (compRef && provaReal && provaReal.status !== 'reconciliado') {
+    if (provaReal.status === 'sem_totalizadores') {
+      pedir('Comprovantes do governo', 'alta', '[AUSENTE]', `Os comprovantes com os totais de INSS, FGTS e Imposto de Renda de ${mesAno(compRef)}.`);
+    } else {
+      const difs = ([['INSS', provaReal.inss.delta], ['FGTS', provaReal.fgts.delta], ['Imposto de Renda', provaReal.irrf.delta]] as const)
+        .filter(([, d]) => d !== null && Math.abs(d) > 0.05)
+        .map(([nome, d]) => `${nome}: R$ ${fmt(Math.abs(d!))}`);
+      pedir('Totais de impostos', 'alta', '[CALC]', `Os totais de ${mesAno(compRef)} não fecham entre a folha e o governo${difs.length ? ` (diferença em ${difs.join('; ')})` : ''}. Precisamos dos arquivos mais recentes para conferir.`);
     }
-    if (provaReal.fgts.delta !== null && Math.abs(provaReal.fgts.delta) > 0.05) {
-      partesDelta.push(`Δ FGTS R$ ${fmt(provaReal.fgts.delta)}`);
-    }
-    if (provaReal.irrf.delta !== null && Math.abs(provaReal.irrf.delta) > 0.05) {
-      partesDelta.push(`Δ IRRF R$ ${fmt(provaReal.irrf.delta)}`);
-    }
-    itensCobrados.push({
-      categoria: `Prova Real (${compRef})`,
-      prioridade: 'alta',
-      descricao: `${provaReal.diagnostico}${partesDelta.length ? ` [${partesDelta.join(' · ')}]` : ''} [CALC].`,
-      origem: '[CALC]',
-    });
   }
-
   if (pendCad.trabalhadores.length > 0 || pendCad.rubricas.length > 0) {
-    itensCobrados.push({
-      categoria: 'Complementos Cadastrais',
-      prioridade: 'media',
-      descricao: `${pendCad.trabalhadores.length} trabalhador(es) sem dados cadastrais completos e ${pendCad.rubricas.length} rubrica(s) sem descrição [AUSENTE].`,
-      origem: '[AUSENTE]',
-    });
+    const partes = [
+      pendCad.trabalhadores.length && `dados de cadastro de ${qtd(pendCad.trabalhadores.length, 'pessoa', 'pessoas')}`,
+      pendCad.rubricas.length && `o nome de ${qtd(pendCad.rubricas.length, 'item da folha', 'itens da folha')}`,
+    ].filter(Boolean);
+    pedir('Dados de cadastro', 'media', '[AUSENTE]', `Faltam ${partes.join(' e ')}.`);
   }
 
-  const nomeEmp = raioX.empresa.nome || empChave;
-  const saudacao =
-    destinatario === 'contador_anterior'
-      ? 'Olá! Estamos concluindo a transição/recebimento de folha no eSocial'
-      : 'Olá! Estamos concluindo a conferência da folha e dos arquivos do eSocial';
-  const assunto = `Pendências de documentos eSocial — ${nomeEmp}${compRef ? ` (${compRef})` : ''}`;
+  const nomeEmp = raioX.empresa.nome;
+  const daEmpresa = nomeEmp ? `da empresa ${nomeEmp}` : destinatario === 'contador_anterior' ? 'da empresa que passamos a atender' : 'da sua empresa';
+  const ref = compRef ? ` de ${mesAno(compRef)}` : '';
+  const assunto = `Documentos da folha${nomeEmp ? ` - ${nomeEmp}` : ''}${compRef ? ` (${mesAno(compRef)})` : ''}`;
 
   const linhasMsg: string[] = [];
   if (canal === 'email') {
     linhasMsg.push(`Assunto: ${assunto}`, '');
   }
-  linhasMsg.push(`${saudacao} da empresa ${nomeEmp}${compRef ? ` (referência ${compRef})` : ''}.`);
+  linhasMsg.push(`Olá! Estamos conferindo a folha de pagamento${ref} ${daEmpresa}.`);
 
   if (itensCobrados.length === 0) {
-    linhasMsg.push(
-      '',
-      'Boa notícia: não identificamos pendências documentais nem divergências na Prova Real com os XMLs atualmente importados.',
-    );
+    linhasMsg.push('', 'Boa notícia: com os arquivos que já recebemos, não falta nenhum documento.');
   } else {
-    linhasMsg.push('', 'Para fecharmos a conferência sem riscos de divergência em DCTFWeb/FGTS Digital, precisamos dos itens abaixo:');
+    linhasMsg.push('', `Para concluir, precisamos ${itensCobrados.length === 1 ? 'do item abaixo' : 'dos itens abaixo'}:`);
     itensCobrados.forEach((it, idx) => {
       const marca = canal === 'whatsapp' ? `*${idx + 1}. ${it.categoria}:*` : `${idx + 1}. ${it.categoria}:`;
       linhasMsg.push(`${marca} ${it.descricao}`);
     });
-    if (destinatario === 'contador_anterior') {
-      linhasMsg.push(
-        '',
-        'Se possível, pode enviar o pacote ZIP completo do eSocial (XMLs + recibos) ou o CSV de trabalhadores do FGTS Digital? Muito obrigado!',
-      );
-    } else {
-      linhasMsg.push(
-        '',
-        'Assim que recebermos esses arquivos/confirmações, concluímos a auditoria e liberamos o espelho das guias. Obrigado!',
-      );
-    }
+    linhasMsg.push(
+      '',
+      destinatario === 'contador_anterior'
+        ? 'Se possível, envie o pacote completo dos arquivos do eSocial (XML e recibos). Muito obrigado!'
+        : 'Assim que recebermos, terminamos a conferência e confirmamos os valores a pagar. Obrigado!',
+    );
   }
 
   return {

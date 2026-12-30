@@ -4,12 +4,21 @@ import { dtBr } from '../../dominio/folha.js';
 import type { AcaoFerramenta, ModuloFerramentas } from '../ferramentas-base.js';
 import type { Contexto } from './contexto.js';
 
+export interface Tabela {
+  /** Título mostrado acima; com título a tabela sai sempre em formato de tabela. */
+  titulo?: string;
+  colunas: string[];
+  linhas: string[][];
+}
+
 export interface Resposta {
   conclusao: string;
   /** Texto pronto, mostrado como está (ex.: mensagem para o cliente). */
   corpo?: string;
   linhas?: string[];
-  tabela?: { colunas: string[]; linhas: string[][] };
+  tabela?: Tabela;
+  /** Tabelas adicionais, antes da principal. */
+  tabelas?: Tabela[];
   fazer?: string[];
   acoes: AcaoFerramenta[];
   sugestoes: string[];
@@ -17,6 +26,9 @@ export interface Resposta {
 }
 
 export const MAX_LINHAS = 12;
+
+/** Concordância de número: "1 registro", "2 registros". */
+export const pl = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
 export const brl = (v: number | null | undefined) =>
   v == null || !Number.isFinite(v) ? '[AUSENTE]' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }).replace(/\u00a0/g, ' ');
@@ -51,23 +63,33 @@ export const nomeDe = (n: unknown, cpf: string) =>
 
 const celula = (s: string) => s.replace(/\|/g, '/').replace(/\s+/g, ' ');
 
+function desenhar(t: Tabela): string | undefined {
+  if (!t.linhas.length) return undefined;
+  const titulo = t.titulo ? `**${t.titulo}**\n\n` : '';
+  if (!t.titulo && t.linhas.length < 3) {
+    return t.linhas.map((l) => `- ${l.map((c, i) => (i ? `${t.colunas[i]}: ${c}` : c)).join(' · ')}`).join('\n');
+  }
+  const corpo = t.linhas.slice(0, MAX_LINHAS);
+  const fora = t.linhas.length - MAX_LINHAS;
+  return (
+    titulo +
+    [t.colunas, t.colunas.map(() => '---'), ...corpo].map((l) => `| ${l.map(celula).join(' | ')} |`).join('\n') +
+    (fora > 0 ? `\n\n${fora === 1 ? 'Ficou de fora 1 linha' : `Ficaram de fora ${fora} linhas`}; abra a tela para ver tudo.` : '')
+  );
+}
+
 export function redigir(r: Resposta, notas: string[] = []): string {
   const blocos = [r.conclusao];
   if (notas.length) blocos.push(notas.join(' '));
   if (r.corpo) blocos.push(r.corpo);
   if (r.linhas?.length) blocos.push(r.linhas.map((l) => (/^(\d+\.|-) /.test(l) ? l : `- ${l}`)).join('\n'));
-  const t = r.tabela;
-  if (t && t.linhas.length >= 3) {
-    const corpo = t.linhas.slice(0, MAX_LINHAS);
-    blocos.push(
-      [t.colunas, t.colunas.map(() => '---'), ...corpo].map((l) => `| ${l.map(celula).join(' | ')} |`).join('\n') +
-        (t.linhas.length > MAX_LINHAS ? `\n\nFicaram de fora ${t.linhas.length - MAX_LINHAS} linhas; abra a tela para ver todas.` : ''),
-    );
-  } else if (t?.linhas.length) {
-    blocos.push(t.linhas.map((l) => `- ${l.map((c, i) => (i ? `${t.colunas[i]}: ${c}` : c)).join(' · ')}`).join('\n'));
+  for (const t of [...(r.tabelas ?? []), ...(r.tabela ? [r.tabela] : [])]) {
+    const d = desenhar(t);
+    if (d) blocos.push(d);
   }
   if (r.fazer?.length) blocos.push(['**O que fazer agora**', ...r.fazer.map((f) => `- ${f}`)].join('\n'));
-  return blocos.join('\n\n');
+  // competência sempre no formato brasileiro, também nos textos vindos do domínio; endereços ficam como estão
+  return blocos.join('\n\n').replace(/(?<![\d/.-])(20\d\d)-(0[1-9]|1[0-2])(?![\d-])/g, '$2/$1');
 }
 
 /**
@@ -86,17 +108,3 @@ export async function chamarFerramenta(ctx: Contexto, modulo: ModuloFerramentas,
   }
 }
 
-/** Frases legíveis de um resultado de formato desconhecido (mensagem, descrição ou título de cada item). */
-export function frasesDe(dados: unknown): string[] {
-  if (!dados || typeof dados !== 'object') return [];
-  const lista = Array.isArray(dados) ? dados : Object.values(dados as Record<string, unknown>).find((v) => Array.isArray(v) && v.length && typeof v[0] === 'object');
-  if (!Array.isArray(lista)) return [];
-  return lista.flatMap((item) => {
-    if (!item || typeof item !== 'object') return [];
-    const o = item as Record<string, unknown>;
-    const texto = ['mensagem', 'descricao', 'titulo', 'motivo'].map((k) => o[k]).find((v): v is string => typeof v === 'string' && !!v);
-    if (!texto) return [];
-    const quem = [o.nome, o.trabalhador].find((v): v is string => typeof v === 'string' && !!v);
-    return [quem && !texto.includes(quem) ? `${quem}: ${texto}` : texto];
-  });
-}

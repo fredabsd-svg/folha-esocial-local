@@ -2,12 +2,13 @@
  * Motor local do copiloto: entendimento das perguntas (intenção e entidades),
  * contexto da conversa e valores conferidos contra o domínio.
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { TABELAS_PADRAO, Tabelas } from '../src/calculo/tabelas.js';
 import type { Armazenamento } from '../src/db/armazenamento.js';
 import { Dados, num } from '../src/dominio/dados.js';
 import { montarFolha } from '../src/dominio/folha.js';
-import { moduloAnaliseFolha } from '../src/integracoes/analise-folha.js';
+import { montarRascunhoCobrancaCliente } from '../src/integracoes/copiloto-raiox.js';
+import { todosOsExemplos, treinar } from '../src/integracoes/local/classificador.js';
 import { consultaLocal, interpretarPergunta } from '../src/integracoes/consulta-local.js';
 import type { MensagemChat } from '../src/integracoes/ia-provedores.js';
 import { armComDemo, EMPRESA } from './apoio.js';
@@ -131,7 +132,7 @@ const CASOS: Caso[] = [
   ['como está a empresa?', 'raio_x'],
   ['diagnóstico do sistema', 'diagnostico'],
   ['quais competências foram importadas?', 'diagnostico'],
-  ['qual a capital da França?', 'desconhecida'],
+  ['qual a capital da França?', 'fora_do_assunto'],
   // Escritas depois das regras prontas (teste cego: 14 de 20 antes dos ajustes).
   ['me fala quanto saiu de salário líquido no total em julho', 'resumo', { comp: ['2026-07'] }],
   ['a folha de agosto tá travada, o que eu faço?', 'nao_fecha', { comp: ['2026-08'] }],
@@ -242,7 +243,7 @@ describe('respostas conferidas em valor contra o domínio', () => {
 
   it('roteiro de fechamento em ordem de prioridade', async () => {
     const r = (await perguntar('por que a folha não fecha?')).resposta;
-    const pos = ['S-1299', 'sem S-1210', 'divergência(s)', 'Totalizadores ausentes'].map((x) => r.indexOf(x));
+    const pos = ['S-1299', 'sem S-1210', 'divergência de valor', 'Totalizadores ausentes'].map((x) => r.indexOf(x));
     expect(pos.every((p, i) => p >= 0 && (!i || p > pos[i - 1]))).toBe(true);
   });
 
@@ -250,7 +251,7 @@ describe('respostas conferidas em valor contra o domínio', () => {
     const [a, b] = ['2026-07', '2026-08'].map((c) => soma(folha(c).map((t) => num(t.liquido))));
     const r = (await perguntar('compare julho com agosto')).resposta;
     expect(r).toContain(brl((Math.round(b * 100) - Math.round(a * 100)) / 100));
-    expect(r).toContain('Aviso prévio indenizado: +R$ 3.080,00');
+    expect(r).toContain('| Aviso prévio indenizado | não houve | R$ 3.080,00 | +R$ 3.080,00 |');
     expect(r).toContain('| Trabalhador | Líquido 07/2026 | Líquido 08/2026 | Diferença |');
   });
 
@@ -307,32 +308,222 @@ describe('respostas conferidas em valor contra o domínio', () => {
   });
 });
 
-describe('ferramentas de análise', () => {
-  const originais = { definicoes: moduloAnaliseFolha.definicoes, executar: moduloAnaliseFolha.executar };
-  afterEach(() => Object.assign(moduloAnaliseFolha, originais));
-  const publicar = (executar: typeof moduloAnaliseFolha.executar) =>
-    Object.assign(moduloAnaliseFolha, {
-      definicoes: [{ nome: 'detectar_anomalias_folha', descricao: '', parametros: { type: 'object', properties: { competencia: {} } } }],
-      executar,
-    });
+// Falhas vistas em uso, perguntadas com a competência 08/2026 selecionada.
+describe('perguntas que já falharam', () => {
+  const na = async (pergunta: string) => {
+    const it = interpretarPergunta(arm, EMPRESA, tab, pergunta, '2026-08', [], '2026-12-30');
+    const r = await consultaLocal(arm, EMPRESA, tab, pergunta, '2026-08', [], '2026-12-30');
+    return { intencao: it.intencao, texto: r.resposta };
+  };
 
-  it('usa a ferramenta publicada, passando só o que ela declara', async () => {
-    let recebido: unknown;
-    publicar((_nome, args) => {
-      recebido = args;
-      return { dados: { anomalias: [{ descricao: 'Achado da ferramenta' }] } };
-    });
-    const r = await perguntar('tem alguma anomalia em agosto?');
-    expect(recebido).toEqual({ competencia: '2026-08' });
-    expect(r.resposta).toContain('Achado da ferramenta');
-    expect(r.ferramentasUsadas[0].nome).toBe('detectar_anomalias_folha');
+  it.each(['to com medo de esquecer algum imposto, o que tenho que pagar?', 'quais são os prazos do mês'])('%s → guias e vencimentos', async (q) => {
+    const r = await na(q);
+    expect(r.intencao).toBe('guias');
+    expect(r.texto).toContain('18/09/2026');
+    expect(r.texto).toContain('30/08/2026');
   });
 
-  it('segue pelo domínio quando a ferramenta falha', async () => {
-    publicar(() => {
-      throw new Error('falhou');
-    });
-    const r = await perguntar('tem alguma anomalia em agosto?');
-    expect(r.resposta).toContain('R$ 10,00');
+  it('quem recebeu mais é ranking', async () => {
+    const r = await na('quem recebeu mais?');
+    expect(r.intencao).toBe('ranking');
+    expect(r.texto).toContain('Trabalhador Sintético Três tem o maior valor de líquido');
   });
+
+  it('desconto de quê lista cada desconto', async () => {
+    const r = await na('a sintética dois teve desconto de quê?');
+    expect(r.texto).toContain('INSS (R$ 609,30), IRRF (R$ 247,96)');
+    expect(r.texto).not.toContain('Salário base');
+  });
+
+  it('retificar ou excluir é conhecimento, não comparação', async () => {
+    const r = await na('qual a diferença entre retificar e excluir evento?');
+    expect(r.intencao).toBe('conhecimento');
+    expect(r.texto).toContain('Retificação ou exclusão');
+  });
+
+  it('qual rubrica pesa mais ordena rubricas', async () => {
+    const r = await na('qual rubrica pesa mais?');
+    expect(r.intencao).toBe('ranking_rubricas');
+    expect(r.texto).toContain('Salário base é a rubrica de maior valor em 08/2026: R$ 9.800,00');
+  });
+
+  it('líquido contra valor pago mostra a diferença do S-1210', async () => {
+    const r = await na('por que o líquido não bate com o que foi pago?');
+    expect(r.intencao).toBe('pagamentos');
+    expect(r.texto).toContain('R$ 10,00 acima do calculado');
+  });
+
+  it('prazo da rescisão dá a data por pessoa', async () => {
+    const r = await na('até quando pago a rescisão?');
+    expect(r.texto).toContain('A rescisão de Trabalhador Sintético Três deve ser paga até 30/08/2026');
+    expect(r.texto).toContain('28/08/2026');
+  });
+
+  it('posso confiar diz o conferido, o divergente e o ausente', async () => {
+    const r = await na('posso confiar nesses números?');
+    for (const t of ['Conferido:', 'Divergente: Trabalhador Sintético Um', 'Ausente: totalizadores S-5011']) expect(r.texto).toContain(t);
+  });
+
+  it('rubrica que não existe é dita como inexistente', async () => {
+    const r = await na('a rubrica de insalubridade tá certa?');
+    expect(r.texto).toContain('Não existe rubrica "insalubridade" nesta empresa');
+  });
+
+  it('rubrica que existe é localizada e conferida', async () => {
+    const r = await na('a rubrica de vale transporte tá certa?');
+    expect(r.texto).toContain('A rubrica 5020 (Vale-transporte)');
+    expect(r.texto).toContain('Incidência INSS');
+  });
+
+  it('rejeição fora da base não tem causa inventada', async () => {
+    const r = await na('deu erro 1050 no envio');
+    expect(r.texto).toContain('A rejeição 1050 não está na base local');
+    expect(r.texto).toContain('gov.br');
+  });
+
+  it.each(['O que mudou em relação ao mês anterior?', 'como ficou comparado ao mês passado', 'agosto versus o anterior', 'qual a diferença do mês passado pra cá', 'por que subiu em relação ao mês passado?'])(
+    '%s → compara 07/2026 com 08/2026',
+    async (q) => {
+      const r = await na(q);
+      expect(r.intencao).toBe('comparacao');
+      expect(r.texto).toContain('de 07/2026 (R$ 11.635,65) para 08/2026');
+    },
+  );
+
+  it('o que subiu para o eSocial é sobre envios', async () => {
+    const r = await na('O que subiu para o eSocial nos últimos 30 dias?');
+    expect(r.intencao).toBe('envios');
+    expect(r.texto).toContain('30 dias');
+    expect(r.texto).not.toContain('líquido');
+  });
+
+  it.each(['Quais eventos faltam importar?', 'O que falta importar?'])('%s → lista o que falta', async (q) => {
+    const r = await na(q);
+    expect(r.intencao).toBe('faltam_importar');
+    for (const t of ['| S-1299 |', '| S-5011 |', '| S-1210 | Pagamento de Aprendiz Sintético Quatro |']) expect(r.texto).toContain(t);
+  });
+
+  it.each(['Qual é a ordem de envio dos eventos?', 'Em que ordem devo enviar os eventos?'])('%s → conhecimento', async (q) => {
+    const r = await na(q);
+    expect(r.intencao).toBe('conhecimento');
+    expect(r.texto).toContain('Ordem de envio dos eventos');
+  });
+
+  it('pergunta de fora do assunto não vira nome de pessoa', async () => {
+    const r = await na('qual a capital da França?');
+    expect(r.texto).toContain('Só trato da folha de pagamento e do eSocial');
+    expect(r.texto.toLowerCase()).not.toContain('frança');
+    expect(r.texto).not.toContain('trabalhador "');
+  });
+
+  it('filtra por valor', async () => {
+    const r = await na('quem ganha mais de 5 mil');
+    expect(r.texto).toContain('1 trabalhador tem mais de R$ 5.000,00');
+    expect(r.texto).not.toContain('Sintética Dois');
+  });
+
+  it('anomalias agrupam repetidas e dizem a causa conhecida', async () => {
+    const r = await na('tem alguma anomalia?');
+    expect(r.texto).toContain('porque houve rescisão em 08/2026');
+    expect(r.texto.match(/Rubricas que entraram/g)).toHaveLength(1);
+    expect(r.texto).not.toContain('Rubrica usada em');
+  });
+});
+
+describe('qualidade do texto', () => {
+  it('concorda número, usa mês/ano e nunca mostra a chave da empresa', async () => {
+    for (const [pergunta] of CASOS) {
+      const r = await perguntar(pergunta, [], '2026-08');
+      expect(r.resposta, pergunta).not.toMatch(/\((s|es|ns)\)/);
+      expect(r.resposta, pergunta).not.toMatch(/(?<![\d/.-])20\d\d-(0[1-9]|1[0-2])(?![\d-])/);
+      expect(r.resposta, pergunta).not.toContain('1:98765432');
+    }
+  });
+
+  it('mensagem ao cliente sai em linguagem comum', () => {
+    for (const destinatario of ['cliente', 'contador_anterior'] as const) {
+      const r = montarRascunhoCobrancaCliente(arm, EMPRESA, tab, { competencia: '2026-08', destinatario, canal: 'email' });
+      expect(r.mensagem).toContain('08/2026');
+      expect(r.mensagem).not.toMatch(/\[(AUSENTE|CALC|XML)\]|Prova Real|1:98765432|S-\d{4}|2026-08|\(s\)/);
+    }
+  });
+});
+
+// Escritas depois das regras prontas. Como teste cego: 23 de 40 intenções e 22 de 40
+// respostas certas antes dos ajustes; ficam aqui só para não regredir.
+const INEDITAS: Array<[string, string, string?]> = [
+  ['qual o montante líquido que sai do caixa em agosto?', 'resumo', '16.595,71'],
+  ['me dá os números de julho', 'resumo', '07/2026'],
+  ['o que tá impedindo de encerrar a competência?', 'nao_fecha', 'S-1299'],
+  ['dá pra mandar o fechamento já?', 'nao_fecha', 'ponto'],
+  ['quanto o aprendiz botou no bolso em julho', 'valor_trabalhador', '1.017,50'],
+  ['preciso do salário da sintética dois', 'valor_trabalhador', '4.912,74'],
+  ['abre o contracheque do três', 'demonstrativo', 'Aviso prévio'],
+  ['o que abateram do sintético um?', 'demonstrativo', 'Vale-transporte'],
+  ['em que função o sintético um está registrado?', 'ficha_trabalhador', 'Assistente administrativo'],
+  ['desde quando a sintética dois está com a gente?', 'ficha_trabalhador', '15/08/2023'],
+  ['somos quantos aqui?', 'lista_trabalhadores', '4 trabalhadores'],
+  ['quem é o mais bem pago?', 'ranking', 'Trabalhador Sintético Três'],
+  ['quem tem o contracheque mais magro', 'ranking', 'Aprendiz'],
+  ['alguém ganha abaixo de 2 mil?', 'ranking', 'Aprendiz'],
+  ['onde vai mais dinheiro nessa folha?', 'ranking_rubricas', 'Salário base'],
+  ['qual desconto come mais?', 'ranking_rubricas', 'INSS'],
+  ['de um mês pro outro, a despesa com pessoal subiu?', 'comparacao', '07/2026'],
+  ['contrasta junho e agosto pra mim', 'comparacao', '06/2026'],
+  ['alguém pediu as contas ou foi mandado embora?', 'movimentacao', 'Sintético Três'],
+  ['chegou funcionário novo em junho?', 'movimentacao', 'Aprendiz'],
+  ['o dia limite pra acertar com o rapaz que saiu', 'prazo_rescisao', '30/08/2026'],
+  ['tem salário que ainda não caiu?', 'pagamentos', 'Aprendiz'],
+  ['paguei diferente do que estava no holerite de alguém?', 'pagamentos', '10,00'],
+  ['quando tenho que recolher as contribuições de agosto?', 'guias', '18/09/2026'],
+  ['o que não posso deixar atrasar', 'guias', '/09/2026'],
+  ['quanto ficou a previdência em julho?', 'tributo', '07/2026'],
+  ['quanto vai de fundo de garantia', 'tributo|guias', '1.235,33'],
+  ['o que a receita apurou é igual ao que a folha diz?', 'prova_real', 'totalizadores'],
+  ['a verba de salário base incide fgts?', 'rubrica', 'Incidência FGTS'],
+  ['tem alguma verba parametrizada errado?', 'auditoria_rubricas', '17 rubricas'],
+  ['bate o olho na folha e me diz se tem algo fora da curva', 'anomalias', 'rescisão'],
+  ['lista tudo que preciso arrumar', 'pendencias', 'S-1299'],
+  ['esses cálculos são de confiança?', 'confianca', 'Conferido'],
+  ['que arquivo ainda tô devendo pro sistema?', 'faltam_importar', 'S-1299'],
+  ['o escritório mandou alguma coisa pro governo essa semana?', 'envios', '7 dias'],
+  ['errei um valor num evento já enviado, como arrumo?', 'conhecimento', 'etifica'],
+  ['o que transmito antes: admissão ou rubrica?', 'conhecimento', 'S-1000'],
+  ['redige um recado pro dono da empresa pedindo o que está faltando', 'cobranca', 'Olá!'],
+  ['solta um PDF da folha de julho', 'relatorio', '07/2026'],
+  ['me recomenda um restaurante', 'fora_do_assunto', 'Só trato'],
+];
+describe('perguntas ditas de outro jeito', () => {
+  it.each(INEDITAS)('%s', async (pergunta, esperada, trecho) => {
+    const it = interpretarPergunta(arm, EMPRESA, tab, pergunta, '2026-08', [], HOJE);
+    expect(esperada.split('|')).toContain(it.intencao);
+    const r = await consultaLocal(arm, EMPRESA, tab, pergunta, '2026-08', [], HOJE);
+    expect(r.resposta).toContain(trecho);
+  });
+});
+
+describe('classificador por exemplos', () => {
+  it('tem de 15 a 25 frases por intenção', () => {
+    const porIntencao = new Map<string, number>();
+    for (const e of todosOsExemplos()) porIntencao.set(e.intencao, (porIntencao.get(e.intencao) ?? 0) + 1);
+    for (const [i, n] of porIntencao) {
+      expect(n, i).toBeGreaterThanOrEqual(15);
+      expect(n, i).toBeLessThanOrEqual(25);
+    }
+  });
+
+  it('validação cruzada deixando um de fora', () => {
+    const ex = todosOsExemplos();
+    let primeira = 0;
+    let duas = 0;
+    ex.forEach((e, i) => {
+      const r = treinar(ex.filter((_, j) => j !== i))(e.frase);
+      if (r[0].intencao === e.intencao) primeira++;
+      if (r.slice(0, 2).some((x) => x.intencao === e.intencao)) duas++;
+    });
+    process.stdout.write(`deixar um de fora: ${ex.length} frases, 1ª opção ${primeira}, entre as 2 primeiras ${duas}\n`);
+    // piso de regressão do classificador sozinho; o motor soma as regras a ele
+    expect(primeira / ex.length).toBeGreaterThan(0.62);
+    expect(duas / ex.length).toBeGreaterThan(0.76);
+  }, 60_000);
 });

@@ -4,9 +4,10 @@ import { dtBr } from '../../dominio/folha.js';
 import { definicoes } from '../../relatorios/registro.js';
 import { gerarDocumento } from '../../servicos/relatorios.js';
 import { auditarRubricasS1010, construirRaioXEmpresa, montarRascunhoCobrancaCliente } from '../copiloto-dp.js';
+import { monitorEnviosEsocial } from '../esocial-ws.js';
 import { compBr, indDe, type Contexto } from './contexto.js';
 import type { Interpretacao } from './intencoes.js';
-import { brl, comSelo, nomeDe, type Resposta } from './resposta.js';
+import { brl, comSelo, nomeDe, pl, type Resposta } from './resposta.js';
 import { rotaRelatorio, totais } from './respostas-folha.js';
 
 const ACAO_GUIAS = { rotulo: 'Ver espelho de guias', rota: '#/automacao/guias' };
@@ -33,7 +34,7 @@ export function guias(ctx: Contexto, it: Interpretacao, comp: string): Resposta 
     sugestoes: ['A prova real bate?', `Quanto de INSS e FGTS em ${compBr(comp)}?`, `Por que a folha de ${compBr(comp)} não fecha?`],
   };
   const situacao = (p: { diasRestantes: number }) =>
-    p.diasRestantes < 0 ? `data passou há ${-p.diasRestantes} dia(s)` : p.diasRestantes === 0 ? 'vence hoje' : `em ${p.diasRestantes} dia(s)`;
+    p.diasRestantes < 0 ? `data passou há ${pl(-p.diasRestantes, 'dia', 'dias')}` : p.diasRestantes === 0 ? 'vence hoje' : `em ${pl(p.diasRestantes, 'dia', 'dias')}`;
   const titulo = (tipo: string, t: string) => (tipo === 'dctfweb' ? 'DARF (DCTFWeb)' : tipo === 'fgts_digital' ? 'FGTS Digital' : t.replace(' — ', ': '));
   const filtrar = (tipo: string) =>
     !tributo || (tributo === 'fgts' ? tipo === 'fgts_digital' || tipo === 'rescisao' : tipo === 'dctfweb');
@@ -58,7 +59,7 @@ export function guias(ctx: Contexto, it: Interpretacao, comp: string): Resposta 
     return {
       ...comuns,
       conclusao: achados.length
-        ? `${achados.length} vencimento(s) em ${compBr(venc)} nas competências importadas.`
+        ? `${pl(achados.length, 'vencimento', 'vencimentos')} em ${compBr(venc)} nas competências importadas.`
         : `Não há vencimento em ${compBr(venc)} nas competências importadas; a mais recente é ${compBr(recente)}, com vencimento estimado em ${dtBr(ctx.guias(recente).dctfweb.vencimento)}.`,
       linhas: achados.length ? undefined : ['Abaixo, os últimos vencimentos conhecidos. Para ver os desse mês, importe a folha do mês anterior a ele.'],
       tabela: { colunas: ['Guia', 'Competência', 'Data limite', 'Situação', 'Valor'], linhas },
@@ -111,7 +112,7 @@ export function auditoriaRubricas(ctx: Contexto): Resposta {
   const erros = a.alertas.filter((x) => x.severidade === 'erro').length;
   return {
     conclusao: a.alertas.length
-      ? `A auditoria de ${a.totalS1010} rubricas S-1010 achou ${erros} erro(s) e ${a.alertas.length - erros} alerta(s).`
+      ? `A auditoria de ${a.totalS1010} rubricas S-1010 achou ${pl(erros, 'erro', 'erros')} e ${pl(a.alertas.length - erros, 'alerta', 'alertas')}.`
       : a.totalS1010
         ? `As ${a.totalS1010} rubricas S-1010 passaram nas regras de incidência conferidas pelo sistema.`
         : 'Não há S-1010 importado para auditar [AUSENTE].',
@@ -163,8 +164,8 @@ export function relatorio(ctx: Contexto, it: Interpretacao, comp: string): Respo
     const linhas = doc.blocos.reduce((n, b) => n + (b.tabela?.linhas.length ?? 0), 0);
     return {
       ...comuns,
-      conclusao: `A prévia de "${doc.titulo}" (${quando}${pessoa ? `, ${nomeDe(pessoa.nome, pessoa.cpf)}` : ''}) tem ${linhas} linha(s) e ${doc.pendencias.length} pendência(s).`,
-      linhas: doc.pendencias.slice(0, 6).map((p) => p.mensagem).concat(doc.pendencias.length > 6 ? [`Mais ${doc.pendencias.length - 6} pendência(s) na prévia.`] : []),
+      conclusao: `A prévia de "${doc.titulo}" (${quando}${pessoa ? `, ${nomeDe(pessoa.nome, pessoa.cpf)}` : ''}) tem ${pl(linhas, 'linha', 'linhas')} e ${pl(doc.pendencias.length, 'pendência', 'pendências')}.`,
+      linhas: doc.pendencias.slice(0, 6).map((p) => p.mensagem).concat(doc.pendencias.length > 6 ? [`Há mais ${pl(doc.pendencias.length - 6, 'pendência', 'pendências')} na prévia.`] : []),
       fazer: ['Abra a prévia, confira e exporte em PDF, Excel ou CSV.'],
     };
   } catch (e) {
@@ -177,7 +178,7 @@ export function cobranca(ctx: Contexto, it: Interpretacao, comp: string): Respos
   const destinatario = /contador/.test(it.texto) ? 'contador_anterior' : 'cliente';
   const r = montarRascunhoCobrancaCliente(ctx.arm, ctx.empresa, ctx.tab, { competencia: comp, canal, destinatario });
   return {
-    conclusao: `Rascunho de ${canal === 'email' ? 'e-mail' : 'mensagem de WhatsApp'} para o ${destinatario === 'cliente' ? 'cliente' : 'contador anterior'}, com ${r.totalPendencias} item(ns). Revise antes de enviar; nada é enviado pelo sistema.`,
+    conclusao: `Rascunho de ${canal === 'email' ? 'e-mail' : 'mensagem de WhatsApp'} para o ${destinatario === 'cliente' ? 'cliente' : 'contador anterior'}, com ${pl(r.totalPendencias, 'item', 'itens')}. Revise antes de enviar; nada é enviado pelo sistema.`,
     corpo: r.mensagem,
     acoes: [{ rotulo: 'Abrir raio-x', rota: '#/copiloto/raio-x' }],
     ferramentas: ['obter_raio_x_empresa'],
@@ -197,5 +198,28 @@ export function raioX(ctx: Contexto): Resposta {
     acoes: [{ rotulo: 'Abrir raio-x', rota: '#/copiloto/raio-x' }, ...abertos.slice(0, 2).map((c) => ({ rotulo: c.titulo, rota: c.rota }))],
     ferramentas: ['obter_raio_x_empresa'],
     sugestoes: ['Quais são as pendências?', 'Audite as rubricas', 'Gerar mensagem de cobrança para o cliente'],
+  };
+}
+
+export function envios(ctx: Contexto, it: Interpretacao): Resposta {
+  const dias = Number(it.texto.match(/\b(\d{1,4}) dias\b/)?.[1] ?? (/\bsemana\b/.test(it.texto) ? 7 : /\bhoje\b/.test(it.texto) ? 1 : 30));
+  const m = monitorEnviosEsocial(ctx.arm, ctx.empresa, dias);
+  // sem recibo a data é a da importação, e totalizador é retorno do governo: nenhum dos dois é envio
+  const enviados = m.linhaDoTempo.filter((e) => e.recibo && !/^S-5[05]/.test(e.tipo));
+  const periodo = pl(m.dias, 'dia', 'dias');
+  const porTipo = new Map<string, number>();
+  for (const e of enviados) porTipo.set(`${e.tipo} ${e.nomeTipo}`, (porTipo.get(`${e.tipo} ${e.nomeTipo}`) ?? 0) + 1);
+  return {
+    conclusao: enviados.length
+      ? `Nos últimos ${periodo} há ${pl(enviados.length, 'evento com recibo do eSocial', 'eventos com recibo do eSocial')}; o mais recente é de ${dtBr(enviados[0].dataHora!.slice(0, 10))}.`
+      : `Não há evento com recibo do eSocial nos últimos ${periodo} nos arquivos deste sistema.`,
+    linhas: enviados.length ? [...porTipo].map(([t, n]) => `${t}: ${n}`) : ['Só aparece aqui o que foi importado ou enviado por este sistema. Para ver envios feitos por outro programa, baixe os arquivos no eSocial.'],
+    tabela: {
+      colunas: ['Data', 'Evento', 'Competência'],
+      linhas: enviados.map((e) => [dtBr(e.dataHora!.slice(0, 10)), `${e.tipo} ${e.nomeTipo}`, e.perApur ? compBr(e.perApur) : 'não se aplica']),
+    },
+    acoes: [{ rotulo: 'Ver eventos', rota: '#/eventos' }, { rotulo: 'Obter XMLs', rota: '#/obter' }],
+    ferramentas: ['monitor_o_que_subiu'],
+    sugestoes: ['Quais eventos faltam importar?', 'Por que a folha não fecha?'],
   };
 }

@@ -1,14 +1,14 @@
 /** Trabalhadores, rankings, movimentação e rubricas. */
-import { afastamentos, descricaoAfastamento, rubrica, vinculos } from '../../dominio/cadastros.js';
+import { rubrica } from '../../dominio/cadastros.js';
 import { num, str } from '../../dominio/dados.js';
 import { dtBr, type TrabalhadorFolha } from '../../dominio/folha.js';
-import { COD_CATEG, descrever, INC_CP, INC_FGTS, INC_IRRF, MTV_DESLIG, TP_RUBR } from '../../esocial/catalogo.js';
+import { COD_CATEG, descrever, TP_RUBR } from '../../esocial/catalogo.js';
 import { detalheTrabalhador, listarTrabalhadores } from '../../servicos/consultas.js';
-import { txt } from '../../xml/arvore.js';
+import { auditarRubricasS1010 } from '../copiloto-dp.js';
 import { moduloAnaliseFolha } from '../analise-folha.js';
 import { compBr, type Contexto, type Pessoa } from './contexto.js';
 import type { Interpretacao } from './intencoes.js';
-import { brl, chamarFerramenta, comSelo, nomeDe, somaCompleta, somaPresentes, valor, type Resposta } from './resposta.js';
+import { brl, centavos, chamarFerramenta, comSelo, nomeDe, pl, somaCompleta, valor, type Resposta } from './resposta.js';
 import { rotaRelatorio, tributoDe } from './respostas-folha.js';
 
 const rotaPessoa = (p: Pessoa) => ({ rotulo: 'Abrir trabalhador', rota: `#/trabalhadores/${p.cpf}` });
@@ -87,14 +87,28 @@ export async function demonstrativo(ctx: Contexto, it: Interpretacao, compPedida
   const t = ctx.folha(comp).find((x) => x.cpf === p.cpf);
   if (!t) return semRemuneracao(ctx, p, comp);
   const dms = rescisao && t.dms.some((d) => d.origem !== 'S-1200') ? t.dms.filter((d) => d.origem !== 'S-1200') : t.dms;
-  const itens = dms.flatMap((d) => d.itens);
+  const soDescontos = !!it.entidades.soDescontos;
+  const itens = dms.flatMap((d) => d.itens).filter((i) => !soDescontos || i.rub.tp === '2');
   const linhas = [...itens]
     .sort((a, b) => (a.rub.tp ?? '9').localeCompare(b.rub.tp ?? '9'))
     .map((i) => [`${i.codRubr} ${typeof i.rub.dsc.v === 'string' ? i.rub.dsc.v : '[AUSENTE]'}`, i.rub.tp ? descrever(TP_RUBR, i.rub.tp).replace(/^\d+ - /, '') : '[AUSENTE]', valor(i.valor)]);
-  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'detalhar_demonstrativo', { competencia: comp, cpf: p.cpf, matricula: p.matricula ?? undefined, trabalhador: p.matricula ?? p.cpf, busca: p.matricula ?? p.cpf }, comp);
+  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'detalhar_demonstrativo', { competencia: comp, trabalhador: p.cpf }, comp);
+  const confs = (tool?.dados as { conferencias?: Array<{ status: string; titulo: string; explicacao: string }> } | undefined)?.conferencias ?? [];
+  if (soDescontos) {
+    return {
+      conclusao: linhas.length
+        ? `${chamar(p)} teve ${pl(linhas.length, 'desconto', 'descontos')} em ${compBr(comp)}, num total de ${valor(t.descontos)}: ${itens.map((i) => `${typeof i.rub.dsc.v === 'string' ? i.rub.dsc.v : i.codRubr} (${brl(i.vNum)})`).join(', ')}.${nota ? ` ${nota}` : ''}`
+        : `${chamar(p)} não tem desconto lançado em ${compBr(comp)}.`,
+      tabela: { titulo: linhas.length ? 'Descontos' : undefined, colunas: ['Rubrica', 'Tipo', 'Valor'], linhas },
+      acoes: [{ rotulo: 'Abrir recibo', rota: rotaRelatorio(ctx, 'recibo', comp) }, rotaPessoa(p)],
+      ferramentas: ['detalhar_demonstrativo'],
+      sugestoes: [`Holerite de ${chamar(p)}`, 'E no mês anterior?'],
+    };
+  }
   return {
     conclusao: `${rescisao ? 'Rescisão' : 'Demonstrativo'} de ${chamar(p)} em ${compBr(comp)}: líquido ${valor(rescisao && dms.length === 1 ? dms[0].liquido : t.liquido)}.${nota ? ` ${nota}` : ''}`,
     linhas: dms.map((d) => `${d.ideDmDev} (${d.origem}): proventos ${valor(d.proventos)}, descontos ${valor(d.descontos)}, pago ${valor(d.pago)}${d.pagamento ? ` em ${dtBr(String(d.dtPgto.v))}` : ''}`),
+    fazer: confs.filter((c) => c.status === 'divergente').map((c) => `${c.titulo}: ${c.explicacao}`),
     tabela: { colunas: ['Rubrica', 'Tipo', 'Valor'], linhas },
     acoes: [{ rotulo: 'Abrir recibo', rota: rotaRelatorio(ctx, rescisao ? 'rescisao' : 'recibo', comp) }, rotaPessoa(p), ...(tool?.acoes ?? [])],
     ferramentas: [tool ? 'detalhar_demonstrativo' : 'consultar_trabalhador'],
@@ -128,7 +142,7 @@ export function listaTrabalhadores(ctx: Contexto, comp: string): Resposta {
   const todos = listarTrabalhadores(ctx.arm.db, ctx.tab, ctx.empresa, comp);
   const naFolha = ctx.folha(comp).length;
   return {
-    conclusao: `Há ${todos.length} trabalhadores na base, ${naFolha} com remuneração em ${compBr(comp)}.`,
+    conclusao: `Há ${pl(todos.length, 'trabalhador', 'trabalhadores')} na base, ${naFolha} com remuneração em ${compBr(comp)}.`,
     tabela: {
       colunas: ['Trabalhador', 'Matrícula', 'Situação', 'Líquido [CALC]'],
       linhas: todos.map((t) => [nomeDe(t.nome.v, t.cpf), t.matricula ?? '[AUSENTE]', String(t.situacao), t.liquido == null ? '[AUSENTE]' : brl(Number(t.liquido))]),
@@ -139,124 +153,260 @@ export function listaTrabalhadores(ctx: Contexto, comp: string): Resposta {
   };
 }
 
+interface Posicao {
+  posicao: number;
+  trabalhador: { nome: string | null; cpf: string };
+  valor: number;
+}
+
 export async function ranking(ctx: Contexto, it: Interpretacao, comp: string): Promise<Resposta> {
-  const menor = it.entidades.ordem === 'menor';
+  const menor = it.entidades.ordem === 'menor' || it.entidades.filtro?.op === '<';
   const porPendencia = /pendenc|diverg/.test(it.texto);
-  const medida = it.entidades.medida ?? 'proventos';
-  const rotulo = porPendencia ? 'pendências' : { liquido: 'líquido', proventos: 'proventos', descontos: 'descontos', inss: 'INSS', fgts: 'FGTS', irrf: 'IRRF' }[medida];
-  const de = (t: TrabalhadorFolha): number | null =>
-    porPendencia ? t.pendencias.filter((x) => x.nivel !== 'info').length : num(medida === 'inss' || medida === 'fgts' || medida === 'irrf' ? tributoDe(t, medida) : t[medida]);
-  const todos = ctx.folha(comp).map((t) => ({ t, v: de(t) }));
-  const com = todos.filter((x): x is { t: TrabalhadorFolha; v: number } => x.v != null).sort((a, b) => (menor ? a.v - b.v : b.v - a.v));
-  const fora = todos.length - com.length;
-  const mostrar = com.slice(0, it.entidades.limite ?? 12);
+  const horas = /hora ?extra|horas extras/.test(it.texto);
+  const medida = horas ? 'horas_extras' : (it.entidades.medida ?? (it.entidades.filtro ? 'liquido' : 'proventos'));
+  const rotulo = porPendencia ? 'pendências' : { liquido: 'líquido', proventos: 'proventos', descontos: 'descontos', inss: 'INSS', fgts: 'FGTS', irrf: 'IRRF', horas_extras: 'horas extras' }[medida];
+  const filtro = it.entidades.filtro;
+  let posicoes: Posicao[];
+  let fora = 0;
+  let acoes: Resposta['acoes'] = [];
+  if (porPendencia) {
+    posicoes = ctx.folha(comp)
+      .map((t) => ({ posicao: 0, trabalhador: { nome: typeof t.nome.v === 'string' ? t.nome.v : null, cpf: t.cpf }, valor: t.pendencias.filter((x) => x.nivel !== 'info').length }))
+      .sort((a, b) => (menor ? a.valor - b.valor : b.valor - a.valor))
+      .map((x, i) => ({ ...x, posicao: i + 1 }));
+  } else {
+    const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'ranking_folha', { competencia: comp, criterio: medida, ordem: menor ? 'menores' : 'maiores', limite: 100 }, comp);
+    const dados = tool?.dados as { posicoes: Posicao[]; semDados: { total: number } } | undefined;
+    posicoes = dados?.posicoes ?? [];
+    fora = dados?.semDados.total ?? 0;
+    acoes = tool?.acoes ?? [];
+  }
+  if (filtro) posicoes = posicoes.filter((x) => (filtro.op === '>' ? x.valor > filtro.valor : x.valor < filtro.valor));
   const fmtV = (v: number) => (porPendencia ? String(v) : brl(v));
-  const empatados = com.filter((x) => x.v === com[0]?.v);
-  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'ranking_folha', { competencia: comp, criterio: medida, limite: it.entidades.limite }, comp);
-  return {
-    conclusao: !com.length
+  const nome = (x: Posicao) => nomeDe(x.trabalhador.nome, x.trabalhador.cpf);
+  const primeiros = posicoes.filter((x) => x.valor === posicoes[0]?.valor);
+  const corte = filtro ? `${filtro.op === '>' ? 'mais' : 'menos'} de ${brl(filtro.valor)}` : '';
+  const conclusao = filtro
+    ? posicoes.length
+      ? `${pl(posicoes.length, 'trabalhador tem', 'trabalhadores têm')} ${corte} de ${rotulo} em ${compBr(comp)}: ${posicoes.slice(0, 5).map((x) => `${nome(x)} (${brl(x.valor)})`).join(', ')}${posicoes.length > 5 ? ' e outros' : ''}.`
+      : `Ninguém tem ${corte} de ${rotulo} em ${compBr(comp)}.`
+    : !posicoes.length
       ? `Não há valores de ${rotulo} em ${compBr(comp)} [AUSENTE].`
-      : `${empatados.length > 1 ? empatados.map((x) => nomeDe(x.t.nome.v, x.t.cpf)).join(' e ') : nomeDe(com[0].t.nome.v, com[0].t.cpf)} ${empatados.length > 1 ? 'têm' : 'tem'} ${menor ? 'o menor valor' : 'o maior valor'} de ${rotulo} em ${compBr(comp)}: ${fmtV(com[0].v)}${porPendencia ? '' : ' [CALC]'}.`,
-    linhas: fora ? [`${fora} trabalhador(es) sem valor de ${rotulo} nos arquivos ficaram fora da ordem.`] : undefined,
-    tabela: { colunas: ['Posição', 'Trabalhador', rotulo], linhas: mostrar.map((x, i) => [`${i + 1}º`, nomeDe(x.t.nome.v, x.t.cpf), fmtV(x.v)]) },
-    acoes: [{ rotulo: 'Ver trabalhadores', rota: '#/trabalhadores' }, ...(tool?.acoes ?? [])],
-    ferramentas: [tool ? 'ranking_folha' : 'consultar_folha_competencia'],
+      : `${primeiros.map(nome).join(' e ')} ${primeiros.length > 1 ? 'têm' : 'tem'} ${menor ? 'o menor valor' : 'o maior valor'} de ${rotulo} em ${compBr(comp)}: ${fmtV(posicoes[0].valor)}${porPendencia ? '' : ' [CALC]'}.`;
+  return {
+    conclusao,
+    linhas: fora ? [`${pl(fora, 'trabalhador ficou fora', 'trabalhadores ficaram fora')} da ordem por falta de dado de ${rotulo}.`] : undefined,
+    tabela: { colunas: ['Posição', 'Trabalhador', rotulo.charAt(0).toUpperCase() + rotulo.slice(1)], linhas: posicoes.slice(0, it.entidades.limite ?? 12).map((x) => [`${x.posicao}º`, nome(x), fmtV(x.valor)]) },
+    acoes: [{ rotulo: 'Ver trabalhadores', rota: '#/trabalhadores' }, ...acoes],
+    ferramentas: [porPendencia ? 'listar_pendencias_divergencias' : 'ranking_folha'],
     sugestoes: [menor ? 'E quem ganha mais?' : 'E quem ganha menos?', `Total da folha de ${compBr(comp)}`],
   };
 }
 
-export async function movimentacao(ctx: Contexto, it: Interpretacao): Promise<Resposta> {
-  const tipo = it.entidades.movimento;
-  const periodos = it.entidades.competencias;
-  const noPeriodo = (ini: string, fim = ini) => !periodos.length || periodos.some((c) => ini.slice(0, c.length) <= c && (fim || '9999').slice(0, c.length) >= c);
-  const nome = new Map(ctx.pessoas().map((p) => [p.cpf, nomeDe(p.nome, p.cpf)]));
-  const soUm = it.entidades.trabalhador?.cpf;
-  const linhas: Array<{ data: string; l: string[] }> = [];
-  const juntar = (cpf: string, mov: string, data: string, detalhe: string) =>
-    linhas.push({ data, l: [nome.get(cpf) ?? nomeDe(undefined, cpf), mov, data ? dtBr(data) : '[AUSENTE]', detalhe] });
-
-  if (!tipo || tipo === 'admitidos') {
-    for (const v of vinculos(ctx.d)) {
-      // sem competência pedida, a lista de admitidos é a de todo o histórico
-      if (v.dtInicio && noPeriodo(v.dtInicio)) juntar(v.cpf, 'Admissão', v.dtInicio, `${v.origem}, matrícula ${v.matricula ?? '[AUSENTE]'}`);
+export function rankingRubricas(ctx: Contexto, it: Interpretacao, comp: string): Resposta {
+  const soDescontos = /\bdescont/.test(it.texto);
+  const mapa = new Map<string, { codigo: string; nome: string; tipo?: string; total: number; pessoas: Set<string> }>();
+  let semValor = 0;
+  for (const t of ctx.folha(comp)) {
+    for (const i of t.dms.flatMap((d) => d.itens)) {
+      if (i.rub.tp === '3' || i.rub.tp === '4' || (soDescontos && i.rub.tp !== '2')) continue;
+      if (i.vNum == null) { semValor++; continue; }
+      const r = mapa.get(i.codRubr) ?? { codigo: i.codRubr, nome: typeof i.rub.dsc.v === 'string' ? i.rub.dsc.v : `Rubrica ${i.codRubr}`, tipo: i.rub.tp, total: 0, pessoas: new Set<string>() };
+      r.total += centavos(i.vNum);
+      r.pessoas.add(t.cpf);
+      mapa.set(i.codRubr, r);
     }
   }
-  if (!tipo || tipo === 'desligados') {
-    for (const ev of [...ctx.d.todos('S-2299'), ...ctx.d.todos('S-2399')]) {
-      const motivo = txt(ev.raiz, 'infoDeslig/mtvDeslig') ?? '';
-      if (ev.cpf && ev.dataRef && noPeriodo(ev.dataRef)) juntar(ev.cpf, 'Desligamento', ev.dataRef, MTV_DESLIG[motivo] ?? (motivo ? `motivo ${motivo}` : ev.tipo));
-    }
-  }
-  if (!tipo || tipo === 'ferias' || tipo === 'afastados') {
-    for (const p of ctx.pessoas()) {
-      for (const a of afastamentos(ctx.d, p.cpf)) {
-        const ferias = a.codMot === '15';
-        if (tipo === 'ferias' && !ferias) continue;
-        if (a.ini && noPeriodo(a.ini, a.fim ?? '')) juntar(p.cpf, ferias ? 'Férias' : 'Afastamento', a.ini, `${descricaoAfastamento(a.codMot)}, ${a.fim ? `até ${dtBr(a.fim)}` : 'sem término informado'}`);
-      }
-    }
-  }
-  const filtradas = linhas.filter((x) => !soUm || x.l[0] === nome.get(soUm)).sort((a, b) => b.data.localeCompare(a.data));
-  const rotulo = tipo ? { admitidos: 'admissão', desligados: 'desligamento', ferias: 'férias', afastados: 'afastamento' }[tipo] : 'movimentação';
-  const quando = periodos.length ? `em ${periodos.map(compBr).join(', ')}` : 'em todo o período importado';
-  const comp = periodos[0];
-  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'listar_movimentacao', { competencia: comp, tipo }, comp);
+  const lista = [...mapa.values()].sort((a, b) => b.total - a.total);
+  const tipo = (tp?: string) => (tp === '1' ? 'Provento' : tp === '2' ? 'Desconto' : '[AUSENTE]');
+  const maior = lista[0];
   return {
-    conclusao: filtradas.length
-      ? `${filtradas.length} registro(s) de ${rotulo} ${quando}: ${filtradas.slice(0, 3).map((x) => `${x.l[0]} (${x.l[2]})`).join(', ')}${filtradas.length > 3 ? ' e outros' : ''}.`
-      : `Não há ${rotulo} ${quando} nos arquivos importados.`,
-    tabela: { colunas: ['Trabalhador', 'Movimento', 'Data', 'Detalhe'], linhas: filtradas.map((x) => x.l) },
-    fazer: tipo === 'desligados' && filtradas.length ? ['Confira o prazo de pagamento da rescisão no espelho de guias.'] : undefined,
-    acoes: [{ rotulo: 'Admissões e desligamentos', rota: '#/relatorios/admissoes_desligamentos' }, ...(tool?.acoes ?? [])],
-    ferramentas: [tool ? 'listar_movimentacao' : 'consultar_trabalhador'],
-    sugestoes: tipo === 'desligados' ? ['Mostre a rescisão', 'Quem foi admitido?', 'Quais guias vencem este mês?'] : ['Quem foi desligado?', 'Quem está de férias?'],
+    conclusao: maior
+      ? `${maior.nome} é ${soDescontos ? 'o maior desconto' : 'a rubrica de maior valor'} em ${compBr(comp)}: ${brl(maior.total / 100)} [CALC], em ${pl(maior.pessoas.size, 'trabalhador', 'trabalhadores')}.`
+      : `Não há ${soDescontos ? 'descontos' : 'rubricas com valor'} em ${compBr(comp)} [AUSENTE].`,
+    linhas: semValor ? [`${pl(semValor, 'lançamento sem valor ficou', 'lançamentos sem valor ficaram')} fora da soma.`] : undefined,
+    tabela: { titulo: lista.length ? (soDescontos ? 'Descontos por valor' : 'Rubricas por valor') : undefined, colunas: ['Rubrica', 'Tipo', 'Total [CALC]', 'Trabalhadores'], linhas: lista.map((r) => [`${r.codigo} ${r.nome}`, tipo(r.tipo), brl(r.total / 100), String(r.pessoas.size)]) },
+    acoes: [{ rotulo: 'Rubricas na competência', rota: '#/relatorios/rubricas_competencia' }],
+    ferramentas: ['consultar_folha_competencia'],
+    sugestoes: ['Audite as rubricas', 'Quem ganha mais?'],
   };
 }
 
+interface Movimento {
+  trabalhador: { nome: string | null; cpf: string };
+  data?: string;
+  inicio?: string | null;
+  fim?: string | null;
+  motivo?: string | { codigo: string | null; descricao: string | null };
+  evento?: string;
+  cargo?: { valor: string | null };
+  prazoPagamento?: { data: string | null; motivo?: string } | string;
+  pagamento?: { dataPagamento: { valor: string | null } | null; valorPago?: { valor: number | null } };
+  salarioAnterior?: { valor: number | null };
+  salarioNovo?: { valor: number | null };
+}
+
+type Lista = { total: number; itens: Movimento[] };
+type Movimentacao = Record<'admissoes' | 'desligamentos' | 'ferias' | 'afastamentos' | 'alteracoesSalariais', Lista>;
+
+async function movimentos(ctx: Contexto, periodos: string[]) {
+  const mensais = ctx.competencias.filter((c) => c.length === 7).sort();
+  const ordenados = [...periodos].sort();
+  // sem competência pedida, vale todo o histórico (admissões anteriores à primeira folha também)
+  const perIni = ordenados[0] ?? '1990-01';
+  const perFim = ordenados.at(-1) ?? mensais.at(-1);
+  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'listar_movimentacao', { perIni, perFim }, perFim);
+  return { dados: tool?.dados as Movimentacao | undefined, acoes: tool?.acoes ?? [] };
+}
+
+const quemE = (m: Movimento) => nomeDe(m.trabalhador.nome, m.trabalhador.cpf);
+const motivoDe = (m: Movimento) => (typeof m.motivo === 'string' ? m.motivo : (m.motivo?.descricao ?? (m.motivo?.codigo ? `motivo ${m.motivo.codigo}` : 'motivo não informado')));
+
+export async function movimentacao(ctx: Contexto, it: Interpretacao): Promise<Resposta> {
+  const tipo = it.entidades.movimento;
+  const periodos = it.entidades.competencias;
+  const { dados, acoes } = await movimentos(ctx, periodos);
+  const soUm = it.entidades.trabalhador?.cpf;
+  const linhas: Array<{ data: string; cpf: string; l: string[] }> = [];
+  const juntar = (itens: Movimento[] | undefined, mov: string, detalhe: (m: Movimento) => string) => {
+    for (const m of itens ?? []) {
+      const data = m.data ?? m.inicio ?? '';
+      linhas.push({ data, cpf: m.trabalhador.cpf, l: [quemE(m), mov, data ? dtBr(data) : '[AUSENTE]', detalhe(m)] });
+    }
+  };
+  if (!tipo || tipo === 'admitidos') juntar(dados?.admissoes.itens, 'Admissão', (m) => `${m.evento}${m.cargo?.valor ? `, ${m.cargo.valor}` : ''}`);
+  if (!tipo || tipo === 'desligados') juntar(dados?.desligamentos.itens, 'Desligamento', motivoDe);
+  const periodo = (m: Movimento) => `${motivoDe(m)}, ${m.fim ? `até ${dtBr(m.fim)}` : 'sem término informado'}`;
+  if (!tipo || tipo === 'ferias') juntar(dados?.ferias.itens, 'Férias', periodo);
+  if (!tipo || tipo === 'afastados' || tipo === 'ferias') juntar(tipo === 'ferias' ? [] : dados?.afastamentos.itens, 'Afastamento', periodo);
+  if (!tipo) juntar(dados?.alteracoesSalariais.itens, 'Alteração salarial', (m) => `de ${brl(m.salarioAnterior?.valor)} para ${brl(m.salarioNovo?.valor)}`);
+
+  const filtradas = linhas.filter((x) => !soUm || x.cpf === soUm).sort((a, b) => b.data.localeCompare(a.data));
+  const rotulo = tipo ? { admitidos: 'admissão', desligados: 'desligamento', ferias: 'férias', afastados: 'afastamento' }[tipo] : 'movimentação';
+  const quando = periodos.length ? `em ${periodos.map(compBr).join(', ')}` : 'em todo o período importado';
+  return {
+    conclusao: !dados
+      ? 'Não consegui listar a movimentação. Confira a tela de relatórios.'
+      : filtradas.length
+        ? `${pl(filtradas.length, 'registro', 'registros')} de ${rotulo} ${quando}: ${filtradas.slice(0, 3).map((x) => `${x.l[0]} (${x.l[2]})`).join(', ')}${filtradas.length > 3 ? ' e outros' : ''}.`
+        : `Não há ${rotulo} ${quando} nos arquivos importados.`,
+    tabela: { colunas: ['Trabalhador', 'Movimento', 'Data', 'Detalhe'], linhas: filtradas.map((x) => x.l) },
+    acoes: [{ rotulo: 'Admissões e desligamentos', rota: '#/relatorios/admissoes_desligamentos' }, ...acoes],
+    ferramentas: ['listar_movimentacao'],
+    sugestoes: tipo === 'desligados' ? ['Até quando pago a rescisão?', 'Quem foi admitido?'] : ['Quem foi desligado?', 'Quem está de férias?'],
+  };
+}
+
+export async function prazoRescisao(ctx: Contexto, it: Interpretacao): Promise<Resposta> {
+  const { dados } = await movimentos(ctx, it.entidades.competencias);
+  const soUm = it.entidades.trabalhador?.cpf;
+  const itens = (dados?.desligamentos.itens ?? []).filter((m) => !soUm || m.trabalhador.cpf === soUm).sort((a, b) => b.data!.localeCompare(a.data!));
+  const prazo = (m: Movimento) => (typeof m.prazoPagamento === 'object' ? m.prazoPagamento.data : (m.prazoPagamento ?? null));
+  const pago = (m: Movimento) => m.pagamento?.dataPagamento?.valor ?? null;
+  const situacao = (m: Movimento) => {
+    const p = prazo(m);
+    const d = pago(m);
+    if (d) return p && d > p ? `paga em ${dtBr(d)}, depois do prazo` : `paga em ${dtBr(d)}`;
+    return p && p < ctx.hoje ? 'prazo passou e não há pagamento importado' : 'sem pagamento importado';
+  };
+  const frase = (m: Movimento) =>
+    prazo(m) ? `a rescisão de ${quemE(m)} deve ser paga até ${dtBr(prazo(m))} (${situacao(m)})` : `${quemE(m)}: sem prazo definido por não ter vínculo de emprego`;
+  const lista = itens.slice(0, 3).map(frase).join('; ');
+  return {
+    conclusao: itens.length
+      ? `${lista.charAt(0).toUpperCase()}${lista.slice(1)}.`
+      : `Não há desligamento ${it.entidades.competencias.length ? `em ${it.entidades.competencias.map(compBr).join(', ')}` : 'nos arquivos importados'}; sem isso não há data-limite a informar.`,
+    tabela: {
+      colunas: ['Trabalhador', 'Desligamento', 'Pagar até', 'Situação'],
+      linhas: itens.length > 1 ? itens.map((m) => [quemE(m), dtBr(m.data), prazo(m) ? dtBr(prazo(m)) : '[AUSENTE]', situacao(m)]) : [],
+    },
+    linhas: itens.length ? ['Regra: até dez dias do término do contrato (CLT, art. 477, parágrafo 6º).'] : undefined,
+    fazer: itens.length ? ['A data não considera fim de semana nem feriado: confirme o dia útil antes de programar o pagamento.'] : undefined,
+    acoes: [{ rotulo: 'Ver espelho de guias', rota: '#/automacao/guias' }, ...(itens[0] ? [{ rotulo: 'Abrir trabalhador', rota: `#/trabalhadores/${itens[0].trabalhador.cpf}` }] : [])],
+    ferramentas: ['listar_movimentacao'],
+    sugestoes: ['Mostre a rescisão', 'Quais guias vencem este mês?'],
+  };
+}
+
+interface RubricaAchada {
+  encontrado: boolean;
+  motivo?: string;
+  rubrica?: {
+    codigo: string;
+    descricao: { valor: string | null };
+    tipo: string | null;
+    natureza: { codigo: string; descricao: string | null } | null;
+    incidencias: Record<'inss' | 'irrf' | 'fgts', { codigo: string; descricao: string | null } | null>;
+    cadastro: { evento: string | null; motivo?: string };
+  };
+  rubricas?: Array<{ codigo: string; descricao: string | null }>;
+  competencia: string;
+  total?: { valor: number | null };
+  trabalhadores?: Array<{ nome: string | null; cpf: string; valor: number | null; selo: string }>;
+}
+
 export async function consultaRubrica(ctx: Contexto, it: Interpretacao, comp: string): Promise<Resposta> {
-  const r = it.entidades.rubrica;
-  if (!r) {
-    const todas = ctx.rubricas().sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR', { numeric: true }));
+  const citada = it.entidades.rubrica?.codigo ?? it.entidades.termoRubrica;
+  const listagem = () => ctx.rubricas().sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR', { numeric: true }));
+  if (!citada) {
+    const todas = listagem();
     return {
-      conclusao: `Há ${todas.length} rubricas na base. Diga o código ou o nome para ver incidências e valores.`,
+      conclusao: `Há ${pl(todas.length, 'rubrica', 'rubricas')} na base. Diga o código ou o nome para ver incidências e valores.`,
       tabela: { colunas: ['Código', 'Descrição'], linhas: todas.map((x) => [x.codigo, x.descricao ?? '[AUSENTE]']) },
       acoes: [{ rotulo: 'Rubricas na competência', rota: '#/relatorios/rubricas_competencia' }],
-      ferramentas: ['auditar_rubricas_s1010'],
-      sugestoes: ['Audite as rubricas', `Rubrica ${todas[0]?.codigo ?? '1000'}`],
+      ferramentas: ['consultar_rubrica'],
+      sugestoes: ['Audite as rubricas', 'Qual rubrica pesa mais?'],
     };
   }
-  const comps = it.entidades.competencias.length ? it.entidades.competencias : [comp];
-  const linhas: string[][] = [];
-  const valores: Array<number | null> = [];
-  let inc: ReturnType<typeof rubrica> | undefined;
-  for (const c of [...comps].sort()) {
-    for (const t of ctx.folha(c)) {
-      for (const i of t.dms.flatMap((d) => d.itens)) {
-        if (i.codRubr !== r.codigo) continue;
-        inc = i.rub;
-        valores.push(i.vNum);
-        linhas.push([nomeDe(t.nome.v, t.cpf), compBr(c), valor(i.valor)]);
-      }
-    }
-  }
-  inc ??= rubrica(ctx.d, r.codigo, 'TAB01', comp);
-  const s = somaPresentes(valores);
-  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'consultar_rubrica', { competencia: comps[0], codigo: r.codigo, codRubr: r.codigo, rubrica: r.codigo, busca: r.codigo }, comps[0]);
-  const existe = !!r.descricao || linhas.length > 0 || inc.encontrada;
-  return {
-    conclusao: !existe
-      ? `Não encontrei a rubrica ${r.codigo} na base [AUSENTE].`
-      : `Rubrica ${r.codigo} (${r.descricao ?? str(inc.dsc) ?? 'sem descrição'}): ${linhas.length ? `${brl(s.valor)} [CALC] em ${linhas.length} lançamento(s) em ${comps.map(compBr).join(', ')}` : `sem lançamento em ${comps.map(compBr).join(', ')}`}.`,
-    linhas: existe && inc.encontrada ? [
-      `Tipo: ${inc.tp ? descrever(TP_RUBR, inc.tp) : '[AUSENTE]'}`,
-      `Incidência INSS: ${inc.cp ? descrever(INC_CP, inc.cp) : '[AUSENTE]'}`,
-      `Incidência IRRF: ${inc.ir ? descrever(INC_IRRF, inc.ir) : '[AUSENTE]'}`,
-      `Incidência FGTS: ${inc.fgts ? descrever(INC_FGTS, inc.fgts) : '[AUSENTE]'}`,
-    ] : undefined,
-    tabela: { colunas: ['Trabalhador', 'Competência', 'Valor'], linhas },
+  const alvo = it.entidades.competencias[0] ?? comp;
+  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'consultar_rubrica', { competencia: alvo, busca: citada }, alvo);
+  const d = tool?.dados as RubricaAchada | undefined;
+  const comuns = {
     acoes: [{ rotulo: 'Rubricas na competência', rota: '#/relatorios/rubricas_competencia' }, ...(tool?.acoes ?? [])],
-    ferramentas: [tool ? 'consultar_rubrica' : 'consultar_folha_competencia'],
-    sugestoes: ['Audite as rubricas', 'Resumo da folha'],
+    ferramentas: ['consultar_rubrica'],
+    sugestoes: ['Audite as rubricas', 'Qual rubrica pesa mais?'],
+  };
+  if (!d?.encontrado) {
+    return {
+      ...comuns,
+      conclusao: `Não existe rubrica "${citada}" nesta empresa: nem no cadastro (S-1010), nem na folha importada.`,
+      tabela: { titulo: 'Rubricas que existem', colunas: ['Código', 'Descrição'], linhas: listagem().map((x) => [x.codigo, x.descricao ?? '[AUSENTE]']) },
+    };
+  }
+  if (!d.rubrica) {
+    return {
+      ...comuns,
+      conclusao: `Há ${d.rubricas?.length ?? 0} rubricas que combinam com "${citada}". Qual código?`,
+      tabela: { titulo: 'Rubricas encontradas', colunas: ['Código', 'Descrição'], linhas: (d.rubricas ?? []).map((x) => [x.codigo, x.descricao ?? '[AUSENTE]']) },
+    };
+  }
+  const r = d.rubrica;
+  const inc = (x: { codigo: string; descricao: string | null } | null) => (x ? `${x.codigo}${x.descricao ? ` - ${x.descricao}` : ''}` : '[AUSENTE]');
+  const alertas = auditarRubricasS1010(ctx.arm, ctx.empresa).alertas.filter((a) => a.codRubr === r.codigo);
+  const pergunta = /\bcert|\bcorret|\berrad/.test(it.texto);
+  const nome = r.descricao.valor ?? 'sem descrição';
+  const lancamentos = d.trabalhadores?.length
+    ? `${brl(d.total?.valor)} [CALC] para ${pl(d.trabalhadores.length, 'trabalhador', 'trabalhadores')} em ${compBr(d.competencia)}`
+    : `sem lançamento em ${compBr(d.competencia)}`;
+  return {
+    ...comuns,
+    conclusao: pergunta
+      ? alertas.length
+        ? `A rubrica ${r.codigo} (${nome}) tem ${pl(alertas.length, 'apontamento', 'apontamentos')} na auditoria.`
+        : r.cadastro.evento
+          ? `A rubrica ${r.codigo} (${nome}) não tem apontamento nas regras que o sistema confere; veja as incidências abaixo.`
+          : `Não dá para conferir a rubrica ${r.codigo} (${nome}): ${r.cadastro.motivo}.`
+      : `Rubrica ${r.codigo} (${nome}): ${lancamentos}.`,
+    linhas: [
+      ...alertas.map((a) => a.motivo),
+      ...(pergunta ? [`Valores: ${lancamentos}`] : []),
+      `Tipo: ${r.tipo ?? '[AUSENTE]'}`,
+      `Natureza: ${r.natureza ? inc(r.natureza) : '[AUSENTE]'}`,
+      `Incidência INSS: ${inc(r.incidencias.inss)}`,
+      `Incidência IRRF: ${inc(r.incidencias.irrf)}`,
+      `Incidência FGTS: ${inc(r.incidencias.fgts)}`,
+    ],
+    tabela: { colunas: ['Trabalhador', 'Valor'], linhas: (d.trabalhadores ?? []).map((x) => [nomeDe(x.nome, x.cpf), x.valor == null ? '[AUSENTE]' : `${brl(x.valor)} [${x.selo}]`]) },
   };
 }
 
@@ -265,7 +415,7 @@ export function consignado(ctx: Contexto, it: Interpretacao, comp: string): Resp
   if (rubricas.length === 1) return consultaRubrica(ctx, { ...it, entidades: { ...it.entidades, rubrica: rubricas[0] } }, comp);
   return {
     conclusao: rubricas.length
-      ? `Há ${rubricas.length} rubricas com nome de consignado ou empréstimo.`
+      ? `Há ${pl(rubricas.length, 'rubrica', 'rubricas')} com nome de consignado ou empréstimo.`
       : 'Não há rubrica com nome de consignado ou empréstimo nos arquivos importados [AUSENTE].',
     linhas: rubricas.map((r) => `${r.codigo}: ${r.descricao}`),
     fazer: ['Se há desconto de consignado, importe o S-1010 e os S-1200 que o contêm.'],

@@ -48,7 +48,7 @@ export const COMUNS = new Set([
   'algum', 'alguma', 'nenhum', 'nenhuma', 'outro', 'outra', 'novo', 'nova', 'governo', 'esocial', 'portal', 'sistema', 'envio', 'enviar', 'retificar', 'excluir',
   'bate', 'batendo', 'sai', 'saiu', 'entrou', 'sairam', 'entraram', 'aconteceu', 'estranho', 'resolver', 'corrigir', 'arrumar', 'serve', 'significa', 'quer', 'dizer',
   'saude', 'raio', 'nota', 'prova', 'real', 'inss', 'fgts', 'irrf', 'darf', 'dctfweb', 'gfd', 'recibo', 'recibos', 'excel', 'pdf', 'whatsapp', 'email', 'contador',
-  'aumentou', 'diminuiu', 'subiu', 'caiu', 'julgar', 'conta', 'contra', 'cheque', 'holerites', 'decimo', 'terceiro', 'metade', 'soma', 'media', 'salarios', 'cargo',
+  'diferente', 'diferentes', 'aumentou', 'diminuiu', 'subiu', 'caiu', 'julgar', 'paguei', 'igual', 'conta', 'contra', 'cheque', 'holerites', 'decimo', 'terceiro', 'metade', 'soma', 'media', 'salarios', 'cargo',
 ]);
 
 const VOCAB = new Set([...DOMINIO, ...COMUNS, ...MESES_CURTOS]);
@@ -104,6 +104,11 @@ const SINONIMOS: Array<[RegExp, string]> = [
   [/\b(previdencia social|previdencia)\b/g, 'inss'],
   [/\bfundo de garantia\b/g, 'fgts'],
   [/\b(encargos|impostos|tributos)\b/g, 'encargos'],
+  // jeitos de falar de desconto, pagamento que não entrou, governo e gente que chegou
+  [/\b(abateu|abateram|abatido|abatimentos?|retiveram|reteve|descontaram|descontou)\b/g, 'desconto'],
+  [/\bnao (caiu|entrou na conta)\b/g, 'nao foi pago'],
+  [/\breceita( federal)?\b/g, 'governo'],
+  [/\b((funcionari[oa]|trabalhador|empregad[oa])(es|s)? nov[oa]s?|nov[oa]s? (funcionari[oa]|trabalhador|empregad[oa])(es|s)?)\b/g, 'admissao'],
   [/\b(gente|pessoa|pessoas|pessoal|alguem) nov[oa]s?\b/g, 'admissao'],
   [/\b(funcionari[oa]s?|empregad[oa]s?|colaborador(es|a|as)?)\b/g, 'trabalhador'],
   [/\bpq\b/g, 'por que'],

@@ -1,10 +1,10 @@
 /** Conhecimento do eSocial, saudação, ajuda, diagnóstico e perguntas não entendidas. */
 import { EVENTOS } from '../../esocial/catalogo.js';
 import { definicoes } from '../../relatorios/registro.js';
-import { buscarConhecimento } from '../conhecimento-esocial.js';
+import { buscarConhecimento, moduloConhecimento, type VerbeteEsocial } from '../conhecimento-esocial.js';
 import { compBr, type Contexto } from './contexto.js';
 import type { Intencao, Interpretacao } from './intencoes.js';
-import type { Resposta } from './resposta.js';
+import { chamarFerramenta, pl, type Resposta } from './resposta.js';
 
 export const EXEMPLOS: Partial<Record<Intencao, string>> = {
   resumo: 'Resumo da folha',
@@ -25,28 +25,63 @@ export const EXEMPLOS: Partial<Record<Intencao, string>> = {
   diagnostico: 'Diagnóstico da base',
   lista_trabalhadores: 'Quais trabalhadores existem?',
   pagamentos: 'Quem não recebeu?',
+  ranking_rubricas: 'Qual rubrica pesa mais?',
+  prazo_rescisao: 'Até quando pago a rescisão?',
+  confianca: 'Posso confiar nesses números?',
+  envios: 'O que subiu para o eSocial nos últimos 30 dias?',
+  faltam_importar: 'Quais eventos faltam importar?',
+  demonstrativo: 'Holerite de um trabalhador',
+  valor_trabalhador: 'Quanto um trabalhador ganhou?',
 };
 
 const GRUPOS: Record<string, string> = {
   tabela: 'evento de tabela', nao_periodico: 'evento não periódico', periodico: 'evento periódico', totalizador: 'totalizador devolvido pelo eSocial', exclusao: 'evento de exclusão', outro: 'evento',
 };
 
-export function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: string): Resposta {
+/** Tira o enunciado da pergunta, que confunde a busca ("qual a diferença entre..."). */
+const termosDeBusca = (p: string) =>
+  p.replace(/\b(qual (é |e )?a diferen[çc]a entre|o que (é|e|são|sao|significa)|para que serve|me expli(ca|que)|como funciona|qual (é|e)? ?[oa]?)\b/gi, ' ').replace(/[?]/g, ' ').trim() || p;
+
+/** Perguntas práticas ditas sem o vocabulário do verbete. */
+const REESCRITAS: Array<[RegExp, string]> = [
+  [/\b(errei|enviad\w+ errad\w+|enviei errad\w+|mandei errad\w+|arrumo|conserto|corrijo)\b/, 'retificar ou excluir evento enviado errado'],
+  [/\bordem\b|\bsequencia\b|\b(transmito|envio|mando|sobe|subo)\b.*\b(antes|primeiro)\b/, 'ordem de envio dos eventos'],
+];
+
+export async function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: string): Promise<Resposta> {
   const codigo = it.entidades.evento;
-  const achados = buscarConhecimento(codigo ? `${codigo} ${pergunta}` : pergunta, 4);
-  // com código na pergunta, um verbete de outro evento confundiria
-  const doCodigo = codigo ? achados.filter((v) => `${v.titulo} ${v.palavras.join(' ')}`.toUpperCase().includes(codigo)) : achados;
-  const [melhor, ...resto] = doCodigo;
   const comuns = {
     ferramentas: ['consultar_conhecimento_esocial'],
     acoes: [{ rotulo: 'Ver eventos importados', rota: '#/eventos' }],
     sugestoes: codigo === 'S-1299' ? ['Por que a folha não fecha?', 'O que é o evento S-1298?'] : ['Por que a folha não fecha?', 'O que é o evento S-1299?'],
   };
+  const rejeicao = !codigo && /\brejei|\berro\b|\bms ?\d|\bcdresposta\b|\bcodigo de erro\b|\bmensagem\b/.test(it.texto);
+  if (rejeicao) {
+    const numero = it.texto.match(/\b(?:ms)? ?(\d{2,4})\b/)?.[1];
+    const tool = await chamarFerramenta(ctx, moduloConhecimento, 'explicar_rejeicao_esocial', { codigo: numero, mensagem: pergunta });
+    const d = tool?.dados as { encontrados: VerbeteEsocial[]; fontes?: Array<{ titulo: string; url: string }> } | undefined;
+    const v = d?.encontrados[0];
+    const sobre = { ...comuns, ferramentas: ['explicar_rejeicao_esocial'] };
+    if (v) {
+      return { ...sobre, conclusao: `${v.titulo}: ${v.resumo}`, linhas: [...v.detalhes.slice(0, 5), ...v.fontes.slice(0, 2).map((f) => `Fonte: ${f.titulo} ${f.url}`)], fazer: v.comoAgir?.slice(0, 4) };
+    }
+    return {
+      ...sobre,
+      conclusao: `${numero ? `A rejeição ${numero}` : 'Essa rejeição'} não está na base local, e não vou presumir a causa.`,
+      linhas: (d?.fontes ?? []).map((f) => `Onde conferir: ${f.titulo} ${f.url}`),
+      fazer: ['Cole aqui o texto completo do retorno do eSocial, sem CPF nem nomes, ou procure o número no documento de mensagens do sistema.'],
+    };
+  }
+  const busca = REESCRITAS.find(([re]) => re.test(it.texto))?.[1] ?? termosDeBusca(pergunta);
+  const achados = buscarConhecimento(codigo ? `${codigo} ${busca}` : busca, 5);
+  // com código na pergunta, um verbete de outro evento confundiria; rejeição só quando se pergunta por uma
+  const validos = achados.filter((v) => v.categoria !== 'rejeicao' && (!codigo || `${v.titulo} ${v.palavras.join(' ')}`.toUpperCase().includes(codigo)));
+  const [melhor, ...resto] = validos;
   const evento = codigo ? Object.values(EVENTOS).find((e) => e.codigo === codigo) : undefined;
   const naBase = evento
     ? (ctx.arm.db.prepare("SELECT count(*) n FROM eventos WHERE emp_chave = ? AND tipo = ? AND situacao = 'ativo'").get(ctx.empresa, codigo) as { n: number }).n
     : 0;
-  const linhaBase = evento ? [`Nesta base há ${naBase} evento(s) ${codigo} ativo(s).`] : [];
+  const linhaBase = evento ? [`Nesta base há ${pl(naBase, `evento ${codigo} ativo`, `eventos ${codigo} ativos`)}.`] : [];
   if (melhor) {
     return {
       ...comuns,
@@ -59,10 +94,7 @@ export function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: string)
     return {
       ...comuns,
       conclusao: `${codigo} é o evento "${evento.nome}" (${GRUPOS[evento.grupo]}).`,
-      linhas: [
-        ...linhaBase,
-        ...(codigo === 'S-1298' || codigo === 'S-1299' ? ['Aqui, a competência aparece como fechada ou reaberta conforme o mais recente entre S-1299 e S-1298 importados.'] : []),
-      ],
+      linhas: linhaBase,
       fazer: ['Para regra de prazo ou de rejeição, confira o Manual de Orientação do eSocial no gov.br.'],
     };
   }
@@ -71,7 +103,17 @@ export function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: string)
     conclusao: codigo
       ? `Não conheço o código ${codigo} entre os eventos do eSocial que o sistema cataloga.`
       : 'Não tenho um verbete sobre isso na base local e prefiro não afirmar uma regra sem fonte.',
-    fazer: ['Consulte o Manual de Orientação do eSocial no gov.br.', 'Se é uma rejeição, informe o código e a mensagem exatos do retorno.'],
+    fazer: ['Consulte o Manual de Orientação do eSocial no gov.br.'],
+  };
+}
+
+export function foraDoAssunto(): Resposta {
+  return {
+    conclusao: 'Só trato da folha de pagamento e do eSocial desta empresa; sobre isso não sei responder.',
+    linhas: ['Posso mostrar a folha, os trabalhadores, as guias, as pendências ou explicar um evento do eSocial.'],
+    acoes: [{ rotulo: 'Ver painel', rota: '#/painel' }],
+    ferramentas: ['ajuda'],
+    sugestoes: ['Resumo da folha', 'Quais guias vencem este mês?', 'O que o copiloto sabe fazer?'],
   };
 }
 
@@ -95,7 +137,7 @@ export function naoEntendi(ctx: Contexto, it: Interpretacao, pergunta: string): 
   const entendi = [
     e.competencias.length && `competência ${e.competencias.map(compBr).join(', ')}`,
     e.tributo && `tributo ${e.tributo.toUpperCase()}`,
-    e.nomeDesconhecido && `o nome "${e.nomeDesconhecido}", que não está cadastrado`,
+    e.trabalhador && `trabalhador ${e.trabalhador.nome ?? e.trabalhador.matricula}`,
   ].filter(Boolean);
   const proximas = [...new Set([...it.alternativas, 'resumo', 'pendencias', 'nao_fecha', 'guias'] as Intencao[])]
     .map((i) => EXEMPLOS[i])
@@ -105,7 +147,7 @@ export function naoEntendi(ctx: Contexto, it: Interpretacao, pergunta: string): 
   return {
     conclusao: entendi.length
       ? `Entendi ${entendi.join(' e ')}, mas não o que você quer saber.`
-      : 'Não identifiquei um assunto da folha ou do eSocial nessa pergunta.',
+      : 'Não entendi com segurança o que você quer saber sobre a folha ou o eSocial.',
     linhas: [...proximas.map((p) => `Você quis dizer: "${p}"`), ...verbetes.map((v) => `Sobre o eSocial: ${v.titulo}`)],
     fazer: ['Para pergunta aberta, configure um modelo de inteligência artificial no Copiloto.'],
     acoes: [{ rotulo: 'Configurar modelo', rota: '#/copiloto/config' }],
