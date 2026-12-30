@@ -45,15 +45,15 @@ export interface EspelhoGuias {
   reabertaS1298: boolean;
   dctfweb: {
     disponivel: boolean;
-    totalInssS5011: number;
-    totalSeguradosS5011: number;
-    totalPatronalS5011: number;
-    totalTerceirosS5011: number;
-    totalIrrfS5012: number;
-    totalEsperadoDarf: number;
-    somaS5001: number;
+    totalInssS5011: number | null;
+    totalSeguradosS5011: number | null;
+    totalPatronalS5011: number | null;
+    totalTerceirosS5011: number | null;
+    totalIrrfS5012: number | null;
+    totalEsperadoDarf: number | null;
+    somaS5001: number | null;
     somaInssCalc: number | null;
-    somaS5002: number;
+    somaS5002: number | null;
     somaIrrfRetido: number;
     itensInss: ItemReceitaGuia[];
     itensIrrf: ItemReceitaGuia[];
@@ -61,9 +61,9 @@ export interface EspelhoGuias {
   };
   fgtsDigital: {
     disponivel: boolean;
-    totalS5013: number;
-    baseS5013: number;
-    somaS5003: number;
+    totalS5013: number | null;
+    baseS5013: number | null;
+    somaS5003: number | null;
     somaFgtsCalc: number | null;
     desligamentosComMulta: number;
     vencimento: string;
@@ -563,6 +563,7 @@ export function calcularEspelhoGuias(
     motivoProntidao = 'Competência fechada com totalizadores conferidos no escopo desta apuração.';
   }
 
+  // Sem o evento, o total é desconhecido: null, nunca zero (a tela e a IA leriam "nada a pagar").
   return {
     empresa: empChave,
     competencia: comp,
@@ -572,15 +573,15 @@ export function calcularEspelhoGuias(
     reabertaS1298,
     dctfweb: {
       disponivel: dctfwebDisponivel,
-      totalInssS5011,
-      totalSeguradosS5011,
-      totalPatronalS5011,
-      totalTerceirosS5011,
-      totalIrrfS5012,
-      totalEsperadoDarf,
-      somaS5001,
+      totalInssS5011: s5011.length ? totalInssS5011 : null,
+      totalSeguradosS5011: s5011.length ? totalSeguradosS5011 : null,
+      totalPatronalS5011: s5011.length ? totalPatronalS5011 : null,
+      totalTerceirosS5011: s5011.length ? totalTerceirosS5011 : null,
+      totalIrrfS5012: s5012.length ? totalIrrfS5012 : null,
+      totalEsperadoDarf: dctfwebDisponivel ? totalEsperadoDarf : null,
+      somaS5001: individuaisCp.length ? somaS5001 : null,
       somaInssCalc,
-      somaS5002,
+      somaS5002: individuaisIr.length ? somaS5002 : null,
       somaIrrfRetido,
       itensInss,
       itensIrrf,
@@ -588,9 +589,9 @@ export function calcularEspelhoGuias(
     },
     fgtsDigital: {
       disponivel: fgtsDisponivel,
-      totalS5013,
-      baseS5013,
-      somaS5003,
+      totalS5013: fgtsDisponivel ? totalS5013 : null,
+      baseS5013: fgtsDisponivel ? baseS5013 : null,
+      somaS5003: individuaisFgts.length ? somaS5003 : null,
       somaFgtsCalc,
       desligamentosComMulta,
       vencimento: vencs.fgtsDigital,

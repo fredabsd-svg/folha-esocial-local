@@ -447,16 +447,16 @@ export function AbaConexaoDiretaA1() {
             onClick={() => ir('automacao/empresa-nova')}
           >
             <IconeRadar size={14} />
-            <span>Central de Automação</span>
+            <span>Guias e automação</span>
           </button>
         </div>
 
-        {/* Medidor QuotaGuard A1 + Calendar Guard */}
+        {/* Cota diária de consultas do eSocial */}
         {cota && (
           <div className="medidor-box">
             <div className="medidor-topo">
               <div className="linha">
-                <strong>Cota Diária Oficial (QuotaGuard A1 · {cota.dataBrt})</strong>
+                <strong>Consultas permitidas hoje ({cota.dataBrt})</strong>
                 <Etiqueta
                   classe={
                     cota.restantes <= 0

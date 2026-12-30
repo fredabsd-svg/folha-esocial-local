@@ -35,7 +35,7 @@ import {
   rubrica,
   vinculoDe,
 } from './cadastros.js';
-import { type Dados, type EvCarregado, num, va, vc, vx } from './dados.js';
+import { type Dados, type EvCarregado, juntarMotivos, num, va, vc, vx } from './dados.js';
 
 export interface ItemRem {
   codRubr: string;
@@ -797,7 +797,7 @@ export function montarFolha(d: Dados, tab: Tabelas, per: string, indApuracao = '
       if (c.status === 'divergente') {
         pend.push({ nivel: 'alerta', categoria: 'divergencia', mensagem: `${c.titulo}: diferença de R$ ${fmt(num(c.diferenca ?? undefined))} entre o XML e o recálculo.`, cpf, competencia: per });
       } else if (c.status === 'incompleto') {
-        pend.push({ nivel: 'info', categoria: 'calculo_incompleto', mensagem: `${c.titulo}: conferência incompleta — ${(c.calculado.c?.incompleto ?? []).join('; ') || 'dados insuficientes'}.`, cpf, competencia: per });
+        pend.push({ nivel: 'info', categoria: 'calculo_incompleto', mensagem: `${c.titulo}: conferência incompleta — ${juntarMotivos(c.calculado.c?.incompleto) || 'dados insuficientes'}.`, cpf, competencia: per });
       }
     }
 

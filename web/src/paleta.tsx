@@ -195,8 +195,8 @@ export function PaletaComandos({
       {
         id: 'acao:empresa-nova',
         grupo: 'Ações rápidas',
-        titulo: 'Recebi uma Empresa Nova (Agente)',
-        subtitulo: 'Agente 6 etapas: ingestão universal, CPFs, Prova Real Δ, Espelho e Kit ZIP',
+        titulo: 'Receber empresa nova',
+        subtitulo: 'Importa os arquivos, confere e aponta o que falta',
         busca: 'recebi empresa nova agente assuncao 6 etapas drop universal regua 35 dias',
         executar: () => {
           ir('automacao/empresa-nova');
@@ -206,8 +206,8 @@ export function PaletaComandos({
       {
         id: 'acao:radar-briefing',
         grupo: 'Ações rápidas',
-        titulo: 'Radar Proativo & Briefing',
-        subtitulo: 'Briefing diário da carteira, prazos legais e feed de alertas',
+        titulo: 'Avisos e prazos',
+        subtitulo: 'Prazos legais e mudanças nas folhas da carteira',
         busca: 'radar proativo briefing diario alertas prazos carteira',
         executar: () => {
           ir('automacao/radar');
@@ -217,8 +217,8 @@ export function PaletaComandos({
       {
         id: 'acao:espelho-guias',
         grupo: 'Ações rápidas',
-        titulo: 'Espelho de Guias (DCTFWeb / FGTS)',
-        subtitulo: 'Prova Real Δ INSS/FGTS/IRRF, códigos tpCR e semáforo de prontidão',
+        titulo: 'Guias do mês',
+        subtitulo: 'DCTFWeb e FGTS Digital: valores, vencimentos e o que falta',
         busca: 'espelho guias dctfweb fgts digital prova real delta s-5011 s-5012 s-5013 darf',
         executar: () => {
           ir('automacao/guias');
