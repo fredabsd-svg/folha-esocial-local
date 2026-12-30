@@ -1,0 +1,36 @@
+/* Configurações. Somente tokens. */
+.cfg-rotulo { font-size: var(--t-pequeno); font-weight: 600; color: var(--cor-texto-2); }
+.cfg-logo { max-height: 48px; max-width: 180px; object-fit: contain; }
+.cfg-previa { padding: var(--e5); }
+.cfg-empilhado { display: flex; flex-direction: column; gap: var(--e1); }
+.cfg-direita { text-align: right; }
+.cfg-titulo { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--e3); }
+.cfg-titulo h2, .cfg-titulo h3, .cfg-titulo p { margin: 0; }
+.cfg-titulo > div { flex: 1 1 320px; min-width: 0; }
+.cfg-tabelas { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: var(--e4); align-items: start; }
+.cfg-tabela { display: flex; flex-direction: column; gap: var(--e3); min-width: 0; }
+.cfg-tabela h3, .cfg-tabela p { margin: 0; }
+.cfg-tabela .cfg-titulo h3 { flex: 1; }
+.cfg-lista { list-style: none; margin: 0; padding: 0; }
+.cfg-lista li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--e2); padding: var(--e2) 0; border-top: 1px solid var(--cor-borda-suave); font-size: var(--t-pequeno); }
+.cfg-lista .legenda { flex-basis: 100%; }
+.cfg-avancado summary { cursor: pointer; font-weight: 600; }
+.cfg-avancado[open] > * + * { margin-top: var(--e3); }
+.cfg-campos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: var(--e3); }
+.cfg-campos input, .cfg-json { width: 100%; min-width: 0; }
+.cfg-json { font-family: var(--fonte-mono); font-size: var(--t-legenda); }
+.cfg-erro { font-size: var(--t-legenda); color: var(--cor-erro-texto); }
+.cfg-titulo.cfg-perigo { flex-direction: row; margin-top: var(--e5); }
+.cfg-portal { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--e3); }
+.cfg-portal .campo { flex: 1 1 260px; min-width: 0; }
+.cfg-portal input { width: 100%; min-width: 0; }
+.cfg-privacidade { margin: 0; padding-left: var(--e5); }
+.cfg-privacidade li + li { margin-top: var(--e2); }
+.cfg-busca { min-height: 40px; max-width: 100%; }
+.cfg-detalhe { overflow-wrap: anywhere; color: var(--cor-texto-2); }
+
+@media (max-width: 640px) {
+  .cfg-empilhado { display: flex; flex-direction: column; gap: var(--e1); }
+.cfg-direita { text-align: left; }
+  .cfg-tabela .botao { min-height: 40px; }
+}

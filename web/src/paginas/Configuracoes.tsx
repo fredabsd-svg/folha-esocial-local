@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import type { ConjuntoTabelas } from '../../../server/src/calculo/tabelas';
 import type { Marca } from '../../../server/src/compartilhado/tipos';
 import { api, baixarPost } from '../api';
-import { Campo, Carregando, Erro, Etiqueta, Modal, ModalConfirmacao, Tabs } from '../componentes';
+import { Campo, Carregando, Erro, Etiqueta, Modal, ModalConfirmacao, Tabs, Vazio } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
-import { bytes, dataHora, STATUS_XSD } from '../formato';
-import { IconeEscudo, IconeLixeira } from '../icones';
+import { bytes, competencia as fmtComp, converterNumeroBr, dataHora, moeda, STATUS_XSD } from '../formato';
+import './Configuracoes.css';
 
 type Aba = 'marca' | 'tabelas' | 'xsd' | 'dados' | 'portal' | 'auditoria';
 
 export function Configuracoes({ aba: abaRota }: { aba?: string }) {
-  const [aba, setAba] = useState<Aba>((abaRota as Aba) ?? 'marca');
+  const [aba, setAba] = useState<Aba>((abaRota as Aba) || 'marca');
   useEffect(() => {
     if (abaRota) setAba(abaRota as Aba);
   }, [abaRota]);
@@ -18,17 +19,17 @@ export function Configuracoes({ aba: abaRota }: { aba?: string }) {
       <div className="cabecalho-pagina">
         <div>
           <h1>Configurações</h1>
-          <p>Marca dos relatórios, tabelas legais com vigência, esquemas XSD oficiais, dados locais (backup e exclusão) e privacidade.</p>
+          <p>Como os relatórios saem, quais tabelas o cálculo usa e como os dados ficam guardados.</p>
         </div>
       </div>
       <Tabs
         abas={[
           { id: 'marca', rotulo: 'Marca dos relatórios' },
-          { id: 'tabelas', rotulo: 'Tabelas de cálculo' },
-          { id: 'xsd', rotulo: 'Esquemas XSD' },
-          { id: 'dados', rotulo: 'Dados, backup e exclusão' },
+          { id: 'tabelas', rotulo: 'Tabelas legais' },
+          { id: 'xsd', rotulo: 'Validação dos XMLs' },
+          { id: 'dados', rotulo: 'Backup e dados' },
           { id: 'portal', rotulo: 'Portal e privacidade' },
-          { id: 'auditoria', rotulo: 'Registro de atividades' },
+          { id: 'auditoria', rotulo: 'Atividades' },
         ]}
         ativa={aba}
         aoMudar={(a) => {
@@ -51,6 +52,7 @@ function MarcaCfg() {
   const m = useCarregar(() => api.get<Marca>('/api/config/marca'), []);
   const [f, setF] = useState<Marca>({});
   const [salvando, setSalvando] = useState(false);
+  const logoRef = useRef<HTMLInputElement>(null);
   useEffect(() => setF(m.dados ?? {}), [m.dados]);
   const carregarLogo = (arq?: File) => {
     if (!arq) return;
@@ -64,6 +66,7 @@ function MarcaCfg() {
     setSalvando(true);
     try {
       await api.put('/api/config/marca', f);
+      m.setDados(f);
       notificar('Marca salva. Aparecerá no cabeçalho dos relatórios.');
     } catch (e) {
       notificar((e as Error).message, 'erro');
@@ -71,7 +74,9 @@ function MarcaCfg() {
       setSalvando(false);
     }
   };
-  if (m.carregando) return <Carregando />;
+  if (m.carregando && !m.dados) return <Carregando />;
+  if (m.erro) return <Erro texto={m.erro} aoTentar={m.recarregar} />;
+  const alterada = JSON.stringify(f) !== JSON.stringify(m.dados ?? {});
   return (
     <div className="pilha">
       <section className="cartao pilha">
@@ -93,19 +98,33 @@ function MarcaCfg() {
             <input id="mc-cont" type="text" placeholder="Telefone ou e-mail institucional" value={f.contato ?? ''} onChange={(e) => setF({ ...f, contato: e.target.value })} />
           </Campo>
         </div>
-        <div className="linha">
-          <Campo rotulo="Logotipo (PNG ou JPEG, até 500 KB)" id="mc-logo">
-            <input id="mc-logo" type="file" accept="image/png,image/jpeg" onChange={(e) => carregarLogo(e.target.files?.[0])} />
-          </Campo>
-          {f.logoDataUrl && <img src={f.logoDataUrl} alt="Logotipo atual" style={{ maxHeight: 48, maxWidth: 180 }} />}
-          {f.logoDataUrl && (
-            <button type="button" className="botao pequeno" onClick={() => setF({ ...f, logoDataUrl: undefined })}>
-              Remover logotipo
+        <div className="campo">
+          <span className="cfg-rotulo">Logotipo (PNG ou JPEG, até 500 KB)</span>
+          <div className="linha">
+            {f.logoDataUrl && <img className="cfg-logo" src={f.logoDataUrl} alt="Logotipo atual" />}
+            <button type="button" className="botao pequeno" onClick={() => logoRef.current?.click()}>
+              {f.logoDataUrl ? 'Trocar imagem' : 'Escolher imagem'}
             </button>
-          )}
+            {f.logoDataUrl && (
+              <button type="button" className="botao pequeno" onClick={() => setF({ ...f, logoDataUrl: undefined })}>
+                Remover logotipo
+              </button>
+            )}
+            <input
+              ref={logoRef}
+              type="file"
+              accept="image/png,image/jpeg"
+              hidden
+              onChange={(e) => {
+                carregarLogo(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </div>
         </div>
         <div className="linha fim">
-          <button type="button" className="botao primario" disabled={salvando} onClick={salvar}>
+          {alterada && <span className="legenda" role="status">Há alterações não salvas.</span>}
+          <button type="button" className="botao primario" disabled={salvando || !alterada} onClick={salvar}>
             {salvando ? 'Salvando…' : 'Salvar marca'}
           </button>
         </div>
@@ -113,16 +132,13 @@ function MarcaCfg() {
 
       {/* Prévia ao vivo do cabeçalho do relatório */}
       <section className="cartao pilha">
-        <div className="cartao-titulo" style={{ marginBottom: 0 }}>
-          <div>
-            <h2>Prévia ao vivo do cabeçalho do relatório</h2>
-            <span className="legenda">Visualização aproximada de como sua identidade aparecerá nas prévias e nos PDFs exportados.</span>
-          </div>
-          <Etiqueta classe="info">Tempo real</Etiqueta>
+        <div>
+          <h2>Como sai no relatório</h2>
+          <span className="legenda">Exemplo do cabeçalho, com a marca que está no formulário.</span>
         </div>
-        <div className="documento" style={{ padding: 'var(--e5)' }}>
-          <div className="doc-topo" style={{ marginBottom: 0 }}>
-            <div className="pilha" style={{ gap: 4 }}>
+        <div className="documento cfg-previa">
+          <div className="doc-topo">
+            <div className="cfg-empilhado">
               <h1>Resumo mensal da folha</h1>
               <span className="suave">Competência 09/2026 · Apuração mensal</span>
               <span className="legenda">Gerado localmente para conferência profissional</span>
@@ -130,7 +146,7 @@ function MarcaCfg() {
             {(f.nome || f.documento || f.contato || f.endereco || f.logoDataUrl) ? (
               <div className="linha">
                 {f.logoDataUrl && <img src={f.logoDataUrl} alt="Prévia do logotipo" />}
-                <div className="pequeno" style={{ textAlign: 'right' }}>
+                <div className="pequeno cfg-direita">
                   <strong>{f.nome || 'Seu escritório'}</strong>
                   {(f.documento || f.contato) && (
                     <div className="suave">{[f.documento, f.contato].filter(Boolean).join(' · ')}</div>
@@ -148,52 +164,120 @@ function MarcaCfg() {
   );
 }
 
-interface Conjunto {
-  versao: string;
-  atualizadoEm: string;
-  origem: string;
-  observacao?: string;
-  inss: Array<{ id: string; vigenciaInicio: string; vigenciaFim?: string | null; teto: number; faixas: Array<{ ate: number; aliquota: number }>; fonte: string }>;
-  irrf: Array<{
-    id: string;
-    vigenciaInicio: string;
-    vigenciaFim?: string | null;
-    faixas: Array<{ ate: number | null; aliquota: number; deducao: number }>;
-    deducaoDependente: number;
-    descontoSimplificado: number;
-    reducao?: { limiteIsencao: number; limiteReducao: number; constante: number; coeficiente: number } | null;
-    fonte: string;
-  }>;
-  fgts: Array<{ id: string; aliquota: number; aliquotaAprendiz: number; fonte: string }>;
-  salarioMinimo: Array<{ id: string; vigenciaInicio: string; valor: number; fonte: string }>;
-  toleranciaConferencia: number;
+const numero = (x: number) => x.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pct = (x: number) => `${(x * 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
+const vigencia = (t: { vigenciaInicio: string; vigenciaFim?: string | null }) =>
+  `${fmtComp(t.vigenciaInicio)} ${t.vigenciaFim ? `a ${fmtComp(t.vigenciaFim)}` : 'em diante'}`;
+
+type Grupo = 'inss' | 'irrf' | 'salarioMinimo' | 'salarioFamilia';
+
+interface CampoTabela {
+  chave: string;
+  rotulo: string;
+  valor: string;
+  percentual?: boolean;
+}
+
+interface Edicao {
+  grupo: Grupo;
+  id: string;
+  titulo: string;
+  fonte: string;
+  campos: CampoTabela[];
+}
+
+/** Monta os campos editáveis de uma tabela; `chave` é o caminho dentro dela. */
+function camposDe(grupo: Grupo, t: ConjuntoTabelas[Grupo] extends Array<infer T> | undefined ? T : never): CampoTabela[] {
+  const c = (chave: string, rotulo: string, v: number, percentual = false): CampoTabela => ({
+    chave,
+    rotulo,
+    percentual,
+    valor: percentual ? String(Number((v * 100).toFixed(4))).replace('.', ',') : numero(v),
+  });
+  if ('faixas' in t && grupo === 'inss') {
+    return t.faixas.flatMap((f, i) => [
+      c(`faixas.${i}.ate`, `Faixa ${i + 1}: até (R$)`, f.ate as number),
+      c(`faixas.${i}.aliquota`, `Faixa ${i + 1}: alíquota (%)`, f.aliquota, true),
+    ]);
+  }
+  if ('deducaoDependente' in t) {
+    return [
+      ...t.faixas.flatMap((f, i) => [
+        ...(f.ate === null ? [] : [c(`faixas.${i}.ate`, `Faixa ${i + 1}: base até (R$)`, f.ate)]),
+        c(`faixas.${i}.aliquota`, `Faixa ${i + 1}: alíquota (%)`, f.aliquota, true),
+        c(`faixas.${i}.deducao`, `Faixa ${i + 1}: parcela a deduzir (R$)`, f.deducao),
+      ]),
+      c('deducaoDependente', 'Dedução por dependente (R$)', t.deducaoDependente),
+      c('descontoSimplificado', 'Desconto simplificado (R$)', t.descontoSimplificado),
+    ];
+  }
+  if ('limiteRemuneracao' in t) {
+    return [c('limiteRemuneracao', 'Remuneração limite (R$)', t.limiteRemuneracao), c('valorCota', 'Valor da cota (R$)', t.valorCota)];
+  }
+  return 'valor' in t ? [c('valor', 'Valor (R$)', t.valor)] : [];
 }
 
 function TabelasCfg() {
   const { notificar, dadosAlterados } = useApp();
-  const t = useCarregar(() => api.get<{ vigente: Conjunto; padrao: Conjunto }>('/api/tabelas'), []);
-  const [editar, setEditar] = useState(false);
-  const [texto, setTexto] = useState('');
+  const t = useCarregar(() => api.get<{ vigente: ConjuntoTabelas; padrao: ConjuntoTabelas }>('/api/tabelas'), []);
+  const [edicao, setEdicao] = useState<Edicao | null>(null);
+  const [json, setJson] = useState<string | null>(null);
   const [erro, setErro] = useState('');
+  const [salvando, setSalvando] = useState(false);
   const [confirmarPadrao, setConfirmarPadrao] = useState(false);
   const [restaurandoPadrao, setRestaurandoPadrao] = useState(false);
 
-  if (t.carregando) return <Carregando />;
-  if (t.erro) return <Erro texto={t.erro} />;
+  if (t.carregando && !t.dados) return <Carregando />;
+  if (t.erro) return <Erro texto={t.erro} aoTentar={t.recarregar} />;
   const v = t.dados!.vigente;
-  const n = (x: number) => x.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const p = (x: number) => `${(x * 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
 
-  const salvar = async () => {
-    setErro('');
+  const enviar = async (conjunto: unknown) => {
+    setSalvando(true);
     try {
-      await api.put('/api/tabelas', JSON.parse(texto));
-      notificar('Tabelas atualizadas. Os recálculos passam a usar a nova versão.');
-      setEditar(false);
+      await api.put('/api/tabelas', conjunto);
+      notificar('Tabelas salvas. Os cálculos já usam os novos valores.');
+      setEdicao(null);
+      setJson(null);
       t.recarregar();
       dadosAlterados();
     } catch (e) {
-      setErro(e instanceof SyntaxError ? 'JSON inválido.' : (e as Error).message);
+      setErro((e as Error).message);
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  const salvarEdicao = () => {
+    if (!edicao) return;
+    setErro('');
+    if (!edicao.fonte.trim()) return setErro('Informe a norma que fundamenta os valores.');
+    const copia = structuredClone(v);
+    const alvo = copia[edicao.grupo]!.find((x) => x.id === edicao.id)!;
+    for (const c of edicao.campos) {
+      const n = converterNumeroBr(c.valor);
+      if (n === null || n < 0 || (c.percentual && n > 100)) return setErro(`Valor inválido em “${c.rotulo}”.`);
+      const partes = c.chave.split('.');
+      let destino = alvo as unknown as Record<string, unknown>;
+      for (const p of partes.slice(0, -1)) destino = destino[p] as Record<string, unknown>;
+      destino[partes[partes.length - 1]] = c.percentual ? Number((n / 100).toFixed(6)) : n;
+    }
+    // O teto do INSS é o limite da última faixa.
+    if (edicao.grupo === 'inss') {
+      const inss = alvo as ConjuntoTabelas['inss'][number];
+      inss.teto = inss.faixas[inss.faixas.length - 1].ate;
+    }
+    alvo.fonte = edicao.fonte.trim();
+    alvo.versao = `${alvo.versao.split('+')[0]}+editada`;
+    const hoje = new Date().toISOString().slice(0, 10);
+    void enviar({ ...copia, versao: `personalizada ${hoje}`, atualizadoEm: hoje });
+  };
+
+  const importarJson = () => {
+    setErro('');
+    try {
+      void enviar(JSON.parse(json ?? ''));
+    } catch {
+      setErro('O texto não é um JSON válido. Confira vírgulas e aspas.');
     }
   };
 
@@ -201,7 +285,7 @@ function TabelasCfg() {
     setRestaurandoPadrao(true);
     try {
       await api.del('/api/tabelas');
-      notificar('Tabelas restauradas para o padrão do sistema.');
+      notificar('Tabelas do sistema restauradas.');
       setConfirmarPadrao(false);
       t.recarregar();
       dadosAlterados();
@@ -212,133 +296,203 @@ function TabelasCfg() {
     }
   };
 
+  const editar = (grupo: Grupo, x: NonNullable<ConjuntoTabelas[Grupo]>[number], titulo: string) => {
+    setErro('');
+    setEdicao({ grupo, id: x.id, titulo, fonte: x.fonte, campos: camposDe(grupo, x) });
+  };
+  const botaoEditar = (grupo: Grupo, x: NonNullable<ConjuntoTabelas[Grupo]>[number], titulo: string) => (
+    <button type="button" className="botao pequeno" onClick={() => editar(grupo, x, titulo)}>
+      Alterar valores<span className="sr-only"> de {titulo}</span>
+    </button>
+  );
+  const recentes = <T extends { vigenciaInicio: string }>(l: T[]) => [...l].sort((a, b) => b.vigenciaInicio.localeCompare(a.vigenciaInicio));
+
   return (
-    <>
-      <section className="cartao pilha">
-        <div className="cartao-titulo">
-          <h2>Conjunto em uso: versão {v.versao} ({v.origem === 'padrao' ? 'padrão do sistema' : 'personalizado'})</h2>
-          <div className="linha">
-            <button
-              type="button"
-              className="botao"
-              onClick={() => {
-                setTexto(JSON.stringify(v, null, 2));
-                setEditar(true);
-              }}
-            >
-              Editar/importar JSON
-            </button>
-            {v.origem !== 'padrao' && (
-              <button type="button" className="botao perigo" onClick={() => setConfirmarPadrao(true)}>
-                Voltar ao padrão
-              </button>
-            )}
-          </div>
-        </div>
-        <p className="suave">
-          {v.observacao} Conferido em {v.atualizadoEm}. Competências sem tabela cadastrada geram cálculo “incompleto” — o sistema não aplica tabela de outro período. Tolerância de conferência: R$ {n(v.toleranciaConferencia)}.
-        </p>
-      </section>
-      <div className="grade grade-2">
-        {v.inss.map((x) => (
-          <section className="cartao" key={x.id}>
-            <h3>INSS {x.id} — {x.vigenciaInicio} a {x.vigenciaFim ?? 'atual'}</h3>
-            <div className="tabela-rolagem" style={{ marginTop: 8 }}>
-              <table className="dados">
-                <thead>
-                  <tr>
-                    <th>Até</th>
-                    <th className="dir">Alíquota</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {x.faixas.map((f, i) => (
-                    <tr key={i}>
-                      <td className="num">R$ {n(f.ate)}</td>
-                      <td className="dir num">{p(f.aliquota)}</td>
+    <div className="pilha">
+      <p className="suave">
+        {v.origem === 'padrao' ? 'Em uso: tabelas que vêm com o sistema' : 'Em uso: tabelas alteradas pelo escritório'} ({v.versao}, conferidas em{' '}
+        {v.atualizadoEm.split('-').reverse().join('/')}). Competência sem tabela fica com cálculo incompleto; o sistema não usa a de outro período.
+        {v.observacao ? ` ${v.observacao}` : ''}
+      </p>
+      <div className="cfg-tabelas">
+        {recentes(v.inss).map((x) => {
+          const titulo = `INSS ${vigencia(x)}`;
+          return (
+            <section className="cartao cfg-tabela" key={x.id}>
+              <div className="cfg-titulo">
+                <h3>{titulo}</h3>
+                {botaoEditar('inss', x, titulo)}
+              </div>
+              <div className="tabela-rolagem">
+                <table className="dados">
+                  <thead>
+                    <tr>
+                      <th>Salário até</th>
+                      <th className="dir">Alíquota</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="legenda" style={{ marginTop: 8 }}>Teto R$ {n(x.teto)} · Fonte: {x.fonte}</p>
-          </section>
-        ))}
-        {v.irrf.map((x) => (
-          <section className="cartao" key={x.id}>
-            <h3>IRRF {x.id} — {x.vigenciaInicio} a {x.vigenciaFim ?? 'atual'}</h3>
-            <div className="tabela-rolagem" style={{ marginTop: 8 }}>
-              <table className="dados">
-                <thead>
-                  <tr>
-                    <th>Base até</th>
-                    <th className="dir">Alíquota</th>
-                    <th className="dir">Parcela a deduzir</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {x.faixas.map((f, i) => (
-                    <tr key={i}>
-                      <td className="num">{f.ate === null ? 'acima' : `R$ ${n(f.ate)}`}</td>
-                      <td className="dir num">{p(f.aliquota)}</td>
-                      <td className="dir num">R$ {n(f.deducao)}</td>
+                  </thead>
+                  <tbody>
+                    {x.faixas.map((f, i) => (
+                      <tr key={i}>
+                        <td className="num">{moeda(f.ate)}</td>
+                        <td className="dir num">{pct(f.aliquota)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="legenda">Teto {moeda(x.teto)}. {x.fonte}</p>
+            </section>
+          );
+        })}
+        {recentes(v.irrf).map((x) => {
+          const titulo = `IRRF ${vigencia(x)}`;
+          return (
+            <section className="cartao cfg-tabela" key={x.id}>
+              <div className="cfg-titulo">
+                <h3>{titulo}</h3>
+                {botaoEditar('irrf', x, titulo)}
+              </div>
+              <div className="tabela-rolagem">
+                <table className="dados">
+                  <thead>
+                    <tr>
+                      <th>Base até</th>
+                      <th className="dir">Alíquota</th>
+                      <th className="dir">Deduzir</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="legenda" style={{ marginTop: 8 }}>
-              Dependente R$ {n(x.deducaoDependente)} · Desconto simplificado R$ {n(x.descontoSimplificado)}
-              {x.reducao && (
-                <>
-                  {' '}
-                  · Redutor: até R$ {n(x.reducao.limiteIsencao)} zera o imposto; até R$ {n(x.reducao.limiteReducao)} redução = {n(x.reducao.constante)} −{' '}
-                  {x.reducao.coeficiente} × rendimentos
-                </>
-              )}
-              <br />
-              Fonte: {x.fonte}
-            </p>
+                  </thead>
+                  <tbody>
+                    {x.faixas.map((f, i) => (
+                      <tr key={i}>
+                        <td className="num">{f.ate === null ? 'acima' : moeda(f.ate)}</td>
+                        <td className="dir num">{pct(f.aliquota)}</td>
+                        <td className="dir num">{moeda(f.deducao)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="legenda">
+                Por dependente {moeda(x.deducaoDependente)}; desconto simplificado {moeda(x.descontoSimplificado)}.
+                {x.reducao &&
+                  ` Redução: zera o imposto até ${moeda(x.reducao.limiteIsencao)}; até ${moeda(x.reducao.limiteReducao)}, reduz ${numero(x.reducao.constante)} − ${x.reducao.coeficiente.toLocaleString('pt-BR', { maximumFractionDigits: 6 })} × rendimentos.`}{' '}
+                {x.fonte}
+              </p>
+            </section>
+          );
+        })}
+        <section className="cartao cfg-tabela">
+          <h3>Salário mínimo</h3>
+          <ul className="cfg-lista">
+            {recentes(v.salarioMinimo).map((x) => (
+              <li key={x.id}>
+                <span>{vigencia(x)}</span>
+                <strong className="num">{moeda(x.valor)}</strong>
+                {botaoEditar('salarioMinimo', x, `Salário mínimo ${vigencia(x)}`)}
+                <span className="legenda">{x.fonte}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        {!!v.salarioFamilia?.length && (
+          <section className="cartao cfg-tabela">
+            <h3>Salário-família</h3>
+            <ul className="cfg-lista">
+              {recentes(v.salarioFamilia).map((x) => (
+                <li key={x.id}>
+                  <span>{vigencia(x)}</span>
+                  <strong className="num">{moeda(x.valorCota)} por filho, até {moeda(x.limiteRemuneracao)}</strong>
+                  {botaoEditar('salarioFamilia', x, `Salário-família ${vigencia(x)}`)}
+                  <span className="legenda">{x.fonte}</span>
+                </li>
+              ))}
+            </ul>
           </section>
-        ))}
-        <section className="cartao">
-          <h3>FGTS e salário mínimo</h3>
-          {v.fgts.map((x) => (
-            <p key={x.id} className="pequeno">
-              FGTS {p(x.aliquota)} (aprendiz {p(x.aliquotaAprendiz)}) — {x.fonte}
-            </p>
-          ))}
-          {v.salarioMinimo.map((x) => (
-            <p key={x.id} className="pequeno">
-              Salário mínimo a partir de {x.vigenciaInicio}: R$ {n(x.valor)} — {x.fonte}
-            </p>
-          ))}
+        )}
+        <section className="cartao cfg-tabela">
+          <h3>FGTS e aviso prévio</h3>
+          <dl className="detalhes">
+            {v.fgts.map((x) => (
+              <Fragment key={x.id}>
+                <dt>FGTS {vigencia(x)}</dt>
+                <dd>
+                  {pct(x.aliquota)} (aprendiz {pct(x.aliquotaAprendiz)}); multa {pct(x.multaSemJustaCausa)}, acordo {pct(x.multaAcordo)}. {x.fonte}
+                </dd>
+              </Fragment>
+            ))}
+            <dt>Aviso prévio</dt>
+            <dd>
+              {v.avisoPrevio.diasBase} dias + {v.avisoPrevio.diasPorAno} por ano, até {v.avisoPrevio.maximo}. {v.avisoPrevio.fonte}
+            </dd>
+          </dl>
         </section>
       </div>
-      {editar && (
-        <Modal titulo="Editar tabelas (JSON)" aoFechar={() => setEditar(false)}>
-          <p className="legenda">
-            Mantenha a estrutura. Cada tabela exige id, vigenciaInicio (AAAA-MM), valores e fonte (norma). A versão anterior pode ser restaurada com “Voltar ao padrão”.
-          </p>
-          <textarea aria-label="Conteúdo JSON das tabelas" rows={18} value={texto} onChange={(e) => setTexto(e.target.value)} />
+
+      <details className="cartao cfg-avancado">
+        <summary>Avançado: importar arquivo ou voltar às tabelas do sistema</summary>
+        <p className="legenda">Para incluir uma vigência nova, edite o conjunto completo. O sistema valida antes de salvar.</p>
+        <div className="linha">
+          <button type="button" className="botao pequeno" onClick={() => { setErro(''); setJson(JSON.stringify(v, null, 2)); }}>
+            Editar o conjunto completo (JSON)
+          </button>
+          {v.origem !== 'padrao' && (
+            <button type="button" className="botao pequeno perigo" onClick={() => setConfirmarPadrao(true)}>
+              Voltar às tabelas do sistema
+            </button>
+          )}
+        </div>
+      </details>
+
+      {edicao && (
+        <Modal titulo={`Alterar ${edicao.titulo}`} aoFechar={() => setEdicao(null)}>
+          <div className="cfg-campos">
+            {edicao.campos.map((c, i) => (
+              <Campo key={c.chave} rotulo={c.rotulo} id={`tb-${i}`}>
+                <input
+                  id={`tb-${i}`}
+                  type="text"
+                  inputMode="decimal"
+                  value={c.valor}
+                  onChange={(e) => setEdicao({ ...edicao, campos: edicao.campos.map((x, j) => (j === i ? { ...x, valor: e.target.value } : x)) })}
+                />
+              </Campo>
+            ))}
+          </div>
+          <Campo rotulo="Norma que fundamenta os valores" id="tb-fonte">
+            <input id="tb-fonte" type="text" value={edicao.fonte} onChange={(e) => setEdicao({ ...edicao, fonte: e.target.value })} />
+          </Campo>
           {erro && <Erro texto={erro} />}
           <div className="linha fim">
-            <button type="button" className="botao" onClick={() => setEditar(false)}>Cancelar</button>
-            <button type="button" className="botao primario" onClick={salvar}>Validar e salvar</button>
+            <button type="button" className="botao" onClick={() => setEdicao(null)}>Cancelar</button>
+            <button type="button" className="botao primario" disabled={salvando} onClick={salvarEdicao}>
+              {salvando ? 'Salvando…' : 'Validar e salvar'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {json !== null && (
+        <Modal titulo="Conjunto de tabelas (JSON)" largura="largo" aoFechar={() => setJson(null)}>
+          <p className="legenda">Mantenha a estrutura. Cada tabela exige identificação, versão, vigência (AAAA-MM), valores e norma.</p>
+          <textarea className="cfg-json" aria-label="Conteúdo JSON das tabelas" rows={18} value={json} onChange={(e) => setJson(e.target.value)} />
+          {erro && <Erro texto={erro} />}
+          <div className="linha fim">
+            <button type="button" className="botao" onClick={() => setJson(null)}>Cancelar</button>
+            <button type="button" className="botao primario" disabled={salvando} onClick={importarJson}>Validar e salvar</button>
           </div>
         </Modal>
       )}
       <ModalConfirmacao
         aberto={confirmarPadrao}
-        titulo="Voltar tabelas ao padrão"
-        mensagem="As tabelas personalizadas serão descartadas e o sistema voltará a utilizar as tabelas legais padrão embutidas. Os recálculos serão atualizados imediatamente."
-        textoConfirmar="Voltar ao padrão"
+        titulo="Voltar às tabelas do sistema"
+        mensagem="As alterações do escritório serão descartadas e os cálculos refeitos com as tabelas que vêm no programa."
+        textoConfirmar="Descartar alterações"
         perigo
         carregando={restaurandoPadrao}
         aoConfirmar={voltarAoPadrao}
         aoFechar={() => setConfirmarPadrao(false)}
       />
-    </>
+    </div>
   );
 }
 
@@ -399,10 +553,11 @@ function XsdCfg() {
     }
   };
 
-  if (x.carregando) return <Carregando />;
+  if (x.carregando && !x.dados) return <Carregando />;
+  if (x.erro) return <Erro texto={x.erro} aoTentar={x.recarregar} />;
   return (
     <section className="cartao pilha">
-      <h2>Esquemas XSD oficiais</h2>
+      <h2>Validação dos XMLs pelo leiaute oficial</h2>
       <p className="suave">
         Baixe o pacote de esquemas XSD vigente na{' '}
         <a href="https://www.gov.br/esocial/pt-br/documentacao-tecnica" target="_blank" rel="noopener noreferrer">
@@ -462,7 +617,6 @@ function XsdCfg() {
                   <td className="pequeno num">{Object.values(p.namespaces).length} esquemas de evento</td>
                   <td>
                     <button type="button" className="botao pequeno perigo" onClick={() => setRemoverPacote({ id: p.id, nome: p.nome })}>
-                      <IconeLixeira size={13} />
                       Remover
                     </button>
                   </td>
@@ -501,7 +655,8 @@ function DadosCfg() {
   const [excluir, setExcluir] = useState(false);
   const [conf, setConf] = useState('');
   const [ocupado, setOcupado] = useState(false);
-  if (d.carregando) return <Carregando />;
+  const bakRef = useRef<HTMLInputElement>(null);
+  if (d.carregando && !d.dados) return <Carregando />;
   if (d.erro) return <Erro texto={d.erro} />;
   const info = d.dados!;
 
@@ -561,7 +716,11 @@ function DadosCfg() {
           <dt>Ocupação</dt>
           <dd className="num">{bytes(info.tamanho.bytes)} em {info.tamanho.arquivos} arquivo(s)</dd>
           <dt>Conteúdo</dt>
-          <dd className="num">{Object.entries(info.contagens).map(([k, v]) => `${v} ${k}`).join(' · ')}</dd>
+          <dd className="num">
+            {Object.entries(info.contagens)
+              .map(([k, v]) => `${v.toLocaleString('pt-BR')} ${CONTEUDO[k] ?? k}`)
+              .join(', ')}
+          </dd>
           <dt>Envio externo</dt>
           <dd>{info.envioExterno}</dd>
         </dl>
@@ -571,10 +730,7 @@ function DadosCfg() {
       </section>
 
       <section className="cartao pilha">
-        <div className="cartao-titulo" style={{ marginBottom: 0 }}>
-          <h2>Backup protegido por senha e restauração</h2>
-          <IconeEscudo size={18} />
-        </div>
+        <h2>Fazer backup</h2>
         <p className="suave">
           Gera um arquivo .folhabak cifrado (AES-256-GCM, chave derivada da senha por scrypt) com banco, originais e relatórios. A senha não é guardada em lugar nenhum.
         </p>
@@ -586,38 +742,43 @@ function DadosCfg() {
             <input id="bk-s2" type="password" autoComplete="new-password" value={senha2} onChange={(e) => setSenha2(e.target.value)} />
           </Campo>
         </div>
-        {senha2 && senha !== senha2 && <span className="legenda" style={{ color: 'var(--cor-erro)' }}>As senhas não conferem.</span>}
+        {senha2 && senha !== senha2 && <span className="cfg-erro" role="alert">As senhas não conferem.</span>}
         <div className="linha fim">
-          <button type="button" className="botao" onClick={() => setRest({ senha: '', conf: '' })}>
-            Restaurar backup…
-          </button>
           <button type="button" className="botao primario" disabled={senha.length < 10 || senha !== senha2 || ocupado} onClick={backup}>
             Gerar backup
           </button>
         </div>
       </section>
 
-      {/* Zona de perigo isolada */}
-      <section className="cartao zona-perigo pilha">
-        <div className="cartao-titulo" style={{ marginBottom: 0 }}>
-          <div>
-            <h2 style={{ color: 'var(--cor-erro)' }}>Zona de perigo — Excluir todos os dados</h2>
-            <p className="suave" style={{ marginTop: 4, marginBottom: 0 }}>
-              Apaga definitivamente deste computador: banco de dados, arquivos originais, relatórios exportados, esquemas XSD, configurações e a chave de criptografia. Não há como desfazer; gere um backup cifrado acima antes, se precisar.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="botao perigo"
-            onClick={() => {
-              setConf('');
-              setExcluir(true);
-            }}
-          >
-            <IconeLixeira size={15} />
-            Excluir todos os dados…
-          </button>
+      <section className="cartao cfg-titulo">
+        <div>
+          <h2>Restaurar um backup</h2>
+          <p className="suave">Substitui todos os dados atuais pelos do arquivo escolhido.</p>
         </div>
+        <button type="button" className="botao" onClick={() => setRest({ senha: '', conf: '' })}>
+          Restaurar backup…
+        </button>
+      </section>
+
+      {/* Zona de perigo isolada */}
+      <section className="cartao zona-perigo cfg-titulo cfg-perigo">
+        <div>
+          <h2>Excluir todos os dados</h2>
+          <p className="suave">
+            Apaga deste computador o banco, os arquivos originais, os relatórios, os esquemas, as configurações e a chave. Não há como desfazer: faça um
+            backup antes.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="botao perigo"
+          onClick={() => {
+            setConf('');
+            setExcluir(true);
+          }}
+        >
+          Excluir todos os dados…
+        </button>
       </section>
 
       {rest && (
@@ -625,9 +786,14 @@ function DadosCfg() {
           <div className="aviso alerta">
             <div>Os dados atuais serão substituídos pelos dados do backup.</div>
           </div>
-          <Campo rotulo="Arquivo .folhabak" id="rs-arq">
-            <input id="rs-arq" type="file" accept=".folhabak" onChange={(e) => setRest({ ...rest, arquivo: e.target.files?.[0] })} />
-          </Campo>
+          <div className="campo">
+            <span className="cfg-rotulo">Arquivo de backup (.folhabak)</span>
+            <div className="linha">
+              <button type="button" className="botao pequeno" onClick={() => bakRef.current?.click()}>Escolher arquivo</button>
+              <span className="pequeno">{rest.arquivo?.name ?? 'Nenhum arquivo escolhido'}</span>
+              <input ref={bakRef} type="file" accept=".folhabak" hidden onChange={(e) => setRest({ ...rest, arquivo: e.target.files?.[0] })} />
+            </div>
+          </div>
           <Campo rotulo="Senha do backup" id="rs-senha">
             <input id="rs-senha" type="password" autoComplete="off" value={rest.senha} onChange={(e) => setRest({ ...rest, senha: e.target.value })} />
           </Campo>
@@ -638,11 +804,11 @@ function DadosCfg() {
             <button type="button" className="botao" onClick={() => setRest(null)}>Cancelar</button>
             <button
               type="button"
-              className="botao primario"
+              className="botao perigo cheio"
               disabled={!rest.arquivo || rest.conf !== 'SUBSTITUIR' || rest.senha.length < 10 || ocupado}
               onClick={restaurar}
             >
-              Restaurar
+              Substituir e restaurar
             </button>
           </div>
         </Modal>
@@ -686,9 +852,9 @@ function PortalCfg() {
       <section className="cartao pilha">
         <h2>Endereço do portal oficial</h2>
         <p className="suave">Endereço da consulta manual em HTTPS no domínio .gov.br. A busca automática sempre parte de login.esocial.gov.br.</p>
-        <div className="linha" style={{ alignItems: 'flex-end' }}>
-          <div className="campo" style={{ flex: '1 1 360px' }}>
-            <label htmlFor="url-portal">URL</label>
+        <div className="cfg-portal">
+          <div className="campo">
+            <label htmlFor="url-portal">Endereço</label>
             <input id="url-portal" type="text" value={url} onChange={(e) => setUrl(e.target.value)} />
           </div>
           <button type="button" className="botao primario" onClick={salvar}>Salvar</button>
@@ -696,7 +862,7 @@ function PortalCfg() {
       </section>
       <section className="cartao pilha">
         <h2>Privacidade e segurança</h2>
-        <ul className="pilha" style={{ paddingLeft: 20, margin: 0 }}>
+        <ul className="cfg-privacidade">
           <li>O serviço escuta somente em 127.0.0.1 e recusa acessos de outros computadores ou de outros sites (verificação de Host, Origem e cabeçalho próprio).</li>
           <li>O processamento da folha é local. Integrações e serviços de IA externos podem receber dados. Confira o provedor e o mascaramento antes de usar. A interface não carrega fontes, scripts ou imagens de terceiros.</li>
           <li>Faça o login Gov.br apenas no portal oficial. A busca automática usa uma janela temporária. O aplicativo não salva a senha ou os cookies do Gov.br no banco.</li>
@@ -709,32 +875,84 @@ function PortalCfg() {
   );
 }
 
+const ACOES: Record<string, string> = {
+  backup_gerado: 'Backup gerado',
+  backup_restaurado: 'Backup restaurado',
+  cofre_certificado_salvo: 'Certificado salvo',
+  cofre_certificado_removido: 'Certificado removido',
+  cofre_ia_salvo: 'Chave de IA salva',
+  cofre_ia_removido: 'Chave de IA removida',
+  cofre_serpro_salvo: 'Credenciais do Serpro salvas',
+  cofre_serpro_removido: 'Credenciais do Serpro removidas',
+  cofre_dataprev_salvo: 'Credenciais da Dataprev salvas',
+  cofre_dataprev_removido: 'Credenciais da Dataprev removidas',
+  copiloto_ia_configurado: 'IA configurada',
+  copiloto_ia_removido: 'IA removida',
+  dataprev_config_atualizada: 'Dataprev configurada',
+  dataprev_config_removida: 'Configuração da Dataprev removida',
+  serpro_config_atualizada: 'Serpro configurado',
+  serpro_config_removida: 'Configuração do Serpro removida',
+  serpro_chamada: 'Consulta ao Serpro',
+  empresa_cadastro_removido: 'Cadastro de empresa removido',
+  empresa_dados_excluidos: 'Dados de empresa excluídos',
+  exclusao_importacao: 'Importação excluída',
+  importacao: 'Importação',
+  portal_esocial: 'Portal do eSocial',
+  relatorio_exportado: 'Relatório exportado',
+  relatorio_pacote_exportado: 'Pacote de relatórios exportado',
+  solicitacao_registrada: 'Solicitação registrada',
+  solicitacao_retomada: 'Solicitação retomada',
+  tabelas_atualizadas: 'Tabelas alteradas',
+  xsd_importado: 'Esquemas importados',
+  assuncao_empresa: 'Empresa nova conferida',
+  watcher_realtime_configurado: 'Importação automática configurada',
+};
+const nomeAcao = (a: string) => ACOES[a] ?? a.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
 function Auditoria() {
   const a = useCarregar(() => api.get<Array<{ id: number; em: string; acao: string; detalhe: string | null }>>('/api/auditoria'), []);
-  if (a.carregando) return <Carregando />;
+  const [busca, setBusca] = useState('');
+  if (a.carregando && !a.dados) return <Carregando />;
+  if (a.erro) return <Erro texto={a.erro} aoTentar={a.recarregar} />;
+  const termo = busca.trim().toLowerCase();
+  const linhas = (a.dados ?? []).filter((x) => !termo || `${nomeAcao(x.acao)} ${x.detalhe ?? ''}`.toLowerCase().includes(termo));
   return (
-    <section className="cartao">
-      <p className="legenda">Registro das ações relevantes (sem dados pessoais).</p>
-      <div className="tabela-rolagem" style={{ marginTop: 8 }}>
-        <table className="dados">
-          <thead>
-            <tr>
-              <th>Data</th>
-              <th>Ação</th>
-              <th>Detalhe</th>
-            </tr>
-          </thead>
-          <tbody>
-            {a.dados?.map((x) => (
-              <tr key={x.id}>
-                <td className="num">{dataHora(x.em)}</td>
-                <td>{x.acao.replace(/_/g, ' ')}</td>
-                <td className="mono pequeno">{x.detalhe ?? ''}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <section className="cartao pilha">
+      <div className="cfg-titulo">
+        <p className="suave">O que foi feito neste computador, sem dados pessoais.</p>
+        <input className="cfg-busca" type="search" aria-label="Filtrar atividades" placeholder="Filtrar" value={busca} onChange={(e) => setBusca(e.target.value)} />
       </div>
+      {!linhas.length ? (
+        <Vazio titulo={termo ? 'Nada com esse filtro' : 'Nenhuma atividade registrada'} />
+      ) : (
+        <div className="tabela-rolagem">
+          <table className="dados">
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Ação</th>
+                <th>Detalhe técnico</th>
+              </tr>
+            </thead>
+            <tbody>
+              {linhas.map((x) => (
+                <tr key={x.id}>
+                  <td className="num">{dataHora(x.em)}</td>
+                  <td>{nomeAcao(x.acao)}</td>
+                  <td className="pequeno cfg-detalhe">{x.detalhe ?? ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
+
+const CONTEUDO: Record<string, string> = {
+  importacoes: 'importações',
+  eventos: 'eventos',
+  relatorios: 'relatórios',
+  complementos: 'complementos',
+};
