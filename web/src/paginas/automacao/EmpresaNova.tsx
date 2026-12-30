@@ -114,7 +114,8 @@ export function EmpresaNova({ aoIrGuias }: { aoIrGuias: () => void }) {
     const ouvir = (ev: Event) => {
       const bruto = (ev as CustomEvent<{ dados?: Execucao } & Partial<Execucao>>).detail;
       const d = bruto?.dados ?? (bruto as Execucao);
-      if (d?.etapas) setAtual(d);
+      // O último evento pode chegar depois da resposta e não traz o resultado: não pode apagá-lo.
+      if (d?.etapas) setAtual((prev) => (prev?.resultado ? prev : d));
     };
     window.addEventListener('folha:workflow_progresso', ouvir);
     return () => window.removeEventListener('folha:workflow_progresso', ouvir);
