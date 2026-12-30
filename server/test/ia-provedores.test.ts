@@ -388,7 +388,7 @@ describe('ferramentas', () => {
 });
 
 describe('particularidades dos provedores', () => {
-  it('Anthropic: cache, sem temperature nos modelos atuais, reserva e recusa', async () => {
+  it('Anthropic: cache, sem temperature nos modelos atuais, sem recurso cobrado à parte, e recusa', async () => {
     const executor = vi.fn(async () => ({}));
     simular(Response.json({ content: [{ type: 'tool_use', id: 'a', name: 'consultar', input: { busca: 'x' } }], stop_reason: 'refusal' }));
     const r = await conversar(cfg('anthropic'), { executor });
@@ -396,7 +396,7 @@ describe('particularidades dos provedores', () => {
     expect(executor).not.toHaveBeenCalled();
     expect(corpos[0]!.temperature).toBeUndefined();
     expect(corpos[0]!.system[0].cache_control).toEqual({ type: 'ephemeral' });
-    expect(corpos[0]!.fallbacks).toBe('default');
+    expect(corpos[0]!.fallbacks).toBeUndefined();
   });
 
   it('OpenAI: desliga o raciocínio quando há ferramentas em modelos que exigem isso', async () => {

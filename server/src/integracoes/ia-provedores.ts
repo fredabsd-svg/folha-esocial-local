@@ -1118,8 +1118,6 @@ function adaptadorAnthropic({ conexao, cfg, systemPrompt, mensagens, ferramentas
   // Os modelos atuais só aceitam a amostragem padrão; os demais são renegociados se recusarem.
   let usarTemperatura = !/claude-(opus-(4-8|5)|sonnet-5|haiku-5|fable|mythos)/.test(cfg.modelo);
   let usarCache = true;
-  // Recusa dos classificadores de segurança: o próprio serviço repete em outro modelo Claude.
-  let usarReserva = oficial && /^claude-(opus-5|sonnet-5-[56]|fable-5-[12])/.test(cfg.modelo);
   const estado: EstadoFluxo = { ativo: true };
 
   const protocolo = (p: Pedido): Protocolo<AnthropicResponse> => ({
@@ -1129,7 +1127,6 @@ function adaptadorAnthropic({ conexao, cfg, systemPrompt, mensagens, ferramentas
       'Content-Type': 'application/json',
       'x-api-key': conexao.chave,
       'anthropic-version': '2023-06-01',
-      ...(usarReserva ? { 'anthropic-beta': 'server-side-fallback-2026-07-01' } : {}),
     }),
     corpo(fluxo) {
       // Ferramentas e instruções não mudam entre rodadas: é o que mantém o cache e o raciocínio válidos.
@@ -1141,7 +1138,6 @@ function adaptadorAnthropic({ conexao, cfg, systemPrompt, mensagens, ferramentas
       };
       if (usarCache && oficial) body.cache_control = { type: 'ephemeral' };
       if (usarTemperatura) body.temperature = clampTemp(cfg.temperatura, 1);
-      if (usarReserva) body.fallbacks = 'default';
       if (tools.length) {
         body.tools = tools;
         if (!p.permitirChamadas) body.tool_choice = { type: 'none' };
@@ -1153,10 +1149,6 @@ function adaptadorAnthropic({ conexao, cfg, systemPrompt, mensagens, ferramentas
       if (status !== 400 && status !== 422) return false;
       if (usarTemperatura && erroIndicaSemSuporteTemperatura(status, erro)) {
         usarTemperatura = false;
-        return true;
-      }
-      if (usarReserva && /fallback|anthropic-beta/i.test(erro)) {
-        usarReserva = false;
         return true;
       }
       if (usarCache && /cache_control/i.test(erro)) {
