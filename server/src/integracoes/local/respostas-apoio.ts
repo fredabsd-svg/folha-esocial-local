@@ -42,6 +42,12 @@ const GRUPOS: Record<string, string> = {
 const termosDeBusca = (p: string) =>
   p.replace(/\b(qual (é |e )?a diferen[çc]a entre|o que (é|e|são|sao|significa)|para que serve|me expli(ca|que)|como funciona|qual (é|e)? ?[oa]?)\b/gi, ' ').replace(/[?]/g, ' ').trim() || p;
 
+/** Perguntas práticas ditas sem o vocabulário do verbete. */
+const REESCRITAS: Array<[RegExp, string]> = [
+  [/\b(errei|enviad\w+ errad\w+|enviei errad\w+|mandei errad\w+|arrumo|conserto|corrijo)\b/, 'retificar ou excluir evento enviado errado'],
+  [/\bordem\b|\bsequencia\b|\b(transmito|envio|mando|sobe|subo)\b.*\b(antes|primeiro)\b/, 'ordem de envio dos eventos'],
+];
+
 export async function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: string): Promise<Resposta> {
   const codigo = it.entidades.evento;
   const comuns = {
@@ -66,7 +72,8 @@ export async function conhecimento(ctx: Contexto, it: Interpretacao, pergunta: s
       fazer: ['Cole aqui o texto completo do retorno do eSocial, sem CPF nem nomes, ou procure o número no documento de mensagens do sistema.'],
     };
   }
-  const achados = buscarConhecimento(codigo ? `${codigo} ${termosDeBusca(pergunta)}` : termosDeBusca(pergunta), 5);
+  const busca = REESCRITAS.find(([re]) => re.test(it.texto))?.[1] ?? termosDeBusca(pergunta);
+  const achados = buscarConhecimento(codigo ? `${codigo} ${busca}` : busca, 5);
   // com código na pergunta, um verbete de outro evento confundiria; rejeição só quando se pergunta por uma
   const validos = achados.filter((v) => v.categoria !== 'rejeicao' && (!codigo || `${v.titulo} ${v.palavras.join(' ')}`.toUpperCase().includes(codigo)));
   const [melhor, ...resto] = validos;

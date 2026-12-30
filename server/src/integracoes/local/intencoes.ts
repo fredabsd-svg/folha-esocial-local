@@ -27,6 +27,17 @@ type Regra = [Intencao, RegExp, number];
 
 // A ordem das intenções desempata: as mais específicas vêm primeiro.
 const REGRAS: Regra[] = [
+  ['cobranca', /\b(redig\w+|escrev\w+|mont\w+|prepar\w+|faz\w*|cri\w+)\b.*\b(recado|mensagem|e-?mail|texto|whatsapp)\b/, 12],
+  ['envios', /\b(mandou|mandamos|enviou|enviamos|transmitiu|transmitimos|subiu|subimos)\b.*\b(governo|e-?social)\b/, 12],
+  ['faltam_importar', /\b(arquivos?|xmls?|eventos?)\b.*\b(devendo|falta\w*)\b/, 9],
+  ['conhecimento', /\b(transmito|envio|mando|sobe|subo)\b.*\b(antes|primeiro)\b|\b(errei|enviado errado|enviei errado|mandei errado)\b|\bcomo (eu )?(arrumo|conserto|corrijo)\b.*\b(evento|envio)\b/, 11],
+  ['ranking_rubricas', /\bqua(l|is) (o |os |a |as )?(descontos?|proventos?)\b.*\b(mais|maior|maiores)\b|\bonde (vai|se gasta|gasto|esta indo|vai parar)\b.*\bmais\b/, 11],
+  ['prova_real', /\bgoverno\b.*\b(igual|mesmo|bate\w*|confere|diferente)\b|\b(igual|bate\w*|confere)\b.*\bgoverno\b/, 9],
+  ['pagamentos', /\bpag(uei|amos|ou)\b.*\b(diferente|errado|a mais|a menos)\b|\bnao foi pago\b/, 12],
+  ['guias', /\b(posso|pode|devo|deixar)\b.*\batras\w*/, 9],
+  ['anomalias', /\bfora da curva\b/, 9],
+  ['lista_trabalhadores', /\b(somos|sao) quantos\b|\bquantos (nos )?somos\b/, 9],
+  ['resumo', /\bnumeros (de|da|do)\b/, 6],
   ['envios', /\b(subiu|subiram|foi|foram)\b.*\b(para|pra|pro|no|ao) (o )?e-?social\b|\b(enviei|enviamos|enviad\w*|transmitid\w*|transmiti\w*|envios?)\b.*\b(ultim\w+|hoje|ontem|semana|dias|recente\w*)\b|\b(o que|quais) .*\b(foi|foram) (enviad|transmitid)\w*|\bo que subiu\b.*\b(dias|semana|e-?social)\b|\bmonitor de envios\b/, 12],
   ['faltam_importar', /\bfalta\w*( ainda)?( para| pra| de)? (importar|baixar)\b|\b(eventos?|arquivos?|xmls?) (que )?(faltam|faltando|ausentes?)\b|\bfalta\w* (quais )?(eventos?|arquivos?|xmls?)\b|\bnao (foi|foram) importad\w*/, 12],
   ['conhecimento', /\bordem (de|do|dos|para) (envi\w*|transmi\w*)|\bem que ordem\b|\bsequencia (de|dos) (envio|evento)|\bordem dos eventos\b|\b(qual|o que) (eu )?(envio|mando|transmito) primeiro\b/, 12],
@@ -41,7 +52,7 @@ const REGRAS: Regra[] = [
   ['nao_fecha', /\b(posso|consigo|ja posso|da para|da pra) fechar\b|\bpronta (para|pra) fechar\b|\b(ja )?fechou\b|\besta fechada\b|\bfoi fechada\b|\bfechamento\b/, 5],
   ['raio_x', /\braio[ -]?x\b|\bsaude da (empresa|base)\b|\bnota da empresa\b|\bcomo (esta|vai) a empresa\b|\bempresa nova\b|\bonboarding\b|\b(visao|situacao) geral\b|\bpanorama\b/, 8],
   ['prova_real', /\bprova real\b|\bnao (esta )?bat(e|endo)\b|\bbate(m)? com\b|\b(con|re)cilia|\btotalizador/, 8],
-  ['auditoria_rubricas', /\b(audit\w*|revis\w*)\b.*\b(rubricas?|s-?1010)\b|\b(rubricas?|incidencias?)\b.*\b(errad\w*|audit\w*|problema|incorret\w*|certas?)\b|\bincidencias? (das rubricas|erradas?)\b/, 9],
+  ['auditoria_rubricas', /\b(audit\w*|revis\w*)\b.*\b(rubricas?|s-?1010)\b|\b(rubricas?|verbas?|incidencias?)\b.*\b(errad\w*|audit\w*|problema|incorret\w*|certas?|parametriz\w*)\b|\bparametriz\w*\b.*\berrad\w*|\bincidencias? (das rubricas|erradas?)\b/, 9],
   ['anomalias', /\banomalia|\bestranh|\bsuspeit|\bfora do (padrao|normal|comum)\b|\balgo (de )?errado\b|\binconsistencia|\bcoisa errada\b/, 8],
   ['pagamentos', /\bquem (ainda )?(nao (recebeu|foi pago)|(ja )?(recebeu|foi pago)(?! (mais|menos|o maior|o menor))|esta sem (receber|pagamento))\b|\bsem (s-?1210|pagamento)\b|\bfalt(a|am|ou|aram) (de )?(pagar|pagamento|s-?1210)\b|\bpagamentos? (pendente|em aberto|faltando|em falta|ausente)|\bja (foi|foram) pag|\bpagamentos? (do|da|de|em) /, 8],
   ['conhecimento', /\bo que (e|sao|significa|quer dizer)\b|\bpara que serve\b|\bpra que serve\b|\bcomo (eu )?(envio|enviar|faco|fazer|retific\w*|exclu\w*|reabr\w*|corrij\w*|corrigir)\b|\brejeic|\brejeitad|\brejeitou\b|\bcdresposta\b|\bcodigo de erro\b|\berro \d{3,4}\b|\bqual o prazo\b|\bprazo (do|da|de|para|pra) (envi|s-?\d|evento|admi|transmit)|\bexplic\w+ (o |a )?(evento|s-?\d)|\bdiferenca entre (o )?s-?\d{4}/, 8],
@@ -120,7 +131,9 @@ function decidir(leitura: Leitura): Interpretacao {
   const temRecorte = !!(e.trabalhador || e.ambiguos || e.competencias.length || e.tributo || e.rubrica || e.evento || e.movimento);
 
   // sem regra, sem nada reconhecido e parecido com conversa de fora: não arriscar
-  if (!regras.size && (primeiro.i === 'fora_do_assunto' || (!temRecorte && primeiro.nota < 0.2))) {
+  // quem usa palavra da folha não está fora do assunto, ainda que não tenha sido entendido
+  const daFolha = /\b(folha|salario|evento|governo|e-?social|guia|arquivo|trabalhador|imposto|rubrica|verba|desligamento|admissao|empresa|desconto|liquido)\w*|\b(pag|atras|envi)\w+/.test(leitura.texto);
+  if (!regras.size && !daFolha && (primeiro.i === 'fora_do_assunto' || (!temRecorte && primeiro.nota < 0.2))) {
     return { ...base, intencao: 'fora_do_assunto', pontuacao: 0, alternativas: [] };
   }
   // "em junho", "e a Maria?": só há o recorte; o assunto vem da conversa

@@ -212,8 +212,8 @@ function acharRubrica(ctx: Contexto, texto: string): Rubrica | undefined {
   const q = ` ${semPlural(texto)} `;
   const achadas = rubricas
     .map((r) => ({ r, d: semPlural(canonizar(normalizar(r.descricao ?? '')).replace(/ ?\d+%.*$/, '')) }))
-    // nomes de tributos e salário têm consultas próprias
-    .filter((x) => x.d.length >= 5 && !/^(inss|irrf|fgts|salario|13salario|feria)\b/.test(x.d) && q.includes(` ${x.d} `))
+    // nomes de tributos e salário têm consultas próprias, a não ser que se fale da rubrica
+    .filter((x) => x.d.length >= 5 && (/\b(rubrica|verba)/.test(texto) || !/^(inss|irrf|fgts|salario|13salario|feria)\b/.test(x.d)) && q.includes(` ${x.d} `))
     .sort((a, b) => b.d.length - a.d.length);
   return achadas[0]?.r;
 }
@@ -280,7 +280,7 @@ export function ler(ctx: Contexto, pergunta: string, compAnterior?: string): Lei
   e.soDescontos = /\bdescont/.test(texto) && /\b(quais|que|lista\w*|detalh\w*|cada)\b/.test(texto);
   if (!e.rubrica) {
     const t = texto.match(/\b(?:rubrica|verba) (?:de |do |da )?((?!de\b|do\b|da\b)[a-z]{4,}(?: (?:de )?[a-z]{4,})??)(?= esta| ta| e | certa| correta| errada| em | no | na |$)/)?.[1];
-    if (t && !/^(esta|certa|errada|correta|pesa|mais|folha|maior|tem|pagamento|desconto)/.test(t)) e.termoRubrica = t;
+    if (t && !/^(esta|certa|errada|correta|pesa|mais|folha|maior|tem|pagamento|desconto|parametriz|cadastrad|lancad|informad|usad)/.test(t)) e.termoRubrica = t;
   }
   e.contraAnterior = comparaComAnterior(texto);
   return { texto, modelo: mascarar(texto, pessoa.usados, e), entidades: e };

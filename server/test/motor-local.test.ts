@@ -449,6 +449,59 @@ describe('qualidade do texto', () => {
   });
 });
 
+// Escritas depois das regras prontas. Como teste cego: 23 de 40 intenções e 22 de 40
+// respostas certas antes dos ajustes; ficam aqui só para não regredir.
+const INEDITAS: Array<[string, string, string?]> = [
+  ['qual o montante líquido que sai do caixa em agosto?', 'resumo', '16.595,71'],
+  ['me dá os números de julho', 'resumo', '07/2026'],
+  ['o que tá impedindo de encerrar a competência?', 'nao_fecha', 'S-1299'],
+  ['dá pra mandar o fechamento já?', 'nao_fecha', 'ponto'],
+  ['quanto o aprendiz botou no bolso em julho', 'valor_trabalhador', '1.017,50'],
+  ['preciso do salário da sintética dois', 'valor_trabalhador', '4.912,74'],
+  ['abre o contracheque do três', 'demonstrativo', 'Aviso prévio'],
+  ['o que abateram do sintético um?', 'demonstrativo', 'Vale-transporte'],
+  ['em que função o sintético um está registrado?', 'ficha_trabalhador', 'Assistente administrativo'],
+  ['desde quando a sintética dois está com a gente?', 'ficha_trabalhador', '15/08/2023'],
+  ['somos quantos aqui?', 'lista_trabalhadores', '4 trabalhadores'],
+  ['quem é o mais bem pago?', 'ranking', 'Trabalhador Sintético Três'],
+  ['quem tem o contracheque mais magro', 'ranking', 'Aprendiz'],
+  ['alguém ganha abaixo de 2 mil?', 'ranking', 'Aprendiz'],
+  ['onde vai mais dinheiro nessa folha?', 'ranking_rubricas', 'Salário base'],
+  ['qual desconto come mais?', 'ranking_rubricas', 'INSS'],
+  ['de um mês pro outro, a despesa com pessoal subiu?', 'comparacao', '07/2026'],
+  ['contrasta junho e agosto pra mim', 'comparacao', '06/2026'],
+  ['alguém pediu as contas ou foi mandado embora?', 'movimentacao', 'Sintético Três'],
+  ['chegou funcionário novo em junho?', 'movimentacao', 'Aprendiz'],
+  ['o dia limite pra acertar com o rapaz que saiu', 'prazo_rescisao', '30/08/2026'],
+  ['tem salário que ainda não caiu?', 'pagamentos', 'Aprendiz'],
+  ['paguei diferente do que estava no holerite de alguém?', 'pagamentos', '10,00'],
+  ['quando tenho que recolher as contribuições de agosto?', 'guias', '18/09/2026'],
+  ['o que não posso deixar atrasar', 'guias', '/09/2026'],
+  ['quanto ficou a previdência em julho?', 'tributo', '07/2026'],
+  ['quanto vai de fundo de garantia', 'tributo|guias', '1.235,33'],
+  ['o que a receita apurou é igual ao que a folha diz?', 'prova_real', 'totalizadores'],
+  ['a verba de salário base incide fgts?', 'rubrica', 'Incidência FGTS'],
+  ['tem alguma verba parametrizada errado?', 'auditoria_rubricas', '17 rubricas'],
+  ['bate o olho na folha e me diz se tem algo fora da curva', 'anomalias', 'rescisão'],
+  ['lista tudo que preciso arrumar', 'pendencias', 'S-1299'],
+  ['esses cálculos são de confiança?', 'confianca', 'Conferido'],
+  ['que arquivo ainda tô devendo pro sistema?', 'faltam_importar', 'S-1299'],
+  ['o escritório mandou alguma coisa pro governo essa semana?', 'envios', '7 dias'],
+  ['errei um valor num evento já enviado, como arrumo?', 'conhecimento', 'etifica'],
+  ['o que transmito antes: admissão ou rubrica?', 'conhecimento', 'S-1000'],
+  ['redige um recado pro dono da empresa pedindo o que está faltando', 'cobranca', 'Olá!'],
+  ['solta um PDF da folha de julho', 'relatorio', '07/2026'],
+  ['me recomenda um restaurante', 'fora_do_assunto', 'Só trato'],
+];
+describe('perguntas ditas de outro jeito', () => {
+  it.each(INEDITAS)('%s', async (pergunta, esperada, trecho) => {
+    const it = interpretarPergunta(arm, EMPRESA, tab, pergunta, '2026-08', [], HOJE);
+    expect(esperada.split('|')).toContain(it.intencao);
+    const r = await consultaLocal(arm, EMPRESA, tab, pergunta, '2026-08', [], HOJE);
+    expect(r.resposta).toContain(trecho);
+  });
+});
+
 describe('classificador por exemplos', () => {
   it('tem de 15 a 25 frases por intenção', () => {
     const porIntencao = new Map<string, number>();
