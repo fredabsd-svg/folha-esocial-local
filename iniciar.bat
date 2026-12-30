@@ -50,11 +50,13 @@ if not exist "node_modules" (
 if "!RECOMPILAR!"=="1" goto compilar
 if not exist "server\dist\index.js" goto compilar
 if not exist "web\dist\index.html" goto compilar
+node scripts\verificar-build.mjs || goto compilar
 goto verificar_porta
 
 :compilar
 echo Compilando o sistema e a interface...
 call npm run build || goto erro
+node scripts\verificar-build.mjs --registrar || goto erro
 
 :verificar_porta
 set "PORTA=%FOLHA_PORTA%"
