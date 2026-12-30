@@ -199,7 +199,22 @@ export function validarUrlProvedor(url: string): string {
     throw new Error('Endereço de metadados de nuvem bloqueado por segurança.');
   }
 
+  if (u.search || u.hash) throw new Error('Informe a URL base sem parâmetros ou fragmentos.');
+  if (u.protocol === 'http:' && !['localhost', '127.0.0.1', '::1'].includes(host))
+    throw new Error('Para provedores externos, use HTTPS.');
   return u.toString().replace(/\/+$/, '');
+}
+
+// Repete uma única vez somente quando o provedor indica falha temporária e não houve resposta utilizável.
+async function enviarAoProvedor(url: string, init: RequestInit): Promise<Response> {
+  const opcoes: RequestInit = { ...init, redirect: 'error' };
+  const primeira = await fetch(url, opcoes);
+  if (![429,502,503,504,529].includes(primeira.status)) return primeira;
+  const pausa = Number(primeira.headers.get('retry-after') ?? '1');
+  if (!Number.isFinite(pausa) || pausa < 0 || pausa > 5) return primeira;
+  await primeira.body?.cancel();
+  await new Promise(resolve => setTimeout(resolve, pausa * 1000));
+  return fetch(url, opcoes);
 }
 
 // ------------------------------------------------------------------ auxiliares
@@ -440,7 +455,7 @@ async function chatOpenAiCompat(
 
       let resp: Response;
       try {
-        resp = await fetch(`${baseUrl}/chat/completions`, {
+        resp = await enviarAoProvedor(`${baseUrl}/chat/completions`, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
@@ -525,6 +540,7 @@ async function chatOpenAiCompat(
     }
 
     historico.push({
+      ...msg,
       role: 'assistant',
       content: typeof msg.content === 'string' ? msg.content : extrairTextoOpenAi(msg.content) || null,
       tool_calls: toolCalls,
@@ -665,7 +681,7 @@ async function chatGemini(
 
       let resp: Response;
       try {
-        resp = await fetch(endpoint, {
+        resp = await enviarAoProvedor(endpoint, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
@@ -821,7 +837,7 @@ async function chatAnthropic(
 
       let resp: Response;
       try {
-        resp = await fetch(`${baseUrl}/messages`, {
+        resp = await enviarAoProvedor(`${baseUrl}/messages`, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
@@ -941,13 +957,15 @@ export async function testarConexaoIa(
   try {
     validarUrlProvedor(cfg.baseUrl);
     const res = await executarChatComFerramentas(
-      { ...cfg, temperatura: 0, maxTokens: Math.min(cfg.maxTokens || 64, 64) },
+      { ...cfg, temperatura: 0, maxTokens: Math.min(cfg.maxTokens || 512, 512) },
       'Você está respondendo a um teste de conectividade. Responda apenas com "OK".',
       [{ role: 'user', content: 'Responda apenas OK.' }],
       [],
       async () => ({}),
       1,
     );
+    if (!res.resposta.trim() || /^(O modelo .*não retornou|Não foi possível concluir)/i.test(res.resposta))
+      throw new Error('Modelo sem resposta textual. Verifique o modelo e o limite de saída.');
     return {
       ok: true,
       modelo: res.modelo,

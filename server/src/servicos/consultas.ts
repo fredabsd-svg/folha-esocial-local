@@ -127,7 +127,7 @@ export function resumoCarteira(arm: Armazenamento): Map<string, ResumoCarteiraEm
   return mapa;
 }
 
-export function painel(db: DB, tab: Tabelas, empresa?: string) {
+export function painel(db: DB, tab: Tabelas, empresa?: string, selecionada?: string) {
   const contagensEventos = db
     .prepare(
       `SELECT
@@ -148,11 +148,13 @@ export function painel(db: DB, tab: Tabelas, empresa?: string) {
     .all();
   if (!empresa) return { geral, ultimasImportacoes };
   const d = new Dados(db, empresa);
-  const comps = d
+  const periodos = d
     .competencias()
     .filter((c) => /^\d{4}(-\d{2})?$/.test(c))
-    .sort((a, b) => b.localeCompare(a))
-    .slice(0, 24);
+    .sort((a, b) => b.localeCompare(a));
+  // Limita o custo sem ocultar o período selecionado.
+  const inicio = Math.max(0, periodos.indexOf(selecionada ?? '') - 20);
+  const comps = periodos.slice(inicio, inicio + 24);
   const porTipo = db
     .prepare(`SELECT tipo, count(*) n FROM eventos WHERE emp_chave = ? AND situacao = 'ativo' GROUP BY tipo ORDER BY tipo`)
     .all(empresa);
@@ -162,19 +164,27 @@ export function painel(db: DB, tab: Tabelas, empresa?: string) {
     const fech = [...d.doPeriodo('S-1299', c, ind), ...d.doPeriodo('S-1298', c, ind)].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
     const soma = (k: 'proventos' | 'descontos' | 'liquido' | 'pago') =>
       Math.round(f.reduce((a, t) => a + (typeof t[k].v === 'number' ? (t[k].v as number) * 100 : 0), 0)) / 100;
+    const dms = f.flatMap(t => t.dms);
+    const pagos = dms.filter(dm => typeof dm.pago.v === 'number');
+    const conciliados = pagos.filter(dm => ['ok', 'arredondamento'].includes(dm.conferenciaLiquido.status));
     return {
       competencia: c,
+      demonstrativos: dms.length,
+      pagamentosIdentificados: pagos.length,
+      conciliados: conciliados.length,
+      incompletos: f.filter(t => t.conferencias.some(cf => cf.status === 'incompleto')).length,
+      totaisParciais: f.some(t => [t.proventos, t.descontos, t.liquido].some(v => typeof v.v !== 'number' || !!v.c?.incompleto?.length)),
       trabalhadores: f.length,
       proventos: soma('proventos'),
       descontos: soma('descontos'),
       liquido: soma('liquido'),
-      pago: soma('pago'),
+      pago: pagos.length ? pagos.reduce((a,dm) => a + Math.round(Number(dm.pago.v) * 100), 0) / 100 : null,
       divergencias: f.reduce((a, t) => a + t.pendencias.filter((p) => p.categoria === 'divergencia').length, 0),
       pendencias: f.reduce((a, t) => a + t.pendencias.filter((p) => p.nivel !== 'info').length, 0),
       fechamento: fech ? (fech.tipo === 'S-1299' ? 'fechada' : 'reaberta') : 'sem S-1299',
     };
   });
-  return { geral, ultimasImportacoes, empresa: { porTipo, competencias: comps, resumo } };
+  return { geral, ultimasImportacoes, empresa: { porTipo, competencias: comps, resumo, totalPeriodos: periodos.length } };
 }
 
 export interface FiltroEventos {
@@ -300,8 +310,10 @@ export function listarTrabalhadores(db: DB, tab: Tabelas, empresa: string, compe
     if (lista) lista.push(e);
     else s1200PorCpf.set(e.cpf, [e]);
   }
-  const refData = competencia ? ultimoDiaMes(competencia) : new Date().toISOString().slice(0, 10);
-  const folha = new Map<string, TrabalhadorFolha>(competencia ? montarFolha(d, tab, competencia, '1').map((t) => [t.cpf, t]) : []);
+  const anual = competencia?.length === 4;
+  const refData = competencia ? ultimoDiaMes(anual ? competencia + '-12' : competencia) : new Date().toISOString().slice(0, 10);
+  const folha = new Map<string, TrabalhadorFolha>(competencia ? montarFolha(d, tab, competencia, anual ? '2' : '1').map((t) => [t.cpf, t]) : []);
+  for (const cpf of folha.keys()) cpfs.add(cpf);
   const termo = q ? q.toLowerCase() : '';
   const termoDigitos = q ? q.replace(/\D/g, '') || '§' : '';
   const r = [];
@@ -364,7 +376,12 @@ export function detalheTrabalhador(db: DB, tab: Tabelas, empresa: string, cpf: s
     eventoPk: a.evIni?.pk ?? a.evFim?.pk,
   }));
   const desl = desligamento(d, cpf, mat);
-  const comps = [...new Set(d.doTrabalhador('S-1200', cpf).map((e) => `${e.perApur}|${e.indApuracao ?? '1'}`))].sort().reverse();
+  const rescisoes = [...d.doTrabalhador('S-2299', cpf), ...d.doTrabalhador('S-2399', cpf)]
+    .filter(e => e.dataRef).map(e => e.dataRef!.slice(0, 7) + '|1');
+  const comps = [...new Set([
+    ...d.doTrabalhador('S-1200', cpf).filter(e => e.perApur).map(e => e.perApur + '|' + (e.indApuracao ?? '1')),
+    ...rescisoes,
+  ])].sort().reverse();
   const remuneracoes = comps.map((k) => {
     const [per, ind] = k.split('|');
     const t = montarFolha(d, tab, per, ind, { cpfs: [cpf] })[0];

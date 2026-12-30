@@ -43,9 +43,9 @@ export function GraficoEvolucaoFolha({
     );
   }
 
-  const W = 700;
+  const W = 630;
   const H = 248;
-  const padEsq = 66;
+  const padEsq = 81;
   const padDir = 20;
   const padTopo = 22;
   const padBase = 36;
@@ -60,15 +60,17 @@ export function GraficoEvolucaoFolha({
   const exp = Math.pow(10, Math.floor(Math.log10(maxVal)));
   const topo = Math.ceil((maxVal * 1.12) / (exp / 2)) * (exp / 2);
 
+  const piso = Math.min(0, ...ordenado.map(d => d.liquido));
+  const amplitude = topo - piso;
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((p) => ({
-    val: topo * p,
+    val: piso + amplitude * p,
     y: padTopo + areaH * (1 - p),
   }));
 
   const step = areaW / ordenado.length;
   const larguraGrupo = Math.min(step * 0.66, 68);
   const larguraBarra = Math.max(8, Math.min(26, (larguraGrupo - 6) / 2));
-  const yDe = (v: number) => padTopo + areaH - (Math.max(0, v) / topo) * areaH;
+  const yDe = (v: number) => padTopo + areaH - ((v - piso) / amplitude) * areaH;
 
   const pontosLiquido = ordenado.map((d, i) => ({
     x: padEsq + i * step + step / 2,
@@ -91,14 +93,14 @@ export function GraficoEvolucaoFolha({
           <span className="leg-item"><i className="leg-cor descontos" /> Descontos</span>
           <span className="leg-item"><i className="leg-cor liquido" /> Líquido calculado</span>
         </div>
-        {aoSelecionar && <span className="legenda">Clique em uma competência para selecionar</span>}
+        {ordenado.some(d => d.divergencias > 0) && <span className="legenda"><i className="ponto-divergencia" /> Divergência</span>}
       </div>
 
       <div className="grafico-palco">
         <svg
           viewBox={`0 0 ${W} ${H}`}
           className="grafico-svg"
-          role="img"
+          role="group"
           aria-label="Evolução da folha por competência: proventos, descontos e líquido"
         >
           {/* Linhas de grade horizontais */}
@@ -122,8 +124,8 @@ export function GraficoEvolucaoFolha({
             const cx = padEsq + i * step + step / 2;
             const selecionada = d.competencia === competenciaAtiva;
             const emFoco = ativoIdx === i;
-            const hProv = Math.max(2, (Math.max(0, d.proventos) / topo) * areaH);
-            const hDesc = Math.max(2, (Math.max(0, d.descontos) / topo) * areaH);
+            const hProv = Math.max(0, yDe(0) - yDe(d.proventos));
+            const hDesc = Math.max(0, yDe(0) - yDe(d.descontos));
             const xProv = cx - larguraBarra - 3;
             const xDesc = cx + 3;
 
@@ -158,7 +160,7 @@ export function GraficoEvolucaoFolha({
                 {/* Barra Proventos */}
                 <rect
                   x={xProv}
-                  y={padTopo + areaH - hProv}
+                  y={yDe(0) - hProv}
                   width={larguraBarra}
                   height={hProv}
                   rx="3"
@@ -168,7 +170,7 @@ export function GraficoEvolucaoFolha({
                 {/* Barra Descontos */}
                 <rect
                   x={xDesc}
-                  y={padTopo + areaH - hDesc}
+                  y={yDe(0) - hDesc}
                   width={larguraBarra}
                   height={hDesc}
                   rx="3"

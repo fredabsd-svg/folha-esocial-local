@@ -6,7 +6,8 @@ import { arred, somar, ultimoDiaMes } from '../calculo/regras.js';
 import type { Campo, Documento, Linha, Val } from '../compartilhado/tipos.js';
 import { cadastro, descricaoTipo } from '../dominio/cadastros.js';
 import { num, va, vc } from '../dominio/dados.js';
-import { type Conferencia, descricaoCategoria, type ItemRem, montarFolha, type TrabalhadorFolha } from '../dominio/folha.js';
+import { consolidarFgts5013, somarS5002Periodo } from '../dominio/totalizadores.js';
+import { somaFgts5003, type Conferencia, descricaoCategoria, type ItemRem, montarFolha, type TrabalhadorFolha } from '../dominio/folha.js';
 import { descrever, descreverCr, NAT_RUBR, UND_SAL_FIXO } from '../esocial/catalogo.js';
 import { desc, txt } from '../xml/arvore.js';
 import {
@@ -172,7 +173,7 @@ export function extratoMensal(cx: Contexto): Documento {
       { rotulo: 'Base do INSS (rubricas)', val: b.cpRubricas },
       { rotulo: 'INSS calculado pelo eSocial (S-5001)', val: b.cpCalcESocial },
       { rotulo: 'INSS descontado (S-5001)', val: b.cpDescSeg },
-      { rotulo: 'INSS recalculado', val: b.inssCalc ?? va('Não recalculado', 'moeda') },
+      { rotulo: 'INSS recalculado', val: b.inssTotalCalc ?? b.inssCalc ?? va('Não recalculado', 'moeda') },
       { rotulo: 'Base do FGTS (S-5003)', val: b.fgtsBaseXml },
       { rotulo: 'FGTS (S-5003)', val: b.fgtsDepXml },
       { rotulo: 'FGTS recalculado', val: b.fgtsCalc },
@@ -215,7 +216,7 @@ export function extratoMensal(cx: Contexto): Documento {
 // ------------------------------------------------------------------ Movimentos
 function valorCalculadoItem(t: TrabalhadorFolha, i: ItemRem): Val | null {
   const itens = t.dms.flatMap((d) => d.itens);
-  if ((i.rub.cp === '31' || i.rub.cp === '32') && itens.filter((x) => x.rub.cp === i.rub.cp).length === 1) return t.bases.inssCalc ?? null;
+  if ((i.rub.cp === '31' || i.rub.cp === '32') && itens.filter((x) => x.rub.cp === i.rub.cp).length === 1) return (i.rub.cp === '32' ? t.bases.inss13Calc : t.bases.inssCalc) ?? null;
   if (i.rub.ir === '31' && itens.filter((x) => x.rub.ir === '31').length === 1) return t.bases.irrf_mensal_calc ?? null;
   if (i.rub.ir === '33' && itens.filter((x) => x.rub.ir === '33').length === 1) return t.bases.irrf_ferias_calc ?? t.bases.irrf_mensal_calc ?? null;
   if (i.rub.ir === '32' && itens.filter((x) => x.rub.ir === '32').length === 1) return t.bases.irrf_13_calc ?? null;
@@ -441,10 +442,71 @@ export function relacaoLiquidos(cx: Contexto): Documento {
   return doc;
 }
 
+// Um valor ausente não participa de um total completo nem vira zero.
+function totalConhecido(valores: Array<Val | undefined>, campo: string): Val {
+  if (!valores.length) return va('Não há registros para este filtro', 'moeda');
+  const numeros = valores.map(num).filter((n): n is number => n != null);
+  if (numeros.length !== valores.length || valores.some(v => v?.c?.incompleto?.length)) {
+    return va('Total incompleto. Confira os valores individuais de ' + campo, 'moeda');
+  }
+  return vc(somar(numeros), { regra: 'TOTAL_FOLHA', versao: '1', formula: 'Σ ' + campo, parametros: { pessoas: numeros.length } }, 'moeda');
+}
+
+export function folhaAnalitica(cx: Contexto): Documento {
+  const pessoas = folha(cx);
+  const doc = documentoBase(cx, 'folha_analitica', cx.p.indApuracao === '2' ? 'Folha analítica do 13º salário' : 'Folha analítica de pagamento', [], 'paisagem');
+  const tabela = pessoas.map(t => {
+    const pagos = t.dms.filter(dm => num(dm.pago) != null).length;
+    const incompleto = !t.dms.length || t.dms.some(dm => dm.conferenciaLiquido.status === 'incompleto' || dm.conferenciaLiquido.status === 'sem_referencia');
+    const situacao = !t.dms.length ? 'Sem demonstrativos' : t.dms.some(dm => dm.conferenciaLiquido.status === 'divergente') ? 'Divergente'
+      : pagos < t.dms.length ? (pagos ? 'Parcial' : 'Sem S-1210') : incompleto ? 'Incompleto'
+      : t.dms.some(dm => dm.conferenciaLiquido.status === 'arredondamento') ? 'Arredondamento' : 'Confere';
+    return linha({
+      nome: t.nome, cpf: mascararCpf(t.cpfVal, cx.p.mascararCpf),
+      prov: t.proventos, desc: t.descontos, liq: t.liquido, pago: t.pago,
+      cobertura: `${pagos} de ${t.dms.length}`, situacao,
+      inss: t.bases.inssTotalRubricas ?? va('Retenção não identificada', 'moeda'),
+      irrf: t.bases.irrfTotalRetido ?? va('Retenção não identificada', 'moeda'),
+      fgts: t.bases.fgtsDepXml ?? va('S-5003 ausente', 'moeda'),
+    });
+  });
+  const dms = pessoas.flatMap(t => t.dms);
+  const pagamentos = dms.filter(dm => num(dm.pago) != null);
+  const faltam = dms.length - pagamentos.length;
+  if (pessoas.length) tabela.push(linha({
+    nome: `Total · ${pessoas.length} trabalhador(es)`,
+    prov: totalConhecido(pessoas.map(t => t.proventos), 'proventos'),
+    desc: totalConhecido(pessoas.map(t => t.descontos), 'descontos'),
+    liq: totalConhecido(pessoas.map(t => t.liquido), 'líquidos'),
+    pago: faltam ? va('Há demonstrativos sem pagamento vinculado', 'moeda') : totalConhecido(pessoas.map(t => t.pago), 'pagamentos'),
+    cobertura: `${pagamentos.length} de ${dms.length}`,
+    inss: totalConhecido(pessoas.map(t => t.bases.inssTotalRubricas), 'INSS'),
+    irrf: totalConhecido(pessoas.map(t => t.bases.irrfTotalRetido), 'IRRF'),
+    fgts: totalConhecido(pessoas.map(t => t.bases.fgtsDepXml), 'FGTS'),
+  }, 'total'));
+  doc.blocos.push({
+    titulo: 'Composição e conciliação por CPF',
+    tabela: {
+      colunas: [col('nome', 'Trabalhador'), col('cpf', 'CPF'), col('prov', 'Proventos', 'moeda'), col('desc', 'Descontos', 'moeda'),
+        col('liq', 'Líquido', 'moeda'), col('pago', 'Pago S-1210', 'moeda'), col('cobertura', 'Vinculados'), col('situacao', 'Conciliação'),
+        col('inss', 'INSS retido', 'moeda'), col('irrf', 'IRRF retido', 'moeda'), col('fgts', 'FGTS S-5003', 'moeda')],
+      linhas: tabela,
+    },
+    notas: [
+      pessoas.length ? 'Valores em reais. INSS e IRRF já compõem os descontos. O FGTS é apresentado separadamente.' : 'Nenhum trabalhador localizado para o período e os filtros.',
+      'A conciliação compara o líquido de cada demonstrativo ao S-1210. Vinculados indica a quantidade com valor de pagamento sobre o total.',
+      'A coluna Pago mostra somente pagamentos vinculados, inclusive os parciais. Um total ausente indica dados insuficientes.',
+    ],
+  });
+  for (const t of pessoas) contarPendencias(doc, t.pendencias);
+  doc.estatisticas = { trabalhadores: pessoas.length, demonstrativos: dms.length, semPagamento: faltam };
+  return doc;
+}
+
 // ------------------------------------------------------------------ Resumo mensal
 export function resumoMensal(cx: Contexto): Documento {
   const eh13 = cx.p.indApuracao === '2';
-  const doc = documentoBase(cx, 'resumo', 'Resumo mensal da folha', [], 'paisagem');
+  const doc = documentoBase(cx, 'resumo', eh13 ? 'Resumo do 13º salário' : 'Resumo mensal da folha', [], 'paisagem');
   const lista = folha(cx);
   interface Agreg {
     cod: string;
@@ -500,7 +562,7 @@ export function resumoMensal(cx: Contexto): Documento {
           trab: a.cpfs.size,
           ref: a.qtd.length ? somar(a.qtd) : null,
           informado: vc(somar(a.valor), refSoma(a.valor.length), 'moeda'),
-          calculado: a.temCalc ? vc(somar(a.calc), { regra: 'SOMA_RECALCULO', versao: '1', formula: 'Σ valores recalculados (INSS/IRRF)' }, 'moeda') : null,
+          calculado: a.temCalc && a.calc.length === a.valor.length ? vc(somar(a.calc), { regra: 'SOMA_RECALCULO', versao: '1', formula: 'Σ valores recalculados (INSS/IRRF)' }, 'moeda') : null,
         }),
       );
     }
@@ -558,28 +620,32 @@ export function resumoMensal(cx: Contexto): Documento {
       )
     : va('Pagamentos (S-1210) não importados', 'moeda');
 
-  const irrfRetidoFolha = somaChaves(
-    eh13 ? ['irrf_13_retido'] : ['irrf_mensal_retido', 'irrf_ferias_retido', 'irrf_13_retido'],
-    'Σ IRRF retido nas rubricas (codIncIRRF 31/32/33)',
-    'Sem IRRF retido em folha',
-  );
-  const irrfS5002 = somaChaves(
-    eh13 ? ['irrf13S5002', 'irrfS5002'] : ['irrfS5002', 'irrf13S5002'],
-    'Σ IRRF apurado no S-5002 (vlrCRMen / vlrCR13Men)',
-    'S-5002 não importado',
-  );
+  const irrfRetidoFolha = soma('irrfTotalRetido', 'Sem IRRF retido em folha');
+  const caixa = cx.d.doPeriodo('S-5002', cx.p.competencia!);
+  const irrfS5002 = caixa.some(ev => ['vlrCRMen', 'vlrCR13Men', 'vlrCRDia'].some(c => desc(ev.raiz, c).length))
+    ? vc(somarS5002Periodo(caixa), { regra: 'IRRF_CAIXA', versao: '1', formula: 'Σ S-5002 do período de pagamento selecionado' }, 'moeda')
+    : va('Sem totalizador de caixa S-5002 no período', 'moeda');
   const irrfRecalculado = somaChaves(
     eh13 ? ['irrf_13_calc'] : ['irrf_mensal_calc', 'irrf_ferias_calc', 'irrf_13_calc'],
     'Σ IRRF recalculado dos trabalhadores listados',
     'Sem IRRF recalculado',
   );
 
-  const inssS5001Calc = soma('cpCalcESocial');
-  const inssS5001Desc = soma('cpDescSeg');
-  const fgtsBaseS5003 = soma('fgtsBaseXml');
-  const fgtsDepS5003 = soma('fgtsDepXml');
+  const eventosCp = cx.d.doPeriodo('S-5001', cx.p.competencia!, cx.p.indApuracao ?? '1');
+  const somarCp = (campo: string) => {
+    const vals = eventosCp.flatMap(ev => desc(ev.raiz, campo)).map(c => Number(c.no.t)).filter(Number.isFinite);
+    return vals.length ? vc(somar(vals), { regra: 'TOTAL_CP', versao: '1', formula: 'Σ S-5001 / ' + campo }, 'moeda') : va('Sem ' + campo + ' no S-5001', 'moeda');
+  };
+  const inssS5001Calc = somarCp('vrCpSeg');
+  const inssS5001Desc = somarCp('vrDescSeg');
+  const fgtsPorCampo = (campo: 'remFGTS' | 'dpsFGTS') => {
+    const fgts = somaFgts5003(cx.d.doPeriodo('S-5003', cx.p.competencia!), campo);
+    return fgts.fontes.length ? vc(fgts.valor, { regra: 'FGTS_INDIVIDUAL', versao: '1', formula: 'Σ S-5003 / ' + campo, fontes: fgts.fontes }, 'moeda') : va('Sem ' + campo + ' no S-5003', 'moeda');
+  };
+  const fgtsBaseS5003 = fgtsPorCampo('remFGTS');
+  const fgtsDepS5003 = fgtsPorCampo('dpsFGTS');
 
-  const refLiq = { regra: 'LIQUIDO_EMPRESA', versao: '1', formula: 'Total de proventos − total de descontos' };
+  const pagamentosAusentes = lista.flatMap(t => t.dms).filter(dm => num(dm.pago) == null).length;
   const categorias = new Map<string, number>();
   for (const t of lista) categorias.set(t.categoria || '?', (categorias.get(t.categoria || '?') ?? 0) + 1);
   const fech = cx.d.doPeriodo('S-1299', cx.p.competencia!, cx.p.indApuracao ?? '1');
@@ -592,10 +658,10 @@ export function resumoMensal(cx: Contexto): Documento {
   const campos: Campo[] = [
     { rotulo: 'Trabalhadores na folha', val: lista.length },
     { rotulo: 'Por categoria', val: [...categorias].map(([c, n]) => `${c}: ${n}`).join(' · ') },
-    { rotulo: 'Total de proventos', val: vc(totais['Proventos'] ?? 0, refLiq, 'moeda') },
-    { rotulo: 'Total de descontos', val: vc(totais['Descontos'] ?? 0, refLiq, 'moeda') },
-    { rotulo: 'Líquido calculado', val: vc(somar([totais['Proventos'] ?? 0, -(totais['Descontos'] ?? 0)]), refLiq, 'moeda') },
-    { rotulo: 'Total líquido pago (S-1210)', val: totalLiquidoPago },
+    { rotulo: 'Total de proventos', val: totalConhecido(lista.map(t => t.proventos), 'proventos') },
+    { rotulo: 'Total de descontos', val: totalConhecido(lista.map(t => t.descontos), 'descontos') },
+    { rotulo: 'Líquido calculado', val: totalConhecido(lista.map(t => t.liquido), 'líquidos') },
+    { rotulo: pagamentosAusentes ? `Pago parcial (S-1210) · ${pagamentosAusentes} sem vínculo` : 'Total líquido pago (S-1210)', val: totalLiquidoPago },
     { rotulo: 'Base do INSS (Σ S-5001)', val: soma('cpXml') },
     { rotulo: 'INSS dos segurados — eSocial (Σ vrCpSeg)', val: inssS5001Calc },
     { rotulo: 'INSS descontado (Σ vrDescSeg)', val: inssS5001Desc },
@@ -648,13 +714,6 @@ export function resumoMensal(cx: Contexto): Documento {
     const campos5011: Campo[] = [
       { rotulo: 'Total S-5011 (todos os CRs)', val: vc(tot5011, ref5011, 'moeda') },
       { rotulo: 'INSS Segurados (Σ S-5001 vrCpSeg)', val: inssS5001Calc },
-      {
-        rotulo: 'Diferença (Total S-5011 − Σ S-5001)',
-        val:
-          num5001 != null
-            ? vc(arred(tot5011 - num5001), { regra: 'COMP_S5011_S5001', versao: '1', formula: 'Total S-5011 (segurados + patronal + terceiros) − Σ S-5001 (vrCpSeg)' }, 'moeda')
-            : va('S-5001 não importado para comparação', 'moeda'),
-      },
     ];
     if (valoresSeg5011.length) {
       const seg5011 = somar(valoresSeg5011);
@@ -677,7 +736,7 @@ export function resumoMensal(cx: Contexto): Documento {
       },
       campos: campos5011,
       colunasCampos: 3,
-      notas: ['A diferença entre o Total do S-5011 e Σ S-5001 reflete normalmente a parcela patronal, GILRAT/SAT e terceiros (CRs 1138/1646/1170+).'],
+      notas: ['A comparação com o S-5001 considera somente os códigos de segurados. O total geral inclui também os demais códigos de receita.'],
     });
   }
 
@@ -763,53 +822,15 @@ export function resumoMensal(cx: Contexto): Documento {
   // ---- Bloco S-5013 (FGTS Consolidado — base FGTS Digital)
   if (s5013.length) {
     const linhas5013: Linha[] = [];
-    const bases5013: number[] = [];
-    const dps5013: number[] = [];
-    const vrBaseFgts5013: number[] = [];
     for (const ev of s5013) {
-      for (const grupoBase of desc(ev.raiz, 'infoBaseFGTS')) {
-        for (const item of desc(grupoBase, 'basePerApur')) {
-          const tpValor = txt(item, 'tpValor') ?? '';
-          const indIncid = txt(item, 'indIncid');
-          const baseStr = txt(item, 'baseFGTS') ?? txt(item, 'remFGTS');
-          const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
-          const baseN = baseStr != null ? Number(baseStr) : null;
-          const vrN = vrStr != null ? Number(vrStr) : null;
-          if (baseN != null) bases5013.push(baseN);
-          if (vrN != null) vrBaseFgts5013.push(vrN);
-          const campoBase = txt(item, 'baseFGTS') != null ? 'baseFGTS' : 'remFGTS';
-          const campoVr = txt(item, 'vrFGTS') != null ? 'vrFGTS' : 'dpsFGTS';
-          linhas5013.push(
-            linha({
-              grupo: 'Base (infoBaseFGTS/basePerApur)',
-              tp: tpValor + (indIncid ? ` (incid. ${indIncid})` : ''),
-              base: baseN != null ? { v: baseN, o: 'xml', f: 'moeda', x: { tipoEvento: 'S-5013', eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: `${item.caminho}/${campoBase}` } } : null,
-              valor: vrN != null ? { v: vrN, o: 'xml', f: 'moeda', x: { tipoEvento: 'S-5013', eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: `${item.caminho}/${campoVr}` } } : null,
-            }),
-          );
-        }
-      }
-      for (const grupoDps of desc(ev.raiz, 'infoDpsFGTS')) {
-        for (const item of desc(grupoDps, 'dpsPerApur')) {
-          const tpDps = txt(item, 'tpDps') ?? '';
-          const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
-          const vrN = vrStr != null ? Number(vrStr) : null;
-          if (vrN != null) dps5013.push(vrN);
-          const campoVr = txt(item, 'vrFGTS') != null ? 'vrFGTS' : 'dpsFGTS';
-          linhas5013.push(
-            linha({
-              grupo: 'Depósito (infoDpsFGTS/dpsPerApur)',
-              tp: tpDps,
-              base: null,
-              valor: vrN != null ? { v: vrN, o: 'xml', f: 'moeda', x: { tipoEvento: 'S-5013', eventoId: ev.eventoId, recibo: ev.recibo, arquivo: ev.arquivo, campo: `${item.caminho}/${campoVr}` } } : null,
-            }),
-          );
-        }
-      }
+      const item = consolidarFgts5013([ev]);
+      const temBase = ['baseFGTSE','baseFGTS','remFGTS'].some(c => desc(ev.raiz, c).length);
+      linhas5013.push(linha({ grupo: 'S-5013', tp: ev.eventoId, base: temBase ? item.base : null, valor: item.deposito }));
     }
-    const totBase5013 = bases5013.length ? somar(bases5013) : null;
-    const totDep5013 = dps5013.length ? somar(dps5013) : vrBaseFgts5013.length ? somar(vrBaseFgts5013) : null;
-    const ref5013 = { regra: 'SOMA_S5013', versao: '1', formula: 'Σ infoBaseFGTS/basePerApur e infoDpsFGTS/dpsPerApur do S-5013' };
+    const fgts = consolidarFgts5013(s5013);
+    const totBase5013 = linhas5013.some(l => l.c.base != null) ? fgts.base : null;
+    const totDep5013 = fgts.deposito;
+    const ref5013 = { regra: 'SOMA_S5013', versao: '2', formula: 'Σ bases e depósitos sem duplicar espelhos ou incluir a parcela compensatória' };
     linhas5013.push(
       linha(
         {
@@ -845,7 +866,7 @@ export function resumoMensal(cx: Contexto): Documento {
     doc.blocos.push({
       titulo: 'S-5013 — FGTS Consolidado (base FGTS Digital)',
       tabela: {
-        colunas: [col('grupo', 'Grupo'), col('tp', 'Tipo (tpValor / tpDps)'), col('base', 'Base FGTS (R$)', 'moeda'), col('valor', 'Valor FGTS (R$)', 'moeda')],
+        colunas: [col('grupo', 'Grupo'), col('tp', 'Identificador do evento'), col('base', 'Base FGTS (R$)', 'moeda'), col('valor', 'Valor FGTS (R$)', 'moeda')],
         linhas: linhas5013,
       },
       campos: campos5013,
@@ -873,7 +894,7 @@ export function divergencias(cx: Contexto): Documento {
   const linhas: Linha[] = [];
   for (const t of lista) {
     for (const c of t.conferencias) {
-      if (!incluirOk && (c.status === 'ok' || c.status === 'nao_aplicavel' || c.status === 'sem_referencia')) continue;
+      if (!incluirOk && (c.status === 'ok' || c.status === 'nao_aplicavel')) continue;
       linhas.push(
         linha({
           trab: t.nome.o !== 'ausente' ? t.nome : mascararCpf(t.cpfVal, cx.p.mascararCpf),

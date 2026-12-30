@@ -101,7 +101,15 @@ export function aplicarModelo(doc: Documento, modelo?: ModeloRelatorio) {
   const ocultas = new Set(modelo?.colunasOcultas ?? []);
   if (ocultas.size) {
     for (const b of doc.blocos) {
-      if (b.tabela) b.tabela.colunas = b.tabela.colunas.filter((c) => !ocultas.has(c.id));
+      if (b.tabela) {
+        b.tabela.colunas = b.tabela.colunas.filter((c) => !ocultas.has(c.id));
+        if (!b.tabela.colunas.length) {
+          delete b.tabela;
+          b.notas = [...(b.notas ?? []), 'Todas as colunas desta tabela foram ocultadas no modelo.'];
+        } else {
+          for (const linha of b.tabela.linhas) for (const id of ocultas) delete linha.c[id];
+        }
+      }
     }
   }
   if (modelo?.rodape) doc.subtitulo = [doc.subtitulo, modelo.rodape].filter(Boolean).join(' — ');

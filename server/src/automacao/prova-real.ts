@@ -4,15 +4,15 @@
  * (Σ S-5001, Σ S-5003, Σ S-5002) com os totalizadores oficiais consolidados da
  * empresa no fechamento (S-5011, S-5013, S-5012).
  *
- * Permite provar matematicamente se 100% da folha está coberta ou exatamente
- * qual perfil de trabalhador está faltando (CLT/aprendiz vs sócio/autônomo TSVE).
+ * Diferenças sugerem hipóteses de revisão. Valores iguais não provam cobertura integral.
  */
 import { arred, cent, somar } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento } from '../db/armazenamento.js';
-import { Dados, type EvCarregado, num } from '../dominio/dados.js';
-import { fmt, montarFolha } from '../dominio/folha.js';
-import { desc, txt, um } from '../xml/arvore.js';
+import { Dados, type EvCarregado } from '../dominio/dados.js';
+import { fmt, montarFolha, somaFgts5003 } from '../dominio/folha.js';
+import { consolidarFgts5013, somarS5002Periodo } from '../dominio/totalizadores.js';
+import { desc, txt } from '../xml/arvore.js';
 
 export type StatusProvaReal =
   | 'reconciliado'
@@ -38,7 +38,7 @@ export interface ResultadoProvaReal {
 }
 
 const TOLERANCIA = 0.05;
-const TP_FGTS_EXCLUIDOS = new Set(['41', '42', '43', '44']);
+
 
 function somarS5001PorCr(evs: EvCarregado[]): { total: number; cr1082: number; cr1099: number } {
   let totalCent = 0;
@@ -62,43 +62,6 @@ function somarS5001PorCr(evs: EvCarregado[]): { total: number; cr1082: number; c
     }
   }
   return { total: totalCent / 100, cr1082: cr1082Cent / 100, cr1099: cr1099Cent / 100 };
-}
-
-function somarS5003Regular(evs: EvCarregado[]): number {
-  let totalCent = 0;
-  for (const ev of evs) {
-    const grupos = [...desc(ev.raiz, 'basePerApur'), ...desc(ev.raiz, 'basePerAntE')];
-    if (grupos.length) {
-      for (const g of grupos) {
-        const tpValor = txt(g, 'tpValor');
-        if (tpValor && TP_FGTS_EXCLUIDOS.has(tpValor)) continue;
-        const dps = um(g, 'dpsFGTS');
-        if (dps?.no.t !== undefined) totalCent += cent(Number(dps.no.t));
-      }
-    } else {
-      for (const dps of desc(ev.raiz, 'dpsFGTS')) {
-        totalCent += cent(Number(dps.no.t ?? 0));
-      }
-    }
-  }
-  return totalCent / 100;
-}
-
-function somarS5002Periodo(evs: EvCarregado[]): number {
-  let totalCent = 0;
-  for (const ev of evs) {
-    for (const tot of desc(ev.raiz, 'totApurMen')) {
-      const vMen = txt(tot, 'vlrCRMen');
-      if (vMen !== undefined) totalCent += cent(Number(vMen));
-      const v13 = txt(tot, 'vlrCR13Men');
-      if (v13 !== undefined) totalCent += cent(Number(v13));
-    }
-    for (const totDia of desc(ev.raiz, 'totApurDia')) {
-      const vDia = txt(totDia, 'vlrCRDia');
-      if (vDia !== undefined) totalCent += cent(Number(vDia));
-    }
-  }
-  return totalCent / 100;
 }
 
 function extrairS5011(evs: EvCarregado[]): {
@@ -143,41 +106,13 @@ function extrairS5011(evs: EvCarregado[]): {
 
   return {
     presente: true,
-    segurados: somar(valsSeg),
+    segurados: valsSeg.length ? somar(valsSeg) : null,
     cr1082: somar(vals1082),
     cr1099: somar(vals1099),
     temInfoCRContrib,
     temSeguradosCR: valsSeg.length > 0,
     totalTodosCR: somar(valsTodos),
   };
-}
-
-function extrairS5013(evs: EvCarregado[]): { presente: boolean; deposito: number | null } {
-  if (!evs.length) return { presente: false, deposito: null };
-  const dpsValores: number[] = [];
-  const baseValores: number[] = [];
-
-  for (const ev of evs) {
-    for (const grupoDps of desc(ev.raiz, 'infoDpsFGTS')) {
-      for (const item of desc(grupoDps, 'dpsPerApur')) {
-        const tp = txt(item, 'tpDps') ?? txt(item, 'tpValor') ?? '';
-        if (tp && TP_FGTS_EXCLUIDOS.has(tp)) continue;
-        const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
-        if (vrStr !== undefined) dpsValores.push(Number(vrStr));
-      }
-    }
-    for (const grupoBase of desc(ev.raiz, 'infoBaseFGTS')) {
-      for (const item of desc(grupoBase, 'basePerApur')) {
-        const tp = txt(item, 'tpValor') ?? '';
-        if (tp && TP_FGTS_EXCLUIDOS.has(tp)) continue;
-        const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
-        if (vrStr !== undefined) baseValores.push(Number(vrStr));
-      }
-    }
-  }
-
-  const deposito = dpsValores.length ? somar(dpsValores) : baseValores.length ? somar(baseValores) : 0;
-  return { presente: true, deposito };
 }
 
 function extrairS5012(evs: EvCarregado[]): { presente: boolean; irrf: number | null } {
@@ -199,7 +134,7 @@ function extrairS5012(evs: EvCarregado[]): { presente: boolean; irrf: number | n
     }
   }
 
-  return { presente: true, irrf: somar(valores) };
+  return { presente: true, irrf: valores.length ? somar(valores) : null };
 }
 
 export function calcularProvaReal(
@@ -224,34 +159,25 @@ export function calcularProvaReal(
     if (e.cpf) cpfsConhecidos.add(e.cpf);
   }
 
-  const somaS5001Lista = somar(lista.map((t) => num(t.bases.cpCalcESocial)));
-  const s5001Extras = s5001Periodo.filter((e) => !e.cpf || !cpfsLista.has(e.cpf));
-  const somaS5001 = somar([somaS5001Lista, somarS5001PorCr(s5001Extras).total]);
   const s5001PorCr = somarS5001PorCr(s5001Periodo);
-
-  const somaS5003Lista = somar(lista.map((t) => num(t.bases.fgtsDepXml)));
-  const s5003Extras = s5003Periodo.filter((e) => !e.cpf || !cpfsLista.has(e.cpf));
-  const somaS5003 = somar([somaS5003Lista, somarS5003Regular(s5003Extras)]);
-
-  const somaS5002Lista = somar(
-    lista.flatMap((t) => [num(t.bases.irrfS5002), num(t.bases.irrf13S5002)]),
-  );
-  // S-5012 opera por regime de caixa (perApur); quando há S-5002 no mesmo perApur, usa essa soma;
-  // caso contrário usa a soma vinculada aos demonstrativos da folha.
-  const somaS5002 = s5002Periodo.length > 0 ? somarS5002Periodo(s5002Periodo) : somaS5002Lista;
+  const somaS5001 = s5001PorCr.total;
+  const fgts = somaFgts5003(s5003Periodo, 'dpsFGTS');
+  const somaS5003 = fgts.valor;
+  // Caixa do mês de pagamento. Nunca substituir por valores de outra competência.
+  const somaS5002 = somarS5002Periodo(s5002Periodo);
 
   // Totalizadores consolidados da empresa
   const s5011 = extrairS5011(d.doPeriodo('S-5011', competencia, indApuracao));
   const s5012 = extrairS5012(d.doPeriodo('S-5012', competencia));
-  const s5013 = extrairS5013(d.doPeriodo('S-5013', competencia));
+  const s5013 = consolidarFgts5013(d.doPeriodo('S-5013', competencia));
 
   const temS5011 = s5011.presente;
   const temS5012 = s5012.presente;
   const temS5013 = s5013.presente;
 
-  const deltaInss = s5011.segurados === null ? null : arred(s5011.segurados - somaS5001);
-  const deltaFgts = s5013.deposito === null ? null : arred(s5013.deposito - somaS5003);
-  const deltaIrrf = s5012.irrf === null ? null : arred(s5012.irrf - somaS5002);
+  const deltaInss = s5011.segurados === null || !s5001Periodo.some(e => desc(e.raiz, 'vrCpSeg').length) ? null : arred(s5011.segurados - somaS5001);
+  const deltaFgts = s5013.deposito === null || !fgts.fontes.length ? null : arred(s5013.deposito - somaS5003);
+  const deltaIrrf = s5012.irrf === null || !s5002Periodo.length ? null : arred(s5012.irrf - somaS5002);
 
   const baseResultado = {
     empresa: empChave,
@@ -286,13 +212,26 @@ export function calcularProvaReal(
     (deltaFgts === null || Math.abs(deltaFgts) <= TOLERANCIA) &&
     (deltaIrrf === null || Math.abs(deltaIrrf) <= TOLERANCIA);
 
+  const faltas = [
+    deltaInss === null && 'S-5001/S-5011 dos segurados',
+    indApuracao === '1' && deltaFgts === null && 'S-5003/S-5013',
+    indApuracao === '1' && deltaIrrf === null && 'S-5002/S-5012 do mês de pagamento',
+  ].filter(Boolean);
+  if (todosOk && faltas.length) {
+    return {
+      ...baseResultado,
+      status: 'sem_totalizadores',
+      diagnostico: 'Conferência parcial. Dados insuficientes para ' + faltas.join(', ') + '.' + notaS5011SemSeg,
+      acaoRecomendada: 'Verifique a aplicabilidade de cada tributo e importe os totalizadores individuais e consolidados correspondentes.',
+    };
+  }
   if (todosOk) {
     return {
       ...baseResultado,
       status: 'reconciliado',
-      diagnostico: `Prova real aprovada: 100% da folha conciliada com os totalizadores oficiais do eSocial!${notaS5011SemSeg}`,
+      diagnostico: `Totais individuais e consolidados compatíveis dentro da tolerância.${notaS5011SemSeg}`,
       acaoRecomendada:
-        'Nenhuma pendência de cobertura identificada nesta competência. Os relatórios e conferências estão respaldados pelos totalizadores oficiais.',
+        'Confira os demonstrativos e as pendências por trabalhador. A soma dos totalizadores não comprova a integridade dos XMLs.',
     };
   }
 

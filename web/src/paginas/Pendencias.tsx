@@ -52,7 +52,7 @@ export function Pendencias() {
 
   const contagens = useMemo(() => {
     const erros = pendencias.filter((p) => p.nivel === 'erro').length;
-    const alertas = pendencias.filter((p) => p.nivel === 'alerta' || p.categoria === 'divergencia').length;
+    const alertas = pendencias.filter((p) => p.nivel === 'alerta').length;
     const ausentes = pendencias.filter((p) => p.categoria === 'ausente' || p.categoria === 'evento_ausente').length;
     return { total: pendencias.length, erros, alertas, ausentes };
   }, [pendencias]);
@@ -61,7 +61,7 @@ export function Pendencias() {
     const termo = busca.trim().toLowerCase();
     return pendencias.filter((p) => {
       if (filtroKpi === 'erros' && p.nivel !== 'erro') return false;
-      if (filtroKpi === 'alertas' && p.nivel !== 'alerta' && p.categoria !== 'divergencia') return false;
+      if (filtroKpi === 'alertas' && p.nivel !== 'alerta') return false;
       if (filtroKpi === 'ausentes' && p.categoria !== 'ausente' && p.categoria !== 'evento_ausente') return false;
       if (categoria && p.categoria !== categoria) return false;
       if (termo) {
@@ -95,7 +95,7 @@ export function Pendencias() {
         </div>
       </div>
 
-      {r.carregando && !r.dados ? (
+      {r.carregando ? (
         <div className="pilha">
           <Skeleton tipo="kpi" />
           <Skeleton tipo="tabela" linhas={5} />
@@ -125,14 +125,14 @@ export function Pendencias() {
               aoClicar={() => setFiltroKpi('erros')}
             />
             <CartaoKpi
-              titulo="Alertas / Divergências"
-              valor={contagens.alertas + qtdDivergTabela}
-              destaque={contagens.alertas + qtdDivergTabela ? 'alerta' : 'sucesso'}
+              titulo="Alertas"
+              valor={contagens.alertas}
+              destaque={contagens.alertas ? 'alerta' : 'sucesso'}
               icone={<IconeAlerta size={16} />}
               detalhe={
                 filtroKpi === 'alertas'
-                  ? `Filtro ativo · ${qtdDivergTabela} divergência(s) no recálculo`
-                  : `${qtdDivergTabela} conferência(s) divergente(s)`
+                  ? `Filtro ativo · ${qtdDivergTabela} item(ns) na conferência`
+                  : `${qtdDivergTabela} item(ns) na conferência`
               }
               aoClicar={() => setFiltroKpi('alertas')}
             />

@@ -22,10 +22,10 @@ const COR = {
   complementado: '#8a5a00',
   ausente: '#b42318',
   xml: '#111827',
-  borda: '#d0d5dd',
+  borda: '#d2dfdd',
   faixa: '#f2f4f7',
-  grupo: '#e8eefc',
-  titulo: '#1d3b8b',
+  grupo: '#e1f2ef',
+  titulo: '#0b5854',
 };
 
 const COLUNAS_ESTREITAS = new Set(['cod', 'mat', 'nat', 'nivel', 'categ', 'cpf', 'per', 'cr']);
@@ -114,13 +114,24 @@ function largurasTabela(colunas: Coluna[]): Array<number | string> {
 
 function tabelaPdf(b: Bloco): Content {
   const t = b.tabela!;
+  if (t.colunas.length > 12 && t.colunas.some(c => /^\d{4}-\d{2}$/.test(c.id))) {
+    const fixas = t.colunas.filter(c => !/^\d{4}-\d{2}$/.test(c.id));
+    const meses = t.colunas.filter(c => /^\d{4}-\d{2}$/.test(c.id));
+    const secoes: Content[] = [];
+    for (let i = 0; i < meses.length; i += 6) {
+      const colunas = [...fixas.filter(c => c.id !== 'total'), ...meses.slice(i, i + 6)];
+      if (i + 6 >= meses.length) colunas.push(...fixas.filter(c => c.id === 'total'));
+      secoes.push(tabelaPdf({ ...b, tabela: { ...t, colunas } }));
+    }
+    return secoes;
+  }
   const cab: TableCell[] = t.colunas.map((c) => ({
     text: c.rotulo,
     bold: true,
-    fillColor: COR.faixa,
+    fillColor: COR.titulo, color: '#ffffff',
     alignment: c.alinhar === 'dir' ? 'right' : c.alinhar === 'centro' ? 'center' : 'left',
   }));
-  const corpo: TableCell[][] = t.linhas.map((l) => {
+  const corpo: TableCell[][] = t.linhas.map((l, indice) => {
     const destaque = l.tipo === 'total' || l.tipo === 'subtotal';
     if (l.tipo === 'grupo') {
       const texto = t.colunas
@@ -133,11 +144,14 @@ function tabelaPdf(b: Bloco): Content {
       const cel = l.c[c.id];
       const vazio = cel === undefined || (cel === null && destaque);
       const r = vazio ? { text: '' } : celulaPdf(cel ?? null, c.tipo, { bold: destaque, alinhar: c.alinhar });
-      if (destaque) (r as Record<string, unknown>).fillColor = l.tipo === 'total' ? '#e4e7ec' : '#f9fafb';
+      if (!destaque && indice % 2 === 1) (r as Record<string, unknown>).fillColor = '#f4f9f8';
+      if (destaque) (r as Record<string, unknown>).fillColor = l.tipo === 'total' ? '#c9e6de' : '#f9fafb';
       return r;
     });
   });
-  const widths = largurasTabela(t.colunas);
+  const widths = t.colunas.length === 11 && t.colunas[0].id === 'nome'
+    ? ['20%', '10%', '8%', '8%', '8%', '8%', '6%', '10%', '7%', '7%', '8%']
+    : largurasTabela(t.colunas);
   return {
     table: { headerRows: 1, widths, body: [cab, ...corpo], dontBreakRows: true },
     layout: {
@@ -147,10 +161,10 @@ function tabelaPdf(b: Bloco): Content {
       vLineColor: () => COR.borda,
       paddingLeft: () => 2,
       paddingRight: () => 2,
-      paddingTop: () => 1.5,
-      paddingBottom: () => 1.5,
+      paddingTop: () => 3,
+      paddingBottom: () => 3,
     },
-    fontSize: t.colunas.length > 8 ? 6.5 : 7.2,
+    fontSize: t.colunas.length > 8 ? 7 : 8,
     margin: [0, 2, 0, 6],
   };
 }
@@ -285,7 +299,9 @@ function construirDefinicao(doc: Documento, logo?: string): TDocumentDefinitions
   const docContato = [doc.marca?.documento, doc.marca?.contato].filter(Boolean).join(' · ');
   if (docContato) detalhesMarca.push({ text: docContato, fontSize: 6.5, color: '#475467' });
 
-  const margemTopo = doc.marca?.endereco ? 62 : 54;
+  const margemTopo = doc.marca?.endereco ? 78 : 63;
+  const periodo = doc.competencia?.length === 4 ? '13º / ' + doc.competencia : (doc.competencia ?? '').split('-').reverse().join('/');
+  const contexto = [doc.empresa.nome.v ?? doc.empresa.documento.v, periodo].filter(Boolean).join('  ·  ');
 
   return {
     pageSize: 'A4',
@@ -293,16 +309,20 @@ function construirDefinicao(doc: Documento, logo?: string): TDocumentDefinitions
     pageMargins: [28, margemTopo, 28, 40],
     info: { title: doc.titulo, creator: 'Folha eSocial Local', producer: 'Folha eSocial Local' },
     defaultStyle: { font: 'Helvetica', fontSize: 7.8 },
-    watermark: { text: 'PRÉVIA', color: '#98a2b3', opacity: 0.08, bold: true },
+    watermark: { text: 'PRÉVIA', fontSize: 96, color: '#98a2b3', opacity: 0.08, bold: true },
     styles: {
       titulo: { fontSize: 13, bold: true, color: COR.titulo },
-      bloco: { fontSize: 9, bold: true, color: COR.titulo, margin: [0, 6, 0, 2] },
+      bloco: { fontSize: 9, bold: true, color: COR.titulo, margin: [0, 8, 0, 4] },
     },
     header: (pagina: number, total: number) => ({
       margin: [28, 14, 28, 0],
       columns: [
         logo ? { image: logo, fit: [80, 26], width: 90 } : { text: '', width: 1 },
-        { stack: detalhesMarca.length ? detalhesMarca : [{ text: '' }], width: '*' },
+        { stack: [
+          { text: String(doc.titulo).slice(0, 85), color: COR.titulo, fontSize: 10, bold: true },
+          { text: contexto.slice(0, 95), fontSize: 8, color: '#334c4c', margin: [0, 2, 0, 2] },
+          ...detalhesMarca,
+        ], width: '*' },
         { text: `Página ${pagina} de ${total}`, alignment: 'right', fontSize: 7, color: '#475467', width: 90 },
       ],
     }),
@@ -314,7 +334,7 @@ function construirDefinicao(doc: Documento, logo?: string): TDocumentDefinitions
       alignment: 'center',
     }),
     content: [
-      { text: doc.titulo, style: 'titulo' },
+
       ...(doc.subtitulo ? [{ text: doc.subtitulo, fontSize: 8, color: '#475467' } as Content] : []),
       { canvas: [{ type: 'line', x1: 0, y1: 2, x2: paisagem ? 786 : 539, y2: 2, lineWidth: 1, lineColor: COR.titulo }], margin: [0, 2, 0, 4] },
       cabecalhoCampos,

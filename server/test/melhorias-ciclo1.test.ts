@@ -214,9 +214,9 @@ describe('Ciclo 1 — Segurança, LGPD & Exportadores (CSV, XLSX, PDF, ZIP)', ()
     expect(itens[0].erro).toMatch(/compress|taxa|limite/i);
   });
 
-  it('registra 13 relatórios (12 originais + comparativo) e formata inteiros corretamente', () => {
+  it('registra 14 relatórios com folha analítica e formata inteiros corretamente', () => {
     const defs = definicoes();
-    expect(defs.length).toBe(13);
+    expect(defs.length).toBe(14);
     expect(defs.some((d) => d.tipo === 'comparativo')).toBe(true);
     expect(formatarValor(42, 'inteiro')).toBe('42');
   });

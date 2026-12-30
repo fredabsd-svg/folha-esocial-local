@@ -16,7 +16,8 @@ import { descreverCr, MTV_DESLIG } from '../esocial/catalogo.js';
 import { desc, txt } from '../xml/arvore.js';
 import { cadastro } from './cadastros.js';
 import { Dados, num, str } from './dados.js';
-import { dtBr, montarFolha } from './folha.js';
+import { consolidarFgts5013, somarS5002Periodo } from './totalizadores.js';
+import { dtBr, montarFolha, somaFgts5003 } from './folha.js';
 
 export interface ItemReceitaGuia {
   codigo: string;
@@ -228,15 +229,12 @@ export function calcularEspelhoGuias(
 
   // 2) Folha determinística (cruzamento com S-5001, S-5002, S-5003 e recálculos)
   const listaFolha = montarFolha(d, tab, comp, indApuracao);
-  const somaS5001 = somar(listaFolha.map((t) => num(t.bases.cpCalcESocial)));
-  const somaInssCalc = somar(listaFolha.map((t) => num(t.bases.inssCalc)));
-  const somaS5002 = somar(
-    listaFolha.flatMap((t) =>
-      eh13
-        ? [num(t.bases.irrf13S5002 ?? t.bases.irrfS5002)]
-        : [num(t.bases.irrfS5002), num(t.bases.irrf13S5002)],
-    ),
-  );
+  const individuaisCp = d.doPeriodo('S-5001', comp, indApuracao);
+  const individuaisIr = d.doPeriodo('S-5002', comp);
+  const individuaisFgts = d.doPeriodo('S-5003', comp);
+  const somaS5001 = somar(individuaisCp.flatMap(e => desc(e.raiz, 'vrCpSeg').map(n => numSeguro(n.no.t))));
+  const somaInssCalc = somar(listaFolha.map((t) => num(t.bases.inssTotalCalc)));
+  const somaS5002 = somarS5002Periodo(individuaisIr);
   const somaIrrfRetido = somar(
     listaFolha.flatMap((t) =>
       eh13
@@ -244,7 +242,8 @@ export function calcularEspelhoGuias(
         : [num(t.bases.irrf_mensal_retido), num(t.bases.irrf_ferias_retido), num(t.bases.irrf_13_retido)],
     ),
   );
-  const somaS5003 = somar(listaFolha.map((t) => num(t.bases.fgtsDepXml)));
+  const fgtsIndividual = somaFgts5003(individuaisFgts, 'dpsFGTS');
+  const somaS5003 = fgtsIndividual.valor;
   const somaFgtsCalc = somar(listaFolha.map((t) => num(t.bases.fgtsCalc)));
 
   // 3) S-5011 (INSS Consolidado — base DCTFWeb)
@@ -313,28 +312,10 @@ export function calcularEspelhoGuias(
 
   // 5) S-5013 (FGTS Consolidado — base FGTS Digital)
   const s5013 = d.doPeriodo('S-5013', comp);
-  const bases5013: number[] = [];
-  const dps5013: number[] = [];
-  const vrBaseFgts5013: number[] = [];
-  for (const ev of s5013) {
-    for (const grupoBase of desc(ev.raiz, 'infoBaseFGTS')) {
-      for (const item of desc(grupoBase, 'basePerApur')) {
-        const baseStr = txt(item, 'baseFGTS') ?? txt(item, 'remFGTS');
-        const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
-        if (baseStr !== undefined) bases5013.push(numSeguro(baseStr));
-        if (vrStr !== undefined) vrBaseFgts5013.push(numSeguro(vrStr));
-      }
-    }
-    for (const grupoDps of desc(ev.raiz, 'infoDpsFGTS')) {
-      for (const item of desc(grupoDps, 'dpsPerApur')) {
-        const vrStr = txt(item, 'vrFGTS') ?? txt(item, 'dpsFGTS');
-        if (vrStr !== undefined) dps5013.push(numSeguro(vrStr));
-      }
-    }
-  }
-  const baseS5013 = bases5013.length ? somar(bases5013) : 0;
-  const totalS5013 = dps5013.length ? somar(dps5013) : vrBaseFgts5013.length ? somar(vrBaseFgts5013) : 0;
-  const fgtsDisponivel = s5013.length > 0;
+  const consolidadoFgts = consolidarFgts5013(s5013);
+  const baseS5013 = consolidadoFgts.base;
+  const totalS5013 = consolidadoFgts.deposito ?? 0;
+  const fgtsDisponivel = consolidadoFgts.deposito !== null;
 
   // 6) Desligamentos (S-2299) com multa FGTS + prazos rescisão (CLT art. 477 §6º) e férias (S-2230 mot. 15)
   const prazos: PrazoLegalGuia[] = [];
@@ -343,7 +324,7 @@ export function calcularEspelhoGuias(
   const diasDctf = diasEntre(hoje, vencs.dctfweb);
   prazos.push({
     tipo: 'dctfweb',
-    titulo: `Vencimento DCTFWeb (${comp})`,
+    titulo: `Vencimento estimado do DARF (${comp})`,
     dataLimite: vencs.dctfweb,
     diasRestantes: diasDctf,
     vencido: diasDctf < 0,
@@ -430,8 +411,8 @@ export function calcularEspelhoGuias(
   }
 
   if (!s5011.length) avisos.push('Totalizador S-5011 (INSS consolidado) não importado.');
-  if (!s5012.length) avisos.push('Totalizador S-5012 (IRRF consolidado) não importado.');
-  if (!s5013.length) avisos.push('Totalizador S-5013 (FGTS consolidado) não importado.');
+  if (!eh13 && !s5012.length) avisos.push('Totalizador S-5012 (IRRF consolidado) não importado.');
+  if (!eh13 && !s5013.length) avisos.push('Totalizador S-5013 (FGTS consolidado) não importado.');
 
   if (totalSuspensoInss > 0 || totalSuspensoIrrf > 0) {
     avisos.push(
@@ -439,7 +420,7 @@ export function calcularEspelhoGuias(
     );
   }
 
-  if (s5011.length > 0 && somaS5001 > 0) {
+  if (s5011.length > 0 && individuaisCp.length > 0) {
     const difSeg = arred(totalSeguradosS5011 - somaS5001);
     if (Math.abs(difSeg) > tol) {
       temDivergenciaCritica = true;
@@ -458,16 +439,17 @@ export function calcularEspelhoGuias(
     }
   }
 
-  if (s5012.length > 0 && somaS5002 > 0) {
+  if (s5012.length > 0 && individuaisIr.length > 0) {
     const difIrrf = arred(totalIrrfS5012 - somaS5002);
     if (Math.abs(difIrrf) > tol) {
+      temDivergenciaCritica = true;
       avisos.push(
         `Diferença de R$ ${fmtMoeda(difIrrf)} entre S-5012 (R$ ${fmtMoeda(totalIrrfS5012)}) e Σ S-5002 (R$ ${fmtMoeda(somaS5002)}). Lembre-se de que o IRRF segue regime de caixa (S-1210).`,
       );
     }
   }
 
-  if (s5013.length > 0 && somaS5003 > 0) {
+  if (fgtsDisponivel && fgtsIndividual.fontes.length > 0) {
     const difFgts = arred(totalS5013 - somaS5003);
     if (Math.abs(difFgts) > tol) {
       temDivergenciaCritica = true;
@@ -503,6 +485,11 @@ export function calcularEspelhoGuias(
   // 8) Prontidão geral
   let prontidao: EspelhoGuias['prontidao'];
   let motivoProntidao: string;
+  const parcial = !individuaisCp.length || !itensInss.length || !listaFolha.length ||
+    (!eh13 && (!individuaisIr.length || !s5012.length || !fgtsIndividual.fontes.length || !fgtsDisponivel)) ||
+    listaFolha.some(t => t.conferencias.some(c => c.status === 'incompleto'));
+  avisos.push('Os prazos de recolhimento são estimativas. Confirme feriados, expediente bancário e vencimento da guia oficial.');
+  if (parcial) avisos.push('Há dados incompletos ou totalizadores sem par para comparação. Confira a incidência aplicável.');
 
   if (reabertaS1298) {
     prontidao = 'bloqueada';
@@ -517,7 +504,7 @@ export function calcularEspelhoGuias(
     temDivergenciaCritica ||
     qtdDivergenciasFolha > 0 ||
     !s5011.length ||
-    !s5013.length ||
+    parcial ||
     desligamentosComMulta > 0
   ) {
     prontidao = 'atencao';
@@ -525,12 +512,12 @@ export function calcularEspelhoGuias(
     if (temDivergenciaCritica) razoes.push('diferença entre totalizadores consolidados e individuais');
     if (qtdDivergenciasFolha > 0) razoes.push(`${qtdDivergenciasFolha} divergência(s) na folha`);
     if (!s5011.length) razoes.push('S-5011 ausente');
-    if (!s5013.length) razoes.push('S-5013 ausente');
+    if (parcial) razoes.push('dados incompletos ou totalizadores sem par');
     if (desligamentosComMulta > 0) razoes.push(`${desligamentosComMulta} rescisão(ões) com multa FGTS`);
     motivoProntidao = `Requer conferência antes da emissão: ${razoes.join('; ')}.`;
   } else {
     prontidao = 'pronta';
-    motivoProntidao = 'Competência fechada (S-1299) com totalizadores S-5011/S-5013 conferidos contra a folha.';
+    motivoProntidao = 'Competência fechada com totalizadores conferidos no escopo desta apuração.';
   }
 
   return {

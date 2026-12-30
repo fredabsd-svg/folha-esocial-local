@@ -89,7 +89,7 @@ export function totalPorTipo(
   tipo: '1' | '2' | '3',
 ): Resultado {
   const sel = itens.filter((i) => (tipo === '3' ? i.tpRubr === '3' || i.tpRubr === '4' : i.tpRubr === tipo));
-  const semTipo = itens.filter((i) => !i.tpRubr).length;
+  const semTipo = itens.filter((i) => !i.tpRubr || !['1', '2', '3', '4'].includes(i.tpRubr) || !Number.isFinite(i.valor)).length;
   const nome = tipo === '1' ? 'proventos' : tipo === '2' ? 'descontos' : 'informativas';
   return {
     valor: somar(sel.map((i) => i.valor)),
@@ -99,7 +99,7 @@ export function totalPorTipo(
       formula: `Σ vrRubr das rubricas com tpRubr = ${tipo === '3' ? '3 ou 4' : tipo} (${nome})`,
       parametros: { rubricas: sel.length },
       incompleto: semTipo
-        ? [`${semTipo} rubrica(s) sem S-1010 importado: tipo (provento/desconto) desconhecido`]
+        ? [`${semTipo} rubrica(s) sem S-1010 válido ou valor numérico`]
         : undefined,
     },
   };
@@ -137,7 +137,7 @@ export function basePorIncidencia(
   let semInfo = 0;
   let n = 0;
   for (const i of itens) {
-    if (i.codInc == null || i.tpRubr == null) {
+    if (!i.codInc || !i.tpRubr || !['1', '2', '3', '4'].includes(i.tpRubr) || !Number.isFinite(i.valor)) {
       semInfo++;
       continue;
     }
@@ -229,7 +229,7 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
     formula:
       'Base = rendimentos − maior entre (deduções legais) e (desconto simplificado); ' +
       'IR = arred(base × alíquota − parcela a deduzir); redutor da Lei 15.270/2025 quando vigente; ' +
-      'dispensa de retenção de valor até R$ 10,00',
+      (e.tipo === '13' ? '13º exclusivo na fonte, sem dispensa por valor mínimo' : 'dispensa até o limite da tabela para rendimentos sujeitos ao ajuste anual'),
   };
   if (!t) {
     return { valor: null, ref: { ...base, incompleto: [`Tabela do IRRF não cadastrada para ${e.competencia}`] } };
@@ -240,7 +240,7 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
   const simplificado = t.descontoSimplificado;
   const usaSimplificado = simplificado > legais;
   const deducao = usaSimplificado ? simplificado : legais;
-  const bc = Math.max(0, e.rendimentos - deducao);
+  const bc = arred(Math.max(0, e.rendimentos - deducao));
   const faixa = t.faixas.find((f) => f.ate == null || bc <= f.ate)!;
   let imposto = arred(Math.max(0, bc * faixa.aliquota - faixa.deducao));
   const memoria: RefCalculo['memoria'] = [
@@ -276,7 +276,7 @@ export function calcularIrrf(e: EntradaIrrf, tabelas: Tabelas): Resultado {
     }
   }
   imposto = Math.max(0, arred(imposto - reducao));
-  if (imposto > 0 && imposto <= t.dispensaRetencaoAte) {
+  if (e.tipo !== '13' && imposto > 0 && imposto <= t.dispensaRetencaoAte) {
     memoria.push({ descricao: `Dispensa de retenção (≤ ${fmtMoeda(t.dispensaRetencaoAte)})`, valor: 0 });
     imposto = 0;
   }
@@ -389,13 +389,17 @@ export function avosFerias(inicioPeriodo: string, fim: string): Resultado {
 export function saldoSalario(salarioMensal: number, dtDeslig: string, dtAdm?: string | null): Resultado {
   const comp = dtDeslig.slice(0, 7);
   const inicio = dtAdm && dtAdm.slice(0, 7) === comp ? dtAdm : `${comp}-01`;
-  const dias = Math.min(30, diasEntre(inicio, dtDeslig) + 1);
+  if (dtAdm && dtAdm > dtDeslig) return {
+    valor: null, ref: { regra: 'SALDO_SALARIO', versao: '2', formula: 'Saldo do mensalista', incompleto: ['Admissão posterior ao desligamento'] },
+  };
+  const mesIntegral = inicio === comp + '-01' && dtDeslig === ultimoDiaMes(comp);
+  const dias = mesIntegral ? 30 : Math.min(30, diasEntre(inicio, dtDeslig) + 1);
   return {
     valor: arred((salarioMensal / 30) * dias),
     ref: {
       regra: 'SALDO_SALARIO',
-      versao: '1',
-      formula: 'Salário mensal ÷ 30 × dias trabalhados no mês do desligamento (limitado a 30)',
+      versao: '2',
+      formula: mesIntegral ? 'Mês integral trabalhado, salário mensal completo' : 'Salário mensal ÷ 30 × dias trabalhados no mês do desligamento (limitado a 30)',
       parametros: { salarioMensal, dias, inicio, desligamento: dtDeslig },
     },
   };
@@ -421,10 +425,10 @@ export interface Comparacao {
 }
 
 export function comparar(calculado: number | null, informado: number | null, tolerancia: number, incompleto?: boolean): Comparacao {
-  if (informado == null) return { status: 'sem_referencia', diferenca: null };
-  if (calculado == null) return { status: 'incompleto', diferenca: null };
+  if (incompleto || calculado == null || !Number.isFinite(calculado)) return { status: 'incompleto', diferenca: null };
+  if (informado == null || !Number.isFinite(informado)) return { status: 'sem_referencia', diferenca: null };
   const dif = arred(informado - calculado);
   if (Math.abs(dif) <= tolerancia) return { status: 'ok', diferenca: dif };
   if (Math.abs(dif) <= 0.05) return { status: 'arredondamento', diferenca: dif };
-  return { status: incompleto ? 'incompleto' : 'divergente', diferenca: dif };
+  return { status: 'divergente', diferenca: dif };
 }

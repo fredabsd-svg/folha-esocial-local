@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { api, baixarPost } from '../api';
+import { api, baixarPost, qs } from '../api';
 import { Campo, CartaoKpi, Erro, Etiqueta, Modal, Skeleton } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
 import { competencia as fmtComp, dataHora, documentoEmpresa, moeda } from '../formato';
@@ -8,7 +8,6 @@ import {
   IconeAlerta,
   IconeBusca,
   IconeCarteira,
-  IconeCheck,
   IconeGrafico,
   IconeNuvemDownload,
   IconePainel,
@@ -24,7 +23,12 @@ interface ResumoComp {
   proventos: number;
   descontos: number;
   liquido: number;
-  pago: number;
+  pago: number | null;
+  demonstrativos: number;
+  pagamentosIdentificados: number;
+  conciliados: number;
+  incompletos: number;
+  totaisParciais: boolean;
   divergencias: number;
   pendencias: number;
   fechamento: string;
@@ -46,6 +50,7 @@ interface DadosPainel {
     porTipo: Array<{ tipo: string; n: number }>;
     competencias: string[];
     resumo: ResumoComp[];
+    totalPeriodos: number;
   };
 }
 
@@ -60,6 +65,7 @@ interface Cobertura {
 }
 
 const TIPOS_PACOTE_PADRAO: Array<{ id: string; rotulo: string }> = [
+  { id: 'folha_analitica', rotulo: 'Folha analítica' },
   { id: 'resumo', rotulo: 'Resumo mensal da folha' },
   { id: 'liquidos', rotulo: 'Relação geral dos líquidos' },
   { id: 'extrato', rotulo: 'Extrato mensal' },
@@ -76,8 +82,8 @@ type FiltroCarteira = 'todas' | 'sem_fechamento' | 'faltam_cadastros' | 'xsd_inv
 export function Painel({ navegar }: { navegar: (r: string) => void }) {
   const { empresa, competencia, setCompetencia, empresas, notificar, dadosAlterados, versaoDados, setEmpresa } = useApp();
   const { dados, erro, carregando, recarregar } = useCarregar(
-    () => api.get<DadosPainel>(`/api/painel${empresa ? `?empresa=${encodeURIComponent(empresa)}` : ''}`),
-    [empresa, versaoDados],
+    () => api.get<DadosPainel>('/api/painel' + qs({ empresa, competencia })),
+    [empresa, competencia, versaoDados],
   );
   const cobertura = useCarregar(
     () => (empresa ? api.get<Cobertura>(`/api/cobertura?empresa=${encodeURIComponent(empresa)}`) : Promise.resolve(null)),
@@ -96,21 +102,18 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
   const [modalPacote, setModalPacote] = useState(false);
   const [pacoteComp, setPacoteComp] = useState('');
   const [pacoteIndApur, setPacoteIndApur] = useState('1');
-  const [pacoteFormato, setPacoteFormato] = useState<'pdf' | 'xlsx'>('pdf');
-  const [pacoteMascarar, setPacoteMascarar] = useState(false);
+  const [pacoteFormato, setPacoteFormato] = useState<'pdf' | 'xlsx' | 'ambos'>('pdf');
+  const [pacoteMascarar, setPacoteMascarar] = useState(true);
   const [pacoteTipos, setPacoteTipos] = useState<string[]>(['resumo', 'liquidos', 'extrato', 'divergencias']);
   const [baixandoPacote, setBaixandoPacote] = useState(false);
 
   const res = dados?.empresa?.resumo ?? [];
-  const resCrono = useMemo(() => [...res].sort((a, b) => a.competencia.localeCompare(b.competencia)), [res]);
-  const compAtiva = useMemo(() => {
-    if (competencia && res.some((r) => r.competencia === competencia)) return competencia;
-    return res[0]?.competencia ?? competencia ?? '';
-  }, [competencia, res]);
-
-  const idxCrono = resCrono.findIndex((r) => r.competencia === compAtiva);
-  const atual = idxCrono >= 0 ? resCrono[idxCrono] : res[0] ?? null;
-  const anterior = idxCrono > 0 ? resCrono[idxCrono - 1] : null;
+  const compAtiva = competencia || res[0]?.competencia || '';
+  const atual = res.find(r => r.competencia === compAtiva) ?? null;
+  const pares = res.filter(r => r.competencia.length === compAtiva.length && r.trabalhadores > 0 && !r.totaisParciais);
+  const anterior = pares.find(r => r.competencia < compAtiva) ?? null;
+  const inicioGrafico = Math.max(0, pares.findIndex(r => r.competencia === compAtiva) - 5);
+  const resCrono = pares.slice(inicioGrafico, inicioGrafico + 8).reverse();
 
   const deltaProventos = useMemo(() => {
     if (!atual || !anterior || !anterior.proventos) return null;
@@ -122,11 +125,9 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
     return (atual.descontos / atual.proventos) * 100;
   }, [atual]);
 
-  const diffLiquidoPago = useMemo(() => {
-    if (!atual) return null;
-    if (atual.pago === null || atual.pago === undefined) return null;
-    return atual.liquido - atual.pago;
-  }, [atual]);
+  const percentual = atual?.demonstrativos ? Math.floor(100 * atual.conciliados / atual.demonstrativos) : null;
+  const pagamentosParciais = atual && atual.pagamentosIdentificados < atual.demonstrativos;
+  const comTotais = atual && atual.trabalhadores > 0 && !atual.totaisParciais;
 
   const empresasFiltradas = useMemo(() => {
     const termo = buscaCarteira.trim().toLowerCase();
@@ -149,8 +150,9 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
     setModalPacote(true);
   };
 
+  const pacoteValido = pacoteIndApur === '2' ? /^\d{4}$/.test(pacoteComp.slice(0,4)) : /^\d{4}-(0[1-9]|1[0-2])$/.test(pacoteComp);
   const baixarPacote = async () => {
-    if (!empresa || !pacoteComp || !pacoteTipos.length) return;
+    if (!empresa || !pacoteValido || !pacoteTipos.length) return;
     setBaixandoPacote(true);
     try {
       await baixarPost(
@@ -188,7 +190,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
     }
   };
 
-  if (carregando && !dados) {
+  if (carregando) {
     return (
       <div className="pilha">
         <Skeleton tipo="kpi" />
@@ -201,69 +203,45 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
 
   if (!dados.geral.empresas) {
     return (
-      <>
-        <section className="cartao pilha" style={{ padding: 'var(--e8) var(--e6)' }}>
-          <div className="pilha" style={{ gap: 'var(--e2)', maxWidth: 740 }}>
-            <Etiqueta classe="info">100% local e offline</Etiqueta>
-            <h1 style={{ fontSize: 'var(--t-destaque)' }}>Auditoria e relatórios da folha a partir dos XMLs do eSocial</h1>
-            <p className="suave">
-              Importe os arquivos do eSocial da sua carteira, confira recálculos determinísticos de INSS, FGTS e IRRF com rastreabilidade completa da origem de cada número e gere pacotes de conferência em PDF, XLSX ou CSV.
-            </p>
-          </div>
-          <div className="grade grade-3" style={{ marginTop: 'var(--e2)' }}>
-            <div className="cartao pilha" style={{ background: 'var(--cor-superficie-2)', boxShadow: 'none' }}>
-              <div className="linha" style={{ justifyContent: 'space-between' }}>
-                <Etiqueta classe="info">Passo 1</Etiqueta>
-                <IconeNuvemDownload size={20} />
-              </div>
-              <strong>Obtenha os XMLs</strong>
-              <p className="pequeno suave">Baixe pelo portal oficial eSocial Download com seu login Gov.br ou use arquivos que você já possui.</p>
-              <div style={{ marginTop: 'auto' }}>
-                <a className="botao pequeno" href="#/obter">Ver como obter</a>
-              </div>
-            </div>
-            <div className="cartao pilha" style={{ background: 'var(--cor-superficie-2)', boxShadow: 'none' }}>
-              <div className="linha" style={{ justifyContent: 'space-between' }}>
-                <Etiqueta classe="info">Passo 2</Etiqueta>
-                <IconeUpload size={20} />
-              </div>
-              <strong>Importe o ZIP ou os XMLs</strong>
-              <p className="pequeno suave">Os originais são preservados cifrados, sem duplicidade e com resolução automática de retificações e S-3000.</p>
-              <div style={{ marginTop: 'auto' }}>
-                <a className="botao primario pequeno" href="#/importacoes">Importar arquivos</a>
-              </div>
-            </div>
-            <div className="cartao pilha" style={{ background: 'var(--cor-superficie-2)', boxShadow: 'none' }}>
-              <div className="linha" style={{ justifyContent: 'space-between' }}>
-                <Etiqueta classe="info">Passo 3</Etiqueta>
-                <IconeRelatorio size={20} />
-              </div>
-              <strong>Confira e exporte relatórios</strong>
-              <p className="pequeno suave">Extratos, movimentos, recibos, líquidos, resumo mensal, comparativos, férias, rescisões e pacote ZIP.</p>
-              <div style={{ marginTop: 'auto' }}>
-                <a className="botao pequeno" href="#/relatorios">Conhecer relatórios</a>
-              </div>
+      <div className="inicio-folha">
+        <section className="inicio-chamada">
+          <div>
+            <span className="sobretitulo">Folha de pagamento</span>
+            <h1>Confira a folha pelos XMLs do eSocial</h1>
+            <p>Compare proventos, descontos e pagamentos por trabalhador. Consulte a origem dos valores antes de emitir os relatórios.</p>
+            <div className="linha">
+              <a className="botao primario" href="#/importacoes"><IconeUpload size={17}/> Importar XML ou ZIP</a>
+              <button className="botao" type="button" onClick={carregarDemo} disabled={demo}>
+                <IconeGrafico size={17}/> {demo ? 'Carregando…' : 'Explorar demonstração'}
+              </button>
             </div>
           </div>
-          <hr />
-          <div className="linha" style={{ justifyContent: 'space-between' }}>
-            <div className="pilha" style={{ gap: 2 }}>
-              <strong>Quer testar antes de importar dados reais?</strong>
-              <span className="legenda">Carregue uma empresa fictícia com múltiplos trabalhadores e competências para explorar todas as telas.</span>
-            </div>
-            <button className="botao" type="button" onClick={carregarDemo} disabled={demo}>
-              <IconeGrafico size={16} />
-              {demo ? 'Carregando…' : 'Carregar demonstração sintética'}
-            </button>
-          </div>
+          <svg className="inicio-arte" viewBox="0 0 360 280" fill="none" aria-hidden="true">
+            <defs><pattern id="pontos" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.4" fill="#619892" /></pattern></defs>
+            <rect x="6" y="5" width="344" height="258" rx="100" fill="url(#pontos)" opacity=".6"/>
+            <g transform="rotate(-12 143 148)"><rect x="55" y="38" width="182" height="211" rx="14" fill="#73bcaa"/><path d="M75 72H213M75 90H173M75 108H213M75 126H213" stroke="#cdf5e9" strokeWidth="6" strokeLinecap="round"/></g>
+            <rect x="106" y="21" width="188" height="222" rx="14" fill="#fff" stroke="#a8d3c8" strokeWidth="1.5"/>
+            <path d="M128 50H218M128 64H181" stroke="#164f50" strokeWidth="7" strokeLinecap="round"/>
+            <path d="M128 87H274M128 108H274M128 129H274" stroke="#d9e9e4" strokeWidth="7" strokeLinecap="round"/>
+            <path d="M241 87H273M241 108H273M241 129H273" stroke="#79baaa" strokeWidth="7" strokeLinecap="round"/>
+            <path d="M136 214v-29M161 214v-50M186 214v-37M211 214v-65" stroke="#138475" strokeWidth="15" />
+            <circle cx="277" cy="206" r="42" fill="#0d4a48" stroke="#b6efd9" strokeWidth="6"/>
+            <path d="m259 205 13 12 23-26" stroke="#a2f2d2" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
         </section>
-      </>
+        <div className="grade grade-3">
+          <a href="#/obter"><IconeNuvemDownload size={24}/><strong>Obter os arquivos</strong><span>Veja como baixar os eventos no portal do eSocial.</span></a>
+          <a href="#/relatorios"><IconeRelatorio size={24}/><strong>Conhecer os relatórios</strong><span>Consulte as opções de folha, recibos e rescisões.</span></a>
+          <a href="#/copiloto/config"><IconeBusca size={24}/><strong>Configurar o copiloto</strong><span>Escolha o provedor e confira as opções de privacidade.</span></a>
+        </div>
+        <p className="legenda">A demonstração importa uma empresa fictícia nesta base. Você pode remover o lote em Importações.</p>
+      </div>
     );
   }
 
   const empresaObj = empresas.find((e) => e.chave === empresa);
   const resExibidos = verTodasComp ? res : res.slice(0, 6);
-  const sparkProventos = resCrono.map((r) => r.proventos);
+  if (!verTodasComp && atual && !resExibidos.includes(atual)) resExibidos.splice(5, 1, atual);
   const barrasTipos = (dados.empresa?.porTipo ?? []).map((t) => ({
     rotulo: t.tipo,
     valor: t.n,
@@ -274,9 +252,9 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
       <div className="cabecalho-pagina">
         <div className="pilha" style={{ gap: 'var(--e2)' }}>
           <div className="linha" style={{ gap: 'var(--e3)' }}>
-            <h1>Painel</h1>
+            <h1>{visao === 'ativa' ? 'Visão geral' : 'Carteira de empresas'}</h1>
             <div
-              role="tablist"
+              role="group"
               aria-label="Modo de visualização do painel"
               style={{
                 display: 'inline-flex',
@@ -289,10 +267,9 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
             >
               <button
                 type="button"
-                role="tab"
                 className={`botao pequeno ${visao === 'ativa' ? 'primario' : ''}`}
                 style={visao === 'ativa' ? undefined : { border: '1px solid transparent', background: 'transparent', boxShadow: 'none' }}
-                aria-selected={visao === 'ativa'}
+                aria-pressed={visao === 'ativa'}
                 onClick={() => setVisao('ativa')}
               >
                 <IconePainel size={14} />
@@ -300,10 +277,9 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
               </button>
               <button
                 type="button"
-                role="tab"
                 className={`botao pequeno ${visao === 'carteira' ? 'primario' : ''}`}
                 style={visao === 'carteira' ? undefined : { border: '1px solid transparent', background: 'transparent', boxShadow: 'none' }}
-                aria-selected={visao === 'carteira'}
+                aria-pressed={visao === 'carteira'}
                 onClick={() => setVisao('carteira')}
               >
                 <IconeCarteira size={14} />
@@ -313,7 +289,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
           </div>
           <p>
             {visao === 'ativa'
-              ? `${empresaObj?.razao_social ?? 'Empresa selecionada'}${compAtiva ? ` · Competência ativa ${fmtComp(compAtiva)}` : ''}`
+              ? `${empresaObj?.razao_social ?? 'Empresa selecionada'}${compAtiva ? ` · Competência ${fmtComp(compAtiva)}` : ''}`
               : 'Visão consolidada de fechamento, cobertura cadastral e integridade XSD de todas as empresas.'}
           </p>
         </div>
@@ -329,7 +305,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
             </button>
             <a className="botao primario" href="#/relatorios">
               <IconeRelatorio size={16} />
-              Gerar relatórios
+              Relatórios
             </a>
           </div>
         )}
@@ -453,114 +429,28 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
         </section>
       ) : (
         <>
-          {/* 4 KPIs financeiros reais da competência ativa */}
-          <div className="grade grade-4">
-            <CartaoKpi
-              titulo={`Proventos (${fmtComp(compAtiva) || '—'})`}
-              valor={atual ? moeda(atual.proventos) : '—'}
-              destaque="primario"
-              icone={<IconeGrafico size={16} />}
-              sparkline={sparkProventos.length >= 2 ? sparkProventos : undefined}
-              delta={
-                deltaProventos !== null
-                  ? {
-                      texto: `${deltaProventos >= 0 ? '+' : ''}${deltaProventos.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`,
-                      positivo: deltaProventos >= 0,
-                    }
-                  : undefined
-              }
-              detalhe={anterior ? `vs ${fmtComp(anterior.competencia)}` : 'Demonstrativos S-1200/S-2299'}
-            />
-
-            <CartaoKpi
-              titulo={`Descontos (${fmtComp(compAtiva) || '—'})`}
-              valor={atual ? moeda(atual.descontos) : '—'}
-              destaque="info"
-              icone={<IconeRelatorio size={16} />}
-              detalhe={
-                percDescontos !== null
-                  ? `${percDescontos.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% sobre os proventos`
-                  : 'Total de descontos'
-              }
-            />
-
-            <CartaoKpi
-              titulo="Líquido calculado"
-              valor={atual ? moeda(atual.liquido) : '—'}
-              destaque={diffLiquidoPago !== null && Math.abs(diffLiquidoPago) > 0.01 ? 'alerta' : 'sucesso'}
-              icone={diffLiquidoPago !== null && Math.abs(diffLiquidoPago) > 0.01 ? <IconeAlerta size={16} /> : <IconeCheck size={16} />}
-              detalhe={
-                <span className="linha" style={{ gap: 6 }}>
-                  <span className="num">Pago S-1210: {atual ? moeda(atual.pago) : '—'}</span>
-                  {diffLiquidoPago !== null && Math.abs(diffLiquidoPago) > 0.01 ? (
-                    <Etiqueta classe="alerta">Δ {moeda(diffLiquidoPago)}</Etiqueta>
-                  ) : atual && atual.pago > 0 ? (
-                    <Etiqueta classe="ok">Confere</Etiqueta>
-                  ) : null}
-                </span>
-              }
-            />
-
-            <CartaoKpi
-              titulo="Trabalhadores & Saúde"
-              valor={
-                <span className="linha" style={{ gap: 'var(--e2)' }}>
-                  <span>{atual ? atual.trabalhadores : 0}</span>
-                  {atual ? (
-                    atual.fechamento === 'fechada' ? (
-                      <Etiqueta classe="ok">Fechada</Etiqueta>
-                    ) : (
-                      <Etiqueta classe="alerta">{atual.fechamento === 'reaberta' ? 'Reaberta' : 'Sem S-1299'}</Etiqueta>
-                    )
-                  ) : null}
-                </span>
-              }
-              destaque={atual && atual.divergencias > 0 ? 'erro' : atual && atual.pendencias > 0 ? 'alerta' : 'sucesso'}
-              icone={<IconeUsuarios size={16} />}
-              detalhe={
-                atual && (atual.divergencias > 0 || atual.pendencias > 0)
-                  ? `${atual.divergencias} divergência(s) · ${atual.pendencias} pendência(s) — clique para revisar`
-                  : 'Sem divergências nesta competência'
-              }
-              aoClicar={() => {
-                if (compAtiva) setCompetencia(compAtiva);
-                navegar('pendencias');
-              }}
-            />
+          {atual?.totaisParciais && <a className="linha" href="#/pendencias"><IconeAlerta size={16}/> Faltam dados para totalizar a folha. Revisar pendências →</a>}
+          <div className="grade grade-4 resumo-folha">
+            <CartaoKpi titulo="Proventos" valor={comTotais ? moeda(atual.proventos) : '—'} destaque="primario"
+              icone={<IconeGrafico size={17}/>}
+              detalhe={comTotais && deltaProventos !== null && anterior ?
+                (deltaProventos > 0 ? '+' : '') + deltaProventos.toLocaleString('pt-BR',{maximumFractionDigits:1}) + '% ante ' + fmtComp(anterior.competencia) : 'Total de vencimentos'} />
+            <CartaoKpi titulo="Descontos" valor={comTotais ? moeda(atual.descontos) : '—'} destaque="alerta"
+              icone={<IconeRelatorio size={17}/>}
+              detalhe={!comTotais || percDescontos === null ? 'Total de descontos' : percDescontos.toLocaleString('pt-BR',{maximumFractionDigits:1}) + '% dos proventos'} />
+            <CartaoKpi titulo="Líquido calculado" valor={comTotais ? moeda(atual.liquido) : '—'}
+              className="liquido-painel" destaque="sucesso" icone={<IconeCarteira size={17}/>}
+              detalhe={atual?.pago == null ? 'Sem pagamento vinculado' : (pagamentosParciais ? 'Pago parcial · ' : 'Pago · ') + moeda(atual.pago)} />
+            <CartaoKpi titulo="Trabalhadores" valor={atual?.trabalhadores ?? '—'} destaque="info"
+              icone={<IconeUsuarios size={17}/>} detalhe="Ver vínculos e eventos →" aoClicar={() => navegar('trabalhadores')} />
           </div>
 
-          {/* Faixa compacta do acervo local */}
-          <div className="faixa-resumo-acervo cartao" style={{ padding: 'var(--e3) var(--e5)' }}>
-            <div className="linha" style={{ justifyContent: 'space-between' }}>
-              <div className="linha" style={{ gap: 'var(--e5)' }}>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.eventos.toLocaleString('pt-BR')}</strong> eventos ativos{' '}
-                  <span className="legenda num">({dados.geral.eventosInativos} inativos)</span>
-                </span>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.importacoes}</strong> importações
-                </span>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.empresas}</strong> empresa(s)
-                </span>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.relatorios}</strong> relatórios gerados
-                </span>
-              </div>
-              <a className="pequeno" href="#/eventos">Explorar eventos →</a>
-            </div>
-          </div>
-
-          {/* Cobertura com BarraCobertura */}
-          {cobertura.dados && <AvisoCobertura c={cobertura.dados} fechamento={atual?.fechamento} />}
-
-          {/* Grid visual 2:1 (empilha automaticamente em telas menores) */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--e4)', alignItems: 'stretch' }}>
+          <div className="visual-folha">
             <section className="cartao pilha" style={{ flex: '2 1 460px', minWidth: 0 }}>
               <div className="cartao-titulo" style={{ marginBottom: 0 }}>
                 <div>
-                  <h2>Evolução da folha por competência</h2>
-                  <span className="legenda">Clique em uma competência para atualizar o cockpit</span>
+                  <h2>Evolução da folha</h2>
+                  <span className="legenda">{compAtiva.length === 4 ? '13º salário' : 'Folha mensal'} · Até 8 períodos com totais completos</span>
                 </div>
                 <IconeGrafico size={18} />
               </div>
@@ -583,38 +473,35 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
               )}
             </section>
 
-            <section className="cartao pilha" style={{ flex: '1 1 280px', minWidth: 0 }}>
-              <div className="cartao-titulo" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2>Eventos ativos por tipo</h2>
-                  <span className="legenda">Clique para filtrar a lista</span>
+            <section className="cartao conciliacao">
+              <div className="cartao-titulo"><h2>Conciliação dos líquidos</h2><a href="#/pendencias" className="pequeno">Revisar →</a></div>
+              <div className="anel-resumo">
+                <div className="anel-pagamentos">
+                  <svg viewBox="0 0 100 100" aria-hidden="true">
+                    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--cor-superficie-3)" strokeWidth="9"/>
+                    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--cor-primaria)" strokeWidth="9"
+                      pathLength="100" strokeDasharray={String(percentual ?? 0) + ' 100'} transform="rotate(-90 50 50)"/>
+                  </svg>
+                  <strong>{percentual === null ? '—' : percentual + '%'}</strong>
                 </div>
-                <a className="pequeno" href="#/eventos">Ver todos</a>
+                <div><strong>{atual?.conciliados ?? 0} de {atual?.demonstrativos ?? 0}</strong>
+                  <p className="legenda">demonstrativos conciliados com o S-1210, incluindo arredondamentos</p></div>
               </div>
-              {barrasTipos.length ? (
-                <GraficoBarrasHorizontais
-                  itens={barrasTipos}
-                  aoClicar={(tipo) => {
-                    try {
-                      sessionStorage.setItem('folha.filtroTipo', tipo);
-                    } catch {
-                      /* sem armazenamento */
-                    }
-                    navegar('eventos');
-                  }}
-                />
-              ) : (
-                <p className="suave">Nenhum evento ativo para esta empresa.</p>
-              )}
+              <dl>
+                <div><dt>Sem pagamento vinculado</dt><dd>{atual ? atual.demonstrativos - atual.pagamentosIdentificados : '—'}</dd></div>
+                <div><dt>Diferenças ou dados incompletos</dt><dd>{atual ? atual.pagamentosIdentificados - atual.conciliados : '—'}</dd></div>
+              </dl>
+              <a href="#/relatorios/folha_analitica/previa" className="botao"><IconeRelatorio size={16}/> Abrir folha analítica</a>
             </section>
           </div>
 
+          {cobertura.dados && !cobertura.carregando && <AvisoCobertura c={cobertura.dados} fechamento={atual?.fechamento} />}
           {/* Tabela de Competências */}
           <section className="cartao">
             <div className="cartao-titulo">
               <div>
-                <h2>Competências ({res.length})</h2>
-                <span className="legenda">Valores somados dos demonstrativos (S-1200 e S-2299). Líquido pago = S-1210.</span>
+                <h2>Competências ({res.length}{dados.empresa && dados.empresa.totalPeriodos > res.length ? " de " + dados.empresa.totalPeriodos : ""})</h2>
+                <span className="legenda">A coluna de pagamentos considera apenas os S-1210 vinculados.</span>
               </div>
               {res.length > 6 && (
                 <button type="button" className="botao pequeno" onClick={() => setVerTodasComp((v) => !v)}>
@@ -658,17 +545,17 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                             </div>
                           </td>
                           <td className="dir num">{r.trabalhadores}</td>
-                          <td className="dir num">{moeda(r.proventos)}</td>
-                          <td className="dir num">{moeda(r.descontos)}</td>
-                          <td className="dir num">{moeda(r.liquido)}</td>
-                          <td className="dir num">{moeda(r.pago)}</td>
+                          <td className="dir num">{r.totaisParciais || !r.trabalhadores ? '—' : moeda(r.proventos)}</td>
+                          <td className="dir num">{r.totaisParciais || !r.trabalhadores ? '—' : moeda(r.descontos)}</td>
+                          <td className="dir num">{r.totaisParciais || !r.trabalhadores ? '—' : moeda(r.liquido)}</td>
+                          <td className="dir num">{moeda(r.pago)}{r.pago !== null && r.pagamentosIdentificados < r.demonstrativos ? ' (parcial)' : ''}</td>
                           <td>
-                            {r.divergencias ? (
+                            {!r.trabalhadores ? <Etiqueta classe="neutra">Sem demonstrativos</Etiqueta> : r.divergencias ? (
                               <Etiqueta classe="erro">{r.divergencias} divergência(s)</Etiqueta>
                             ) : r.pendencias ? (
                               <Etiqueta classe="alerta">{r.pendencias} pendência(s)</Etiqueta>
                             ) : (
-                              <Etiqueta classe="ok">Sem pendências</Etiqueta>
+                              r.incompletos || r.totaisParciais || r.conciliados !== r.demonstrativos ? <Etiqueta classe="alerta">Incompleta</Etiqueta> : <Etiqueta classe="ok">Sem pendências</Etiqueta>
                             )}
                           </td>
                           <td>
@@ -709,10 +596,57 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
             )}
           </section>
 
+          {/* Faixa compacta do acervo local */}
+          <div className="faixa-resumo-acervo cartao" style={{ padding: 'var(--e3) var(--e5)' }}>
+            <div className="linha" style={{ justifyContent: 'space-between' }}>
+              <div className="linha" style={{ gap: 'var(--e5)' }}>
+                <span className="pequeno">
+                  <strong className="num">{dados.geral.eventos.toLocaleString('pt-BR')}</strong> eventos ativos{' '}
+                  <span className="legenda num">({dados.geral.eventosInativos} inativos)</span>
+                </span>
+                <span className="pequeno">
+                  <strong className="num">{dados.geral.importacoes}</strong> importações
+                </span>
+                <span className="pequeno">
+                  <strong className="num">{dados.geral.empresas}</strong> empresa(s)
+                </span>
+                <span className="pequeno">
+                  <strong className="num">{dados.geral.relatorios}</strong> relatórios gerados
+                </span>
+              </div>
+              <a className="pequeno" href="#/eventos">Explorar eventos →</a>
+            </div>
+          </div>
+
+          <div className="visual-acervo">
+            <section className="cartao pilha" style={{ flex: '1 1 280px', minWidth: 0 }}>
+              <div className="cartao-titulo" style={{ marginBottom: 0 }}>
+                <div>
+                  <h2>Eventos ativos por tipo</h2>
+                  <span className="legenda">Clique para filtrar a lista</span>
+                </div>
+                <a className="pequeno" href="#/eventos">Ver todos</a>
+              </div>
+              {barrasTipos.length ? (
+                <GraficoBarrasHorizontais
+                  itens={barrasTipos}
+                  aoClicar={(tipo) => {
+                    try {
+                      sessionStorage.setItem('folha.filtroTipo', tipo);
+                    } catch {
+                      /* sem armazenamento */
+                    }
+                    navegar('eventos');
+                  }}
+                />
+              ) : (
+                <p className="suave">Nenhum evento ativo para esta empresa.</p>
+              )}
+            </section>
           {/* Últimas importações */}
           <section className="cartao">
             <div className="cartao-titulo">
-              <h2>Últimas importações</h2>
+              <h2>Últimas importações da carteira</h2>
               <a className="pequeno" href="#/importacoes">Ver todas</a>
             </div>
             <div className="tabela-rolagem">
@@ -744,6 +678,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
               </table>
             </div>
           </section>
+          </div>
         </>
       )}
 
@@ -771,9 +706,10 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
               </select>
             </Campo>
             <Campo rotulo="Formato dos arquivos" id="pk-fmt">
-              <select id="pk-fmt" value={pacoteFormato} onChange={(e) => setPacoteFormato(e.target.value as 'pdf' | 'xlsx')}>
+              <select id="pk-fmt" value={pacoteFormato} onChange={(e) => setPacoteFormato(e.target.value as 'pdf' | 'xlsx' | 'ambos')}>
                 <option value="pdf">PDF (pronto para conferência/envio)</option>
-                <option value="xlsx">XLSX (planilhas editáveis)</option>
+                <option value="xlsx">Excel</option>
+                <option value="ambos">PDF e Excel</option>
               </select>
             </Campo>
             <div className="campo" style={{ justifyContent: 'flex-end' }}>
@@ -805,7 +741,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
             <button
               type="button"
               className="botao primario"
-              disabled={!pacoteComp || !pacoteTipos.length || baixandoPacote}
+              disabled={!pacoteValido || !pacoteTipos.length || baixandoPacote}
               onClick={baixarPacote}
             >
               <IconeZip size={16} />
@@ -824,7 +760,7 @@ function AvisoCobertura({ c, fechamento }: { c: Cobertura; fechamento?: string }
     { rotulo: 'Razão social', ok: c.razaoSocial, detalhe: c.razaoSocial ? 'Informada' : 'Completar em Empresas' },
     {
       rotulo: 'Rubricas (S-1010)',
-      ok: c.s1010 > 0,
+      ok: c.s1010 > 0 && c.rubricasSemDescricao === 0,
       detalhe:
         c.s1010 > 0
           ? `${c.s1010} rubrica(s)`
@@ -846,6 +782,7 @@ function AvisoCobertura({ c, fechamento }: { c: Cobertura; fechamento?: string }
 
   const alertas: string[] = [];
   if (!c.razaoSocial) alertas.push('Razão social não informada (o S-1000 não traz esse campo).');
+  if (c.s1010 && c.rubricasSemDescricao) alertas.push(c.rubricasSemDescricao + ' rubrica(s) sem descrição.');
   if (!c.s1010 && c.rubricasDoRecibo)
     alertas.push(`S-1010 não importado: incidências lidas dos recibos; faltam descrições de ${c.rubricasSemDescricao} rubrica(s).`);
   if (!c.s1010 && !c.rubricasDoRecibo)

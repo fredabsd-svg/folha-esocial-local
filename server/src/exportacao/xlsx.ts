@@ -33,7 +33,7 @@ function parseDataIso(s: string): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (!m) return null;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  return Number.isNaN(d.getTime()) ? null : d;
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s ? null : d;
 }
 
 function mascararCpfStr(cpf?: string, mascarar?: boolean): string {
@@ -167,7 +167,7 @@ export async function gerarXlsx(doc: Documento): Promise<Buffer> {
     }
   };
 
-  escrever([doc.titulo], { font: { bold: true, size: 14, color: { argb: 'FF1D3B8B' } } });
+  escrever([doc.titulo], { font: { bold: true, size: 14, color: { argb: 'FF0B5854' } } });
   for (const c of doc.cabecalho) {
     const row = ws.getRow(r++);
     row.getCell(1).value = sanitizarTexto(c.rotulo);
@@ -185,10 +185,11 @@ export async function gerarXlsx(doc: Documento): Promise<Buffer> {
   let maxCols = 4;
   let cabPrimeiraTabela = 0;
   let colsPrimeiraTabela = 0;
+  let fimPrimeiraTabela = 0;
 
   doc.blocos.forEach((b, bi) => {
     const nomeBloco = b.titulo ?? `Bloco ${bi + 1}`;
-    if (b.titulo) escrever([b.titulo], { font: { bold: true, size: 11, color: { argb: 'FF1D3B8B' } } });
+    if (b.titulo) escrever([b.titulo], { font: { bold: true, size: 11, color: { argb: 'FF0B5854' } } });
     for (const c of b.campos ?? []) {
       const row = ws.getRow(r++);
       row.getCell(1).value = sanitizarTexto(c.rotulo);
@@ -203,12 +204,16 @@ export async function gerarXlsx(doc: Documento): Promise<Buffer> {
       if (!cabPrimeiraTabela && t.colunas.length > 0) {
         cabPrimeiraTabela = cab.number;
         colsPrimeiraTabela = t.colunas.length;
+        const total = t.linhas.findIndex(l => l.tipo === 'total');
+        fimPrimeiraTabela = cab.number + (total < 0 ? t.linhas.length : total);
+        ws.pageSetup.printTitlesRow = cab.number + ':' + cab.number;
       }
+      cab.height = 30;
       t.colunas.forEach((c, i) => {
         const cell = cab.getCell(i + 1);
         cell.value = sanitizarTexto(c.rotulo);
-        cell.font = { bold: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F4F7' } };
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B5854' } };
         cell.alignment = { horizontal: c.alinhar === 'dir' ? 'right' : c.alinhar === 'centro' ? 'center' : 'left', wrapText: true };
         cell.border = BORDA_SUTIL;
       });
@@ -219,8 +224,9 @@ export async function gerarXlsx(doc: Documento): Promise<Buffer> {
           const cel = l.c[c.id];
           const cell = row.getCell(i + 1);
           cell.border = BORDA_SUTIL;
-          if (l.tipo === 'grupo') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEFC' } };
-          else if (l.tipo === 'total') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E7EC' } };
+          if (l.tipo === 'grupo') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2F2ED' } };
+          else if (l.tipo === 'total') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC9E6DE' } };
+          else if (!destaque && row.number % 2 === 0) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF5FAF9' } };
           else if (l.tipo === 'subtotal') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF9FAFB' } };
           if (cel === undefined || (cel === null && destaque)) {
             cell.value = null;
@@ -251,11 +257,11 @@ export async function gerarXlsx(doc: Documento): Promise<Buffer> {
   legendaRow.getCell(4).font = { size: 9, italic: true, color: { argb: 'FF8A5A00' } };
 
   ajustarLarguras(ws, maxCols, 52);
-  ws.views = [{ showGridLines: false, state: 'frozen', ySplit: cabPrimeiraTabela || fimCabecalho }];
+  ws.views = [{ showGridLines: false, state: 'frozen', ySplit: cabPrimeiraTabela <= 12 ? cabPrimeiraTabela || fimCabecalho : fimCabecalho }];
   if (cabPrimeiraTabela && colsPrimeiraTabela > 0) {
     ws.autoFilter = {
       from: { row: cabPrimeiraTabela, column: 1 },
-      to: { row: cabPrimeiraTabela, column: colsPrimeiraTabela },
+      to: { row: fimPrimeiraTabela, column: colsPrimeiraTabela },
     };
   }
 
@@ -292,6 +298,20 @@ export async function gerarXlsx(doc: Documento): Promise<Buffer> {
     row.getCell(6).alignment = { wrapText: true };
   }
   ajustarLarguras(pend, 6, 80);
+  for (const aba of [origem, pend]) {
+    aba.pageSetup.printTitlesRow = '1:1';
+    aba.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B5854' } };
+    aba.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    aba.getRow(1).height = 22;
+    aba.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, aba.rowCount), column: aba.columnCount } };
+  }
+  for (const aba of [ws, origem, pend]) aba.headerFooter.oddFooter = '&LFolha eSocial Local&R&P / &N';
+  ws.getRow(linhaAviso.number).height = 30;
+  ws.mergeCells(linhaAviso.number, 1, linhaAviso.number, maxCols);
+  ws.mergeCells(1, 1, 1, maxCols);
+  // Modelos com várias tabelas independentes não devem repetir cabeçalhos incorretos.
+  if (doc.blocos.filter(b => b.tabela).length > 1) delete ws.pageSetup.printTitlesRow;
+  ws.getRow(1).height = 24;
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

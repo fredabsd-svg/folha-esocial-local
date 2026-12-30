@@ -152,6 +152,10 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
   const [buscaAberta, setBuscaAberta] = useState(false);
   const [segmentos, setSegmentos] = useState<string[]>(lerSegmentosRota);
   const nextToastId = useRef(1);
+  const pedidoLista = useRef(0);
+  const pedidoBadges = useRef(0);
+  const empresaAtual = useRef(empresa);
+  const competenciaAtual = useRef(competencia);
 
   useEffect(() => {
     const onHash = () => setSegmentos(lerSegmentosRota());
@@ -170,11 +174,25 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
   }, [densidade]);
 
   const setEmpresa = useCallback((e: string) => {
+    if (e !== empresaAtual.current) {
+      empresaAtual.current = e;
+      pedidoBadges.current++;
+      setBadges(BADGES_VAZIO);
+      setCompetencias([]);
+      abrirOrigem(null);
+      pedirComplemento(null);
+    }
     setEmpresaE(e);
     gravarLocal('folha.empresa', e);
   }, []);
 
   const setCompetencia = useCallback((c: string) => {
+    if (competenciaAtual.current !== c) {
+      competenciaAtual.current = c;
+      pedidoBadges.current++;
+      setBadges(BADGES_VAZIO);
+      abrirOrigem(null);
+    }
     setCompetenciaE(c);
     gravarLocal('folha.competencia', c);
   }, []);
@@ -195,11 +213,13 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
   const fecharBusca = useCallback(() => setBuscaAberta(false), []);
 
   const recarregarEmpresas = useCallback(async () => {
+    const pedido = ++pedidoLista.current;
     const lista = await api.get<Empresa[]>('/api/empresas');
+    if (pedido !== pedidoLista.current) return;
     setEmpresas(lista);
     if (!lista.length) setEmpresa('');
-    else if (!lista.some((e) => e.chave === empresa)) setEmpresa(lista[0].chave);
-  }, [empresa, setEmpresa]);
+    else if (!lista.some((e) => e.chave === empresaAtual.current)) setEmpresa(lista[0].chave);
+  }, [setEmpresa]);
 
   const dadosAlterados = useCallback(() => setVersao((v) => v + 1), []);
 
@@ -214,26 +234,34 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
   }, [versaoDados]);
 
   useEffect(() => {
+    let vivo = true;
     if (!empresa) {
       setCompetencias([]);
+      setCompetencia('');
       return;
     }
-    api
-      .get<string[]>(`/api/competencias?empresa=${encodeURIComponent(empresa)}`)
-      .then((c) => {
-        // Preserva competências mensais (AAAA-MM) E anuais de 13º salário (AAAA)
-        const validas = c.filter((x) => /^\d{4}(-\d{2})?$/.test(x));
+    api.get<string[]>('/api/competencias?empresa=' + encodeURIComponent(empresa))
+      .then(c => {
+        if (!vivo || empresa !== empresaAtual.current) return;
+        const validas = c.filter(x => /^\d{4}(-(0[1-9]|1[0-2]))?$/.test(x));
         setCompetencias(validas);
-        if (validas.length && !validas.includes(competencia)) {
-          const primeiraMensal = validas.find((x) => /^\d{4}-\d{2}$/.test(x));
-          setCompetencia(primeiraMensal ?? validas[0]);
-        }
+        if (!validas.includes(competenciaAtual.current))
+          setCompetencia(validas.find(x => x.length === 7) ?? validas[0] ?? '');
       })
-      .catch(() => setCompetencias([]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [empresa, versaoDados]);
+      .catch(() => {
+        if (vivo && empresa === empresaAtual.current) {
+          setCompetencias([]);
+          setCompetencia('');
+        }
+      });
+    return () => { vivo = false; };
+  }, [empresa, versaoDados, setCompetencia]);
 
   const atualizarBadges = useCallback(async () => {
+    const pedido = ++pedidoBadges.current;
+    const aplicar = (valor: Badges) => {
+      if (pedido === pedidoBadges.current) setBadges(valor);
+    };
     if (!empresa) {
       setBadges(BADGES_VAZIO);
       return;
@@ -249,7 +277,7 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
               fechamento: string;
             }>;
           };
-        }>(`/api/painel?empresa=${encodeURIComponent(empresa)}`),
+        }>(`/api/painel${qs({ empresa, competencia })}`),
         api.get<{
           razaoSocial?: boolean;
           trabalhadoresSemCadastro?: number;
@@ -266,7 +294,7 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
       const atual = resumo.find((r) => r.competencia === competencia) ?? (!competencia ? resumo[0] : undefined);
 
       if (atual) {
-        setBadges({
+        aplicar({
           pendencias: atual.pendencias ?? 0,
           divergencias: atual.divergencias ?? 0,
           faltasCadastro,
@@ -281,7 +309,7 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
             pendencias: Array<{ nivel: string }>;
             divergencias: { linhas: unknown[] } | null;
           }>(`/api/pendencias${qs({ empresa, competencia })}`);
-          setBadges({
+          aplicar({
             pendencias: p.pendencias.filter((x) => x.nivel !== 'info').length,
             divergencias: p.divergencias?.linhas?.length ?? 0,
             faltasCadastro,
@@ -293,7 +321,7 @@ export function ProvedorApp({ children }: { children: ReactNode }) {
         }
       }
 
-      setBadges({
+      aplicar({
         pendencias: 0,
         divergencias: 0,
         faltasCadastro,

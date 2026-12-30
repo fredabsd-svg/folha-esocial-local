@@ -52,17 +52,17 @@ interface ItemMenu {
 }
 
 const MENU: ItemMenu[] = [
-  { id: 'painel', rotulo: 'Painel', icone: IconePainel },
-  { id: 'automacao', rotulo: 'Central de Automação', icone: IconeRadar },
-  { grupo: 'Dados', id: 'obter', rotulo: 'Obter XMLs (eSocial)', icone: IconeNuvemDownload },
+  { id: 'painel', rotulo: 'Visão geral', icone: IconePainel },
+  { id: 'copiloto', rotulo: 'Copiloto IA', icone: IconeSparkles },
+  { grupo: 'Folha de pagamento', id: 'trabalhadores', rotulo: 'Trabalhadores', icone: IconeUsuarios },
+  { id: 'relatorios', rotulo: 'Relatórios', icone: IconeRelatorio },
+  { id: 'pendencias', rotulo: 'Pendências', icone: IconeAlerta },
+  { id: 'complementos', rotulo: 'Complementos', icone: IconeEdicao },
+  { grupo: 'eSocial', id: 'obter', rotulo: 'Obter XMLs', icone: IconeNuvemDownload },
   { id: 'importacoes', rotulo: 'Importações', icone: IconeUpload },
   { id: 'eventos', rotulo: 'Eventos', icone: IconeCodigo },
-  { id: 'trabalhadores', rotulo: 'Trabalhadores', icone: IconeUsuarios },
-  { grupo: 'Conferência', id: 'copiloto', rotulo: 'Copiloto IA & Raio-X', icone: IconeSparkles },
-  { id: 'relatorios', rotulo: 'Relatórios', icone: IconeRelatorio },
-  { id: 'pendencias', rotulo: 'Pendências e divergências', icone: IconeAlerta },
-  { id: 'complementos', rotulo: 'Complementos', icone: IconeEdicao },
-  { grupo: 'Cadastros', id: 'empresas', rotulo: 'Empresas', icone: IconeEmpresa },
+  { id: 'automacao', rotulo: 'Automação', icone: IconeRadar },
+  { grupo: 'Escritório', id: 'empresas', rotulo: 'Empresas', icone: IconeEmpresa },
   { id: 'configuracoes', rotulo: 'Configurações', icone: IconeAjustes },
 ];
 
@@ -105,6 +105,21 @@ export function App() {
   } = useApp();
 
   const pagina = rota[0] ?? 'painel';
+
+  const [estreito, setEstreito] = useState(() => window.matchMedia('(max-width: 860px)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 860px)');
+    const mudou = () => { setEstreito(media.matches); setMenuAberto(false); };
+    media.addEventListener('change', mudou);
+    return () => media.removeEventListener('change', mudou);
+  }, []);
+  useEffect(() => {
+    document.title = (MENU.find(m => m.id === pagina)?.rotulo ?? 'Visão geral') + ' · Folha eSocial';
+    window.scrollTo(0, 0);
+  }, [pagina, rota[1]]);
+  useEffect(() => {
+    if (menuAberto) document.querySelector<HTMLButtonElement>('.menu-fechar-mobile')?.focus();
+  }, [menuAberto]);
 
   // Carrega contagem inicial de alertas do Radar para o badge da Sidebar
   useEffect(() => {
@@ -160,8 +175,8 @@ export function App() {
       const arquivo = typeof dados.arquivo === 'string' ? dados.arquivo : '';
       const novos = typeof dados.novos === 'number' ? dados.novos : typeof dados.eventosNovos === 'number' ? dados.eventosNovos : null;
       const msg = arquivo
-        ? `Watcher importou automaticamente “${arquivo}”${novos !== null ? ` (${novos} evento(s) novo(s))` : ''}.`
-        : 'Watcher importou novos arquivos automaticamente.';
+        ? `A pasta monitorada importou “${arquivo}”${novos !== null ? ` (${novos} evento(s) novo(s))` : ''}.`
+        : 'A pasta monitorada recebeu novos arquivos.';
       notificar(msg, 'sucesso');
       window.dispatchEvent(new CustomEvent('folha:sse', { detail: { tipo: 'importacao_auto', dados } }));
     };
@@ -247,7 +262,7 @@ export function App() {
       return { n: radarBadge.totalNovos, classe: radarBadge.criticos > 0 ? 'erro' : 'alerta' };
     }
     if (id === 'pendencias') {
-      const total = badges.divergencias > 0 ? badges.divergencias : badges.pendencias;
+      const total = Math.max(badges.divergencias, badges.pendencias);
       if (total > 0) return { n: total, classe: badges.divergencias > 0 ? 'erro' : 'alerta' };
     }
     if (id === 'complementos' && badges.faltasCadastro > 0) {
@@ -281,7 +296,7 @@ export function App() {
       case 'configuracoes':
         return <Configuracoes aba={rota[1]} />;
       default:
-        return <Painel navegar={navegar} />;
+        return <Painel key={empresa} navegar={navegar} />;
     }
   })();
 
@@ -303,12 +318,12 @@ export function App() {
         />
       )}
 
-      <nav className={`menu nao-imprimir ${menuAberto ? 'aberto' : ''}`} aria-label="Navegação principal">
+      <nav inert={estreito && !menuAberto} className={`menu nao-imprimir ${menuAberto ? 'aberto' : ''}`} aria-label="Navegação principal">
         <div className="marca">
           <img src="/logo.svg" width="32" height="32" alt="" />
           <div className="marca-texto">
             <strong>Folha eSocial</strong>
-            <small>Conferência local</small>
+            <small>Departamento pessoal</small>
           </div>
           <button
             type="button"
@@ -330,6 +345,7 @@ export function App() {
                 <a
                   href={`#/${m.id}`}
                   aria-current={pagina === m.id ? 'page' : undefined}
+                  aria-label={m.rotulo}
                   title={colapsado ? m.rotulo : undefined}
                   onClick={() => setMenuAberto(false)}
                 >
@@ -350,7 +366,7 @@ export function App() {
 
         <div className="rodape-menu">
           <p className="rodape-menu-texto">
-            Funciona apenas neste computador. Nenhum dado é enviado para fora.
+            Base local criptografada. Integrações externas são opcionais.
           </p>
           <button
             type="button"
@@ -365,7 +381,7 @@ export function App() {
         </div>
       </nav>
 
-      <div className="principal">
+      <div className="principal" inert={estreito && menuAberto}>
         <header className="topo nao-imprimir">
           <div className="topo-esq">
             <button
@@ -379,8 +395,8 @@ export function App() {
             </button>
 
             <div className="contexto">
-              <div className="seletor-inline">
-                <label htmlFor="sel-empresa" className="sr-only">
+              <div className="seletor-inline seletor-empresa">
+                <label htmlFor="sel-empresa">
                   Empresa
                 </label>
                 <select
@@ -399,8 +415,8 @@ export function App() {
                 </select>
               </div>
 
-              <div className="seletor-inline">
-                <label htmlFor="sel-comp" className="sr-only">
+              <div className="seletor-inline seletor-competencia">
+                <label htmlFor="sel-comp">
                   Competência
                 </label>
                 <select
@@ -454,10 +470,10 @@ export function App() {
               type="button"
               className="btn-busca"
               onClick={abrirBusca}
-              title="Busca rápida e comandos (Ctrl+K)"
+              aria-label="Buscar no sistema" title="Busca rápida e comandos (Ctrl+K)"
             >
               <IconeBusca size={15} />
-              <span className="btn-busca-texto">Buscar…</span>
+              <span className="btn-busca-texto">Buscar</span>
               <kbd>Ctrl+K</kbd>
             </button>
 
@@ -492,7 +508,7 @@ export function App() {
           </div>
         </header>
 
-        <main id="conteudo-principal" className="conteudo" tabIndex={-1}>
+        <main id="conteudo-principal" data-pagina={pagina} className="conteudo" tabIndex={-1}>
           <Suspense
             fallback={
               <div className="pilha">

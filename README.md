@@ -14,15 +14,14 @@
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white">
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black">
   <img alt="Leiaute eSocial S-1.3" src="https://img.shields.io/badge/eSocial-leiaute%20S--1.3-1d3b8b">
-  <img alt="78 testes" src="https://img.shields.io/badge/testes-78%20passando-067647">
-  <img alt="100% local" src="https://img.shields.io/badge/dados-100%25%20locais%20e%20cifrados-5b3fa6">
+  <img alt="Banco local cifrado" src="https://img.shields.io/badge/banco-local%20cifrado-5b3fa6">
 </p>
 
 <p align="center">
   <a href="https://fredabsd-svg.github.io/folha-esocial-local/"><strong>🌐 Página do projeto</strong></a> ·
   <a href="#-instalação">Instalação</a> ·
   <a href="#-guia-de-uso">Guia de uso</a> ·
-  <a href="#-os-12-relatórios">Relatórios</a> ·
+  <a href="#-os-14-relatórios">Relatórios</a> ·
   <a href="#-segurança-e-privacidade">Segurança</a> ·
   <a href="docs/MAPA-DE-CAMPOS.md">Mapa de campos</a>
 </p>
@@ -41,7 +40,7 @@
 - [Instalação](#-instalação)
 - [Primeiro uso em 2 minutos](#-primeiro-uso-em-2-minutos)
 - [Guia de uso](#-guia-de-uso)
-- [Os 12 relatórios](#-os-12-relatórios)
+- [Os 14 relatórios](#-os-14-relatórios)
 - [De onde vem cada valor](#-de-onde-vem-cada-valor)
 - [Regras de cálculo e tabelas legais](#-regras-de-cálculo-e-tabelas-legais)
 - [Segurança e privacidade](#-segurança-e-privacidade)
@@ -70,7 +69,15 @@ O diferencial é a **rastreabilidade**: cada número mostrado tem um selo que di
 
 > **Ausente nunca vira zero.** Quando falta um dado, o sistema mostra o que falta, marca o cálculo como incompleto e permite complementar.
 
-Tudo roda **no seu computador**, pelo navegador, sem Docker, sem nuvem e sem enviar dados a ninguém.
+A importação, a conferência e os relatórios rodam no seu computador. Integrações e modelos externos podem receber dados quando utilizados.
+
+### Auditoria da folha e Copiloto
+
+- [Cálculos e limites da conferência](docs/AUDITORIA-CALCULOS.md)
+- [Roteiro de fechamento e testes dos relatórios](docs/AUDITORIA-RELATORIOS.md)
+- [Configuração, privacidade e testes da IA](docs/AUDITORIA-IA.md)
+
+Em **Copiloto IA → Chat**, use **Nova conversa** para começar outro assunto na empresa e competência selecionadas. As consultas locais funcionam sem API. Para perguntas abertas, configure o **Conector Universal de IA**, use **Testar conexão**, salve e selecione o modelo no chat. A **Revisão de código opcional** permite que o modelo consulte trechos do módulo escolhido na próxima mensagem e sugira mudanças para análise.
 
 ## ✨ Principais recursos
 
@@ -79,7 +86,7 @@ Tudo roda **no seu computador**, pelo navegador, sem Docker, sem nuvem e sem env
 - **Conferência determinística**: líquido calculado × S-1210, bases do INSS × S-5001, FGTS × S-5003, IRRF recalculado × retido. Nenhuma IA decide valores.
 - **Memória de cálculo de rescisão** por motivo de desligamento: aviso proporcional, saldo, 13º, férias e multa do FGTS.
 - **Pendências automáticas**: vínculo sem remuneração, remuneração sem pagamento, competência sem S-1299, rubrica sem S-1010, duplicidades.
-- **12 relatórios** exportáveis em **PDF, XLSX e CSV**, com a marca do seu escritório e histórico de exportações.
+- **14 relatórios** exportáveis em **PDF, XLSX e CSV**, com a marca do seu escritório e histórico de exportações.
 - **Fluxo assistido do eSocial Download**: confirmação do CPF/CNPJ e da autorização, abertura do portal oficial e importação do arquivo baixado — sem nunca pedir senha.
 - **Validação XSD** com o pacote oficial de esquemas, localmente.
 - **Privacidade por padrão**: banco cifrado, chave protegida pelo Windows, acesso só pelo próprio computador, logs sem dados pessoais.
@@ -172,7 +179,7 @@ Menu **Obter XMLs (eSocial)**:
 
 <p align="center"><img src="docs/assets/capturas/obter-xmls.png" alt="Fluxo assistido do eSocial Download" width="820"></p>
 
-> **Por que o sistema não entra no portal sozinho?** O comunicado oficial informa que o eSocial Download é uma função da aplicação web e não existe por webservice. Automatizar exigiria controlar a sessão do Gov.br — o que o sistema **não faz**. Ele nunca pede, vê ou guarda senha, código, certificado, token ou cookie, e não usa serviços internos não documentados.
+> No fluxo assistido do eSocial Download, você faz o login no portal oficial e importa o arquivo baixado. Não envie credenciais no chat.
 >
 > Segundo a orientação oficial, o menu Download é restrito ao **titular ou responsável legal**; se você é procurador, confira no portal se o seu perfil tem acesso. Limites de pedidos, período, volume e prazo são definidos pelo portal e podem mudar — siga o que ele exibir.
 
@@ -209,10 +216,11 @@ Menu **Configurações → Tabelas de cálculo**: INSS, IRRF (com redutor), FGTS
 
 Menu **Configurações → Esquemas XSD**: importe o pacote de esquemas da [Documentação Técnica do eSocial](https://www.gov.br/esocial/pt-br/documentacao-tecnica). Cada evento é validado contra o XSD da sua versão de leiaute, localmente.
 
-## 📊 Os 12 relatórios
+## 📊 Os 14 relatórios
 
 | Relatório | O que traz |
 |---|---|
+| **Folha analítica** | Valores por trabalhador, líquido, pagamentos do S-1210 e cobertura dos demonstrativos |
 | **Extrato mensal** | Empresa, competência, trabalhador, vínculo, situação, cargo, salário, rubricas, proventos, descontos, bases, líquido e conferências |
 | **Movimentos** | Rubricas por trabalhador: código, descrição, referência, valor informado, valor calculado, tipo, estabelecimento/lotação, subtotais e totais |
 | **Recibo de pagamento** | Holerite por demonstrativo: vencimentos, descontos, líquido, bases e assinatura |
@@ -224,9 +232,10 @@ Menu **Configurações → Esquemas XSD**: importe o pacote de esquemas da [Docu
 | **Remunerações e pagamentos** | Líquido calculado × pago por competência e demonstrativo |
 | **Rubricas por competência** | Matriz rubrica × mês |
 | **Eventos ausentes e pendências** | O que falta importar ou transmitir |
+| **Comparativo entre competências** | Variações em relação a uma competência anterior |
 | **Divergências** | Líquido, bases, INSS, FGTS e IRRF: XML × recálculo |
 
-Os sete primeiros seguem os modelos de referência pedidos para o projeto; os demais são relatórios adicionais. No **XLSX**, a aba *Origem dos dados* lista a procedência de cada célula; no **PDF**, cores e legenda identificam a origem, e a marca d'água "PRÉVIA" identifica o documento.
+No **XLSX**, a aba *Origem dos dados* identifica a procedência dos valores. No **PDF**, consulte a legenda de origem e a identificação de prévia.
 
 ## 🔎 De onde vem cada valor
 
@@ -263,7 +272,7 @@ O mapa campo a campo de todos os relatórios está em **[docs/MAPA-DE-CAMPOS.md]
 | `TOTAIS_DEMONSTRATIVO`, `LIQUIDO` | Proventos, descontos e líquido |
 | `BASE_INSS_RUBRICAS`, `INSS_PROGRESSIVO` | Base do INSS pelas incidências e INSS pela tabela vigente |
 | `BASE_FGTS_RUBRICAS`, `FGTS_DEPOSITO` | Base e depósito do FGTS (8%; 2% para aprendiz) |
-| `IRRF_PROGRESSIVO` | IRRF com dependentes, desconto simplificado, redutor da Lei 15.270/2025 e dispensa até R$ 10 |
+| `IRRF_PROGRESSIVO` | IRRF com dependentes, desconto simplificado, redutor da Lei 15.270/2025 e dispensa até R$ 10 quando aplicável, exceto no 13º |
 | `SITUACAO_COMPETENCIA`, `DIAS_GOZO`, `DATA_RETORNO` | Situação na competência e datas das férias |
 | `AVISO_PROPORCIONAL`, `SALDO_SALARIO`, `AVOS_13`, `AVOS_FERIAS`, `DECIMO_PROPORCIONAL`, `FERIAS_PROPORCIONAIS`, `MULTA_FGTS`, `PRAZO_PAGAMENTO_RESCISAO` | Memória de cálculo da rescisão |
 
@@ -285,7 +294,7 @@ Não constam nos XMLs e deixam cálculos marcados como **incompletos**: faltas i
 ## 🧮 Regras de cálculo e tabelas legais
 
 - As regras são **determinísticas, versionadas e documentadas** — cada valor calculado mostra a regra, a versão, a fórmula, os parâmetros e a tabela usada.
-- As tabelas padrão (conferidas até 28/08/2026) cobrem **INSS 2024 a 2026** e **IRRF desde 02/2024**, incluindo o **redutor da Lei 15.270/2025** a partir de 01/2026.
+- As tabelas padrão (conferidas até 29/12/2026) cobrem **INSS 2024 a 2026** e **IRRF desde 02/2024**, incluindo o **redutor da Lei 15.270/2025** a partir de 01/2026.
 - Competência sem tabela cadastrada gera cálculo **incompleto** — o sistema nunca aplica tabela de outro período.
 - Tolerância de conferência configurável (padrão R$ 0,01); diferenças de até R$ 0,05 aparecem como "arredondamento".
 
@@ -304,8 +313,8 @@ Não constam nos XMLs e deixam cálculos marcados como **incompletos**: faltas i
 | Arquivos originais e relatórios | AES-256-GCM |
 | Chave-mestra | Protegida pela **DPAPI do Windows**: só o mesmo usuário, no mesmo computador, abre os dados |
 | Rede | Escuta **só em 127.0.0.1**; validação de Host (contra DNS rebinding), Origem e cabeçalho próprio (contra CSRF); CSP restritiva; sem CORS |
-| Envio externo | **Nenhum.** Sem telemetria, sem chamadas a serviços externos; a interface não carrega fontes ou scripts de terceiros |
-| Credenciais | Senha Gov.br, código, certificado, token e cookie **nunca** são pedidos nem armazenados |
+| Envio externo | O fluxo de importação e exportação funciona offline. O modelo externo pode receber histórico, dados consultados e trechos de código autorizados |
+| Credenciais | O fluxo assistido não exige senha do Gov.br. Configure chaves de API apenas nos campos próprios das integrações |
 | Logs | Só método, rota, status e tempo — nunca CPF, nome, salário ou XML |
 | Arquivos temporários | Nenhum: ZIPs são lidos em memória, sem extrair para o disco |
 | Arquivos maliciosos | XML com DOCTYPE/ENTITY recusado (XXE), entradas de ZIP com `..` ou caminho absoluto recusadas, limites contra "zip bomb" |
@@ -355,7 +364,7 @@ folha-esocial-local/
 │  ├─ src/importacao/       importação e histórico
 │  ├─ src/dominio/          cadastros vigentes, folha por competência, conferências
 │  ├─ src/calculo/          tabelas com vigência e regras determinísticas
-│  ├─ src/relatorios/       os 12 relatórios e o mapa de campos
+│  ├─ src/relatorios/       os 14 relatórios e o mapa de campos
 │  ├─ src/exportacao/       PDF (pdfmake), XLSX (exceljs), CSV
 │  ├─ src/xsd/              validação XSD
 │  ├─ src/seguranca/        criptografia e DPAPI
@@ -370,7 +379,7 @@ folha-esocial-local/
 
 ```bash
 npm run dev             # serviço + interface com recarga automática (http://127.0.0.1:5173)
-npm test                # 47 testes automatizados
+npm test                # testes automatizados
 npm run build           # compila serviço e interface
 npm run gerar-exemplos  # gera arquivos sintéticos e atualiza docs/MAPA-DE-CAMPOS.md
 ```
@@ -380,19 +389,20 @@ Os testes usam **apenas dados sintéticos** e cobrem:
 1. Importação de XML, ZIP e ZIP aninhado
 2. Identificação de eventos e validação XSD (válido, inválido e sem esquema)
 3. Deduplicação, conflito, retificação, exclusão por S-3000 e preservação do histórico
-4. Mapeamento dos 12 relatórios com a origem de cada valor
+4. Mapeamento dos 14 relatórios com a origem de cada valor
 5. INSS, IRRF (incluindo o exemplo oficial do redutor), FGTS, avos, aviso, saldo, líquidos e ausências
 6. Exportação em PDF, XLSX e CSV e histórico cifrado
 7. Funcionamento local em 127.0.0.1 e bloqueio de Host, Origem e requisições sem o cabeçalho próprio
-8. Nenhuma chamada de rede, nenhum campo de credencial, arquivos em disco sem dados legíveis, logs sem dados pessoais, backup/restauração e DPAPI
+8. Operação offline do fluxo de importação e exportação, proteção dos arquivos, logs, backup, restauração e DPAPI
+9. Conversas isoladas, troca de empresa, configuração e chamadas de ferramentas com provedor simulado
 
 ## ⚠️ Limitações conhecidas
 
 - **Tabelas de códigos**: o catálogo em `server/src/esocial/catalogo.ts` descreve só os códigos usados pelas regras; os demais aparecem pelo número. Confira sempre as tabelas do leiaute vigente.
 - **Rescisão**: a comparação por natureza usa 6000 (saldo), 6003 (aviso indenizado), 5001/6001 (13º) e 6006 (férias proporcionais). Se a empresa usar outras naturezas, aparece "sem valor no XML".
-- **IRRF**: conferido por competência, mas o imposto segue o regime de caixa (data do S-1210); o relatório avisa. O redutor sobre férias pagas em separado está marcado como "conferir orientação da RFB".
+- **IRRF** depende do período de caixa. Confira pagamentos acumulados, meses distintos, datas ausentes e o tratamento das férias pagas em separado.
 - **INSS**: trabalhadores com múltiplos vínculos (`infoMV`) e categorias fora da regra progressiva do empregado não são recalculados.
-- **13º anual** (`indApuracao=2`): suporte básico, sem a conferência do INSS do 13º (o 13º pago na rescisão é conferido).
+- **13º anual** (`indApuracao=2`) tem conferência própria de INSS. Revise adiantamentos, outras fontes e a integralidade dos dados importados.
 - **Fora do escopo**: RPPS (S-1202/S-1207) e processos trabalhistas (S-2500) são importados e consultáveis, mas não entram nos relatórios.
 
 ## 🛠️ Solução de problemas
@@ -428,7 +438,7 @@ Sim. Cada empresa (CNPJ/CPF do empregador) fica separada; troque a empresa e a c
 <details>
 <summary><strong>Meus dados vão para a internet?</strong></summary>
 
-Não. O serviço só aceita conexões do próprio computador e não faz nenhuma chamada externa. Há um teste automatizado que bloqueia a rede e verifica isso.
+Você pode importar e conferir a folha sem conexão externa. Ao usar um provedor de IA remoto, a pergunta, o contexto e os resultados das consultas podem sair do computador. Revise as informações e as políticas do provedor antes do uso.
 </details>
 
 <details>

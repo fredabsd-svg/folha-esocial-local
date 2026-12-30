@@ -386,6 +386,9 @@ export function relatorioRescisao(cx: Contexto): Documento {
         : vc(somar(sel.map((i) => i.vNum)), refRegra('SOMA_RUBRICAS', `Σ rubricas de natureza ${nats.join('/')}`), 'moeda');
     };
     const addLinha = (item: string, r: Resultado | null, xml: Val | null, obs?: string, fmtV: Val['f'] = 'moeda', situacao?: string) => {
+      if (r && fmtV === 'moeda' && und !== '5' && !item.startsWith('Multa')) {
+        r.ref.incompleto = [...(r.ref.incompleto ?? []), 'Unidade salarial diferente de mensal'];
+      }
       const calc = r ? vc(r.valor, r.ref, fmtV) : situacao ? va(obs ?? situacao, fmtV) : null;
       const cmp = r && xml ? comparar(r.valor, num(xml), cx.tab.tolerancia, !!r.ref.incompleto?.length) : null;
       const fmtDif: Val['f'] = fmtV === 'inteiro' ? 'inteiro' : 'moeda';
@@ -432,7 +435,7 @@ export function relatorioRescisao(cx: Contexto): Documento {
       pend.push({ nivel: 'alerta', categoria: 'calculo_incompleto', mensagem: 'Rescisão sem S-2200/S-2206: memória de cálculo não gerada.', cpf });
     } else {
       if (und !== '5') pend.push({ nivel: 'alerta', categoria: 'calculo_incompleto', mensagem: 'Salário contratual não é mensal (undSalFixo ≠ 5): cálculos proporcionais não são confiáveis.', cpf });
-      if (medias.o === 'ausente') pend.push({ nivel: 'info', categoria: 'ausente', mensagem: 'Médias de verbas variáveis não informadas: 13º, férias e aviso consideram apenas o salário.', cpf });
+      if (num(medias) === null) pend.push({ nivel: 'info', categoria: 'ausente', mensagem: 'Médias de verbas variáveis não informadas: 13º, férias e aviso consideram apenas o salário.', cpf });
       const anos = anosCompletos(dtAdm, dtDeslig);
       addLinha('Tempo de serviço (anos completos)', { valor: anos, ref: refRegra('TEMPO_SERVICO', 'Anos completos entre admissão e desligamento', { admissao: dtAdm, desligamento: dtDeslig }) }, null, undefined, 'inteiro');
       // aviso
@@ -479,7 +482,7 @@ export function relatorioRescisao(cx: Contexto): Documento {
                 'AVISO_INDENIZADO',
                 `Remuneração ÷ 30 × dias de aviso${fator < 1 ? ' × 50%' : ''}`,
                 { remuneracao: remuneracao!, dias: diasAviso },
-                medias.o === 'ausente' ? ['Médias não informadas'] : undefined,
+                num(medias) === null ? ['Médias não informadas'] : undefined,
               ),
             },
             somaNat(['6003']),
@@ -520,6 +523,10 @@ export function relatorioRescisao(cx: Contexto): Documento {
         }
         addLinha('Avos de 13º salário', av, null, obsAvos13, 'inteiro');
         const r = proporcional(remuneracao!, av.valor! * regra.decimo, false, 'DECIMO_PROPORCIONAL', '13º proporcional');
+        if (num(medias) !== null) {
+          r.ref.incompleto = r.ref.incompleto?.filter(m => !m.startsWith('Médias de verbas variáveis'));
+          r.ref.parametros = { ...r.ref.parametros, medias: num(medias) };
+        }
         addLinha('13º salário proporcional', r, somaNat(['5001', '6001']), 'Comparado com rubricas de natureza 5001/6001; adiantamentos de 13º não são deduzidos');
       } else addLinha('13º salário proporcional', null, null, regra.obs);
 
@@ -566,6 +573,10 @@ export function relatorioRescisao(cx: Contexto): Documento {
           .join(' • ');
         addLinha('Avos de férias proporcionais', av, null, obsAvFer, 'inteiro');
         const r = proporcional(remuneracao!, av.valor! * regra.ferias, true, 'FERIAS_PROPORCIONAIS', 'Férias proporcionais + 1/3');
+        if (num(medias) !== null) {
+          r.ref.incompleto = r.ref.incompleto?.filter(m => !m.startsWith('Médias de verbas variáveis'));
+          r.ref.parametros = { ...r.ref.parametros, medias: num(medias) };
+        }
         const xml6006 = somaNat(['6006']);
         const xml1017 = somaNat(['1017']);
         let xmlFeriasProp = xml6006;
@@ -840,8 +851,10 @@ export function eventosAusentes(cx: Contexto): Documento {
   const per = cx.p.competencia!;
   const doc = documentoBase(cx, 'eventos_ausentes', 'Eventos ausentes e pendências', [], 'paisagem');
   const pend: Pendencia[] = [];
-  const iniMes = `${per}-01`;
-  const fimMes = ultimoDiaMes(per);
+  const anual = per.length === 4;
+  const ind = anual ? '2' : '1';
+  const iniMes = anual ? per + '-01-01' : per + '-01';
+  const fimMes = anual ? per + '-12-31' : ultimoDiaMes(per);
   if (!cx.d.todos('S-1000').length) pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Informações do empregador (S-1000) não importadas.', competencia: per });
   if (!cx.d.todos('S-1010').length) {
     const doRecibo = cx.d.qtdRubricasDoRecibo();
@@ -851,7 +864,8 @@ export function eventosAusentes(cx: Contexto): Documento {
         : { nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Tabela de rubricas (S-1010) não importada: tipos e incidências das rubricas ficarão ausentes.', competencia: per },
     );
   }
-  const folhaComp = montarFolha(cx.d, cx.tab, per, '1');
+  const folhaComp = montarFolha(cx.d, cx.tab, per, ind);
+  if (anual && !folhaComp.length) pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Sem demonstrativos anuais do 13º salário nesta competência.', competencia: per });
   const comRemunChave = new Set<string>();
   const comRemunCpf = new Set<string>();
   for (const t of folhaComp) {
@@ -864,7 +878,7 @@ export function eventosAusentes(cx: Contexto): Documento {
       }
     }
   }
-  for (const v of vinculos(cx.d)) {
+  if (!anual) for (const v of vinculos(cx.d)) {
     if (!v.dtInicio || v.dtInicio > fimMes) continue;
     const deslig = cx.d.doTrabalhador(v.origem === 'S-2200' ? 'S-2299' : 'S-2399', v.cpf).find((e) => !v.matricula || e.matricula === v.matricula);
     if (deslig?.dataRef && deslig.dataRef < iniMes) continue;
@@ -884,10 +898,10 @@ export function eventosAusentes(cx: Contexto): Documento {
     });
   }
   for (const t of folhaComp) pend.push(...t.pendencias.filter((p) => p.categoria !== 'divergencia' && p.categoria !== 'calculo_incompleto'));
-  const fech = [...cx.d.doPeriodo('S-1299', per, '1'), ...cx.d.doPeriodo('S-1298', per, '1')].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
+  const fech = [...cx.d.doPeriodo('S-1299', per, ind), ...cx.d.doPeriodo('S-1298', per, ind)].sort((a, b) => a.ordem.localeCompare(b.ordem)).pop();
   if (!fech) pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Competência sem fechamento (S-1299) nos arquivos importados.', competencia: per });
   else if (fech.tipo === 'S-1298') pend.push({ nivel: 'alerta', categoria: 'evento_ausente', mensagem: 'Competência reaberta (S-1298) sem novo fechamento posterior nos arquivos importados.', competencia: per });
-  for (const cpf of new Set(cx.d.todos('S-2230').map((e) => e.cpf!))) {
+  if (!anual) for (const cpf of new Set(cx.d.todos('S-2230').map((e) => e.cpf!))) {
     for (const a of afastamentos(cx.d, cpf)) {
       if (ehFerias(a) && a.ini && a.ini <= fimMes && (!a.fim || a.fim >= iniMes) && !a.perAquisIni) {
         pend.push({ nivel: 'alerta', categoria: 'ausente', mensagem: 'Férias (S-2230) sem período aquisitivo informado.', cpf, competencia: per });
@@ -960,7 +974,7 @@ export function comparativoCompetencias(cx: Contexto): Documento {
   exigir(cx.p, 'competencia');
   const per = cx.p.competencia!;
   const ind = cx.p.indApuracao ?? '1';
-  const disponiveis = cx.d.competencias().filter((c) => (per.length === 7 ? c.length === 7 && c < per : c < per));
+  const disponiveis = cx.d.competencias().filter((c) => c.length === per.length && c < per);
   const compBase =
     (cx.p.competenciaBase && cx.p.competenciaBase.trim()) ||
     disponiveis[0] ||

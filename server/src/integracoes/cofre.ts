@@ -190,6 +190,9 @@ export async function salvarIaCofre(
   let chaveFinal = cfg.chaveApi ?? '';
   if (chaveFinal === SENTINELA_MANTER_CHAVE) {
     const anterior = await lerIaCofre(arm);
+    if (anterior && (anterior.baseUrl !== cfg.baseUrl || anterior.provedor !== cfg.provedor)) {
+      throw new Error('Informe uma nova chave ao mudar de servidor ou protocolo.');
+    }
     chaveFinal = anterior?.chaveApi ?? '';
   }
 

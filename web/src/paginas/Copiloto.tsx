@@ -1,3 +1,4 @@
+import './Copiloto.css';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, qs } from '../api';
 import {
@@ -107,7 +108,7 @@ interface RaioXCompetencia {
   trabalhadores?: number;
   proventos?: number;
   descontos?: number;
-  liquido?: number;
+  liquidoCalculado?: number;
   fechada?: boolean;
   fechamento?: string;
   divergencias?: number;
@@ -131,7 +132,7 @@ interface RespRaioX {
   competencias?: RaioXCompetencia[];
   rubricas: {
     totalS1010: number;
-    semS1010: number;
+    semS1010: string[];
     alertas: RaioXAlertaRubrica[];
   };
   monitorEnvios?: {
@@ -173,7 +174,11 @@ interface MensagemChat {
   erro?: boolean;
 }
 
+interface ResumoConversa { id: string; titulo: string; revisao: number; atualizada: string }
+interface Conversa { id: string; revisao: number; titulo: string; mensagens: MensagemChat[] }
+
 interface RespChat {
+  conversa: Conversa;
   resposta: string;
   ferramentasUsadas?: FerramentaUsada[];
   acoesSugeridas?: AcaoSugerida[];
@@ -286,6 +291,8 @@ const PRESETS_FALLBACK: PresetIa[] = [
 
 const CHIPS_RAPIDOS: Array<{ texto: string; modoRaioX?: boolean }> = [
   { texto: 'Recebi esta empresa hoje: faça o Raio-X completo e monte meu plano de ação', modoRaioX: true },
+  { texto: 'Mostre o diagnóstico do sistema e os períodos disponíveis' },
+  { texto: 'Proponha melhorias nos relatórios, com critérios de aceite e testes' },
   { texto: 'O que subiu para o eSocial nos últimos 30 dias?' },
   { texto: 'Audite a tabela de rubricas S-1010 e aponte riscos trabalhistas' },
   { texto: 'Explique todas as pendências e divergências da competência atual' },
@@ -294,7 +301,7 @@ const CHIPS_RAPIDOS: Array<{ texto: string; modoRaioX?: boolean }> = [
 
 function normalizarAba(raw?: string): AbaCopiloto {
   if (raw === 'chat' || raw === 'config' || raw === 'raio-x') return raw;
-  return 'raio-x';
+  return 'chat';
 }
 
 function ehUrlLocal(url?: string): boolean {
@@ -485,11 +492,17 @@ function MedidorSaude({ nota, nivel }: { nota: number; nivel: string }) {
 }
 
 export function Copiloto({ abaInicial }: { abaInicial?: string }) {
+  const {empresa,competencia} = useApp();
+  return <SessaoCopiloto key={empresa+'|'+competencia} abaInicial={abaInicial}/>;
+}
+
+function SessaoCopiloto({ abaInicial }: { abaInicial?: string }) {
   const { empresa, empresaObj, competencia, versaoDados, ir, notificar } = useApp();
-  const [aba, setAba] = useState<AbaCopiloto>(() => normalizarAba(abaInicial));
+  const [aba, alterarAba] = useState<AbaCopiloto>(() => normalizarAba(abaInicial));
+  function setAba(a: AbaCopiloto) { alterarAba(a); ir('copiloto/' + a); }
 
   useEffect(() => {
-    if (abaInicial) setAba(normalizarAba(abaInicial));
+    alterarAba(normalizarAba(abaInicial));
   }, [abaInicial]);
 
   const configReq = useCarregar(() => api.get<RespConfigCopiloto>('/api/copiloto/config'), []);
@@ -508,14 +521,56 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
   const [toolsExpandidas, setToolsExpandidas] = useState<Record<string, boolean>>({});
   const fimChatRef = useRef<HTMLDivElement>(null);
 
-  // Limpa o chat quando trocar de empresa
-  useEffect(() => {
+  const [ativa, setAtiva] = useState<Conversa>();
+  const [usarModelo, setUsarModelo] = useState(false);
+  const [moduloCodigo, setModuloCodigo] = useState('');
+  const [abrindo, setAbrindo] = useState(false);
+  const [confirmar, setConfirmar] = useState(false);
+  const [filtro, setFiltro] = useState('');
+  const requisicao = useRef(0);
+  const escopo = qs({empresa,competencia});
+  const lista = useCarregar(() => empresa
+    ? api.get<ResumoConversa[]>('/api/copiloto/conversas'+escopo) : Promise.resolve([]), [empresa,competencia]);
+  const nova = () => {
+    setModuloCodigo('');
+    requisicao.current++;
+    setEnviandoChat(false);
+    setAbrindo(false);
+    setAtiva(undefined);
     setMensagens([]);
-  }, [empresa]);
+    setTextoChat('');
+    setToolsExpandidas({});
+    setFiltro('');
+    requestAnimationFrame(() => document.getElementById('copiloto-input')?.focus());
+  };
+  const abrir = async (id:string) => {
+    const seq = ++requisicao.current;
+    setModuloCodigo('');
+    setAbrindo(true);
+    try {
+      const c = await api.get<Conversa>('/api/copiloto/conversas/'+id+escopo);
+      if (seq !== requisicao.current) return;
+      setAtiva(c);
+      setMensagens(c.mensagens);
+      setTextoChat('');
+      setToolsExpandidas({});
+    } catch (e) { notificar((e as Error).message, 'erro'); }
+    finally { if(seq === requisicao.current) setAbrindo(false); }
+  };
+  const excluir = async () => {
+    if (!ativa) return;
+    try {
+      await api.del('/api/copiloto/conversas/'+ativa.id+qs({empresa,competencia,revisao:ativa.revisao}));
+      nova();
+      lista.recarregar();
+    } catch (e) { notificar((e as Error).message, 'erro'); }
+    finally { setConfirmar(false); }
+  };
 
   useEffect(() => {
     if (aba === 'chat') {
-      fimChatRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      const log = fimChatRef.current?.parentElement;
+      if (log) log.scrollTop = log.scrollHeight;
     }
   }, [mensagens, enviandoChat, aba]);
 
@@ -524,15 +579,13 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
     [configReq.dados?.presets],
   );
   const cfg = configReq.dados?.config;
-  const presetAtivo = useMemo(
-    () => presets.find((p) => p.id === cfg?.presetId),
-    [presets, cfg?.presetId],
-  );
-  const iaLocalAtiva = !!(presetAtivo?.local || ehUrlLocal(cfg?.baseUrl));
+
+  const iaLocalAtiva = ehUrlLocal(cfg?.baseUrl);
 
   const enviarMensagem = async (conteudo: string, opcoes?: { modoRaioX?: boolean }) => {
     const limpo = conteudo.trim();
-    if (!limpo || enviandoChat) return;
+    if (!limpo || enviandoChat || abrindo) return;
+    const seq = ++requisicao.current;
     if (!empresa) {
       notificar('Selecione uma empresa antes de conversar com o Copiloto.', 'alerta');
       return;
@@ -547,51 +600,41 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
     const historico = [...mensagens, msgUsuario];
     setMensagens(historico);
     setTextoChat('');
+    setModuloCodigo('');
     setEnviandoChat(true);
 
     try {
       const resp = await api.post<RespChat>('/api/copiloto/chat', {
         empresa,
         competencia: competencia || undefined,
-        mensagens: historico.map((m) => ({ role: m.role, content: m.content })),
+        salvarHistorico: true,
+        moduloCodigo: usarModelo && cfg?.configurado ? moduloCodigo : undefined,
+        conversaId: ativa?.id, revisao: ativa?.revisao,
+        local: !usarModelo || !cfg?.configurado,
+        mensagens: [{role: 'user',content: limpo}],
         modoRaioX: opcoes?.modoRaioX ?? false,
       });
 
-      const msgIa: MensagemChat = {
-        id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'assistant',
-        content: resp.resposta || 'Resposta vazia recebida do modelo.',
-        criadoEm: new Date().toISOString(),
-        ferramentasUsadas: resp.ferramentasUsadas,
-        acoesSugeridas: resp.acoesSugeridas,
-        mascaradoPii: resp.mascaradoPii,
-        provedor: resp.provedor,
-        modelo: resp.modelo,
-      };
-      setMensagens((prev) => [...prev, msgIa]);
+      lista.recarregar();
+      if (seq !== requisicao.current) return;
+      setAtiva(resp.conversa);
+      setMensagens(resp.conversa.mensagens);
     } catch (e) {
-      const errMsg = (e as Error).message || 'Falha ao consultar o Copiloto IA.';
-      const msgErro: MensagemChat = {
-        id: `e-${Date.now()}`,
-        role: 'assistant',
-        content: `Não foi possível concluir a consulta: ${errMsg}`,
-        criadoEm: new Date().toISOString(),
-        erro: true,
-      };
-      setMensagens((prev) => [...prev, msgErro]);
-      notificar(errMsg, 'erro');
+      if (seq !== requisicao.current) return;
+      const erro = (e as Error).message;
+      setMensagens(mensagens);
+      setTextoChat(limpo);
+      notificar(erro, 'erro');
     } finally {
-      setEnviandoChat(false);
+      if (seq === requisicao.current) setEnviandoChat(false);
     }
   };
 
   const dispararPlanoDeAcaoIa = () => {
     setAba('chat');
-    if (!cfg?.configurado) {
-      notificar('Configure um provedor de IA (nuvem ou local) na aba Conector Universal para gerar o plano com IA.', 'info');
-      return;
-    }
-    void enviarMensagem(CHIPS_RAPIDOS[0].texto, { modoRaioX: true });
+    if (!enviandoChat) setTextoChat(CHIPS_RAPIDOS[0].texto);
+    if (!cfg?.configurado) setTextoChat('Diagnóstico local');
+    setUsarModelo(!!cfg?.configurado);
   };
 
   const alertasRaioX = raioXReq.dados?.rubricas?.alertas?.length ?? 0;
@@ -600,9 +643,9 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
     <>
       <div className="cabecalho-pagina">
         <div>
-          <h1>Copiloto IA & Raio-X</h1>
+          <h1>Copiloto da folha</h1>
           <p>
-            Diagnóstico instantâneo de empresa nova (100% offline), auditoria de rubricas S-1010 e chat assistido por ferramentas determinísticas com cofre DPAPI e mascaramento LGPD.
+            Consulte os eventos da empresa, investigue diferenças e abra relatórios da competência.
           </p>
         </div>
         <div className="barra-acoes">
@@ -612,7 +655,7 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
               <span>
                 {iaLocalAtiva
                   ? `IA Local · ${cfg.modelo || 'ativa'}`
-                  : `${cfg.modelo || nomeProvedor(cfg.provedor)} · ${cfg.mascararPii ? 'LGPD ativo' : 'PII direto'}`}
+                  : `${cfg.modelo || nomeProvedor(cfg.provedor)} · ${cfg.mascararPii ? 'Mascaramento ativo' : 'PII direto'}`}
               </span>
             </Etiqueta>
           ) : (
@@ -663,8 +706,49 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
         />
       )}
 
-      {aba === 'chat' && (
+      {aba === 'chat' && !empresa && <SemEmpresa />}
+      {aba === 'chat' && empresa && (
+        <div className="sala-copiloto">
+          <aside className="cartao historico-dp" aria-label="Conversas desta empresa e competência">
+            <button type="button" className="botao primario" onClick={nova}>＋ Nova conversa</button>
+            <strong>Histórico · {fmtComp(competencia) || 'Geral'}</strong>
+            <input type="search" aria-label="Buscar conversa pelo título" value={filtro} placeholder="Buscar conversa" onChange={e=>setFiltro(e.target.value)} />
+            {lista.erro && <Erro texto={lista.erro} aoTentar={lista.recarregar}/>}
+            <div className="conversas-dp">
+              {(lista.dados ?? []).filter(c=>c.titulo.toLowerCase().includes(filtro.toLowerCase())).map(c=>
+                <button type="button" className="conversa-dp" aria-current={ativa?.id===c.id} key={c.id} disabled={enviandoChat} onClick={()=>abrir(c.id)}>
+                  <span>{c.titulo}</span><small>{dataHora(c.atualizada)}</small>
+                </button>)}
+              {!lista.carregando && !lista.dados?.length && <p className="legenda">As conversas ficam nesta base após a primeira resposta.</p>}
+            </div>
+          </aside>
+          <div className="pilha area-chat-dp">
+            <div className="linha modo-dp">
+              <select aria-label="Modo de resposta" value={usarModelo && cfg?.configurado ? 'ia' : 'local'} disabled={enviandoChat}
+                onChange={e=>{setUsarModelo(e.target.value==='ia');setModuloCodigo('');}}>
+                <option value="local">Consultas locais</option>
+                <option value="ia" disabled={!cfg?.configurado}>IA · {cfg?.modelo || 'configure o provedor'}</option>
+              </select>
+              <span className="legenda">{usarModelo && cfg?.configurado ?
+                'Ao enviar, o provedor recebe a pergunta, até 12 turnos anteriores e as consultas realizadas. Revise dados sensíveis.' :
+                'Respostas por regras locais, sem envio ao provedor.'}</span>
+            </div>
+            {usarModelo && cfg?.configurado && <details className="revisao-codigo">
+              <summary>{moduloCodigo ? 'Código autorizado para a próxima mensagem' : 'Revisão de código opcional'}</summary>
+              <label>Arquivo para o modelo consultar nesta mensagem
+                <select value={moduloCodigo} disabled={enviandoChat} onChange={e=>setModuloCodigo(e.target.value)}>
+                  <option value="">Sem acesso ao código</option>
+                  <option value="painel">Painel.tsx</option><option value="chat">Copiloto.tsx</option>
+                  <option value="relatorios">Relatorios.tsx</option><option value="folha">folha.ts</option>
+                  <option value="calculos">regras.ts</option><option value="pdf">pdf.ts</option>
+                  <option value="excel">xlsx.ts</option><option value="importacao">importador.ts</option>
+                </select>
+              </label>
+              <p className="legenda">Ao enviar, você permite ao provedor consultar até quatro trechos do arquivo selecionado. Verifique se ele contém dados privados. A resposta pode incluir código e ficará no histórico. Nenhuma alteração é aplicada.</p>
+            </details>}
+            {abrindo ? <Skeleton tipo="tabela" linhas={4} /> :
         <AbaChat
+          local={!usarModelo || !cfg?.configurado}
           empresa={empresa}
           competencia={competencia}
           cfg={cfg ?? null}
@@ -677,10 +761,14 @@ export function Copiloto({ abaInicial }: { abaInicial?: string }) {
           setToolsExpandidas={setToolsExpandidas}
           fimChatRef={fimChatRef}
           aoEnviar={enviarMensagem}
-          aoLimpar={() => setMensagens([])}
+          aoLimpar={() => setConfirmar(true)}
           aoIrConfig={() => setAba('config')}
           ir={ir}
-        />
+        />}
+          </div>
+          <ModalConfirmacao aberto={confirmar} titulo="Excluir esta conversa?" mensagem="As mensagens desta conversa serão removidas da base atual."
+            textoConfirmar="Excluir conversa" perigo aoConfirmar={excluir} aoFechar={()=>setConfirmar(false)}/>
+        </div>
       )}
 
       {aba === 'config' && (
@@ -737,7 +825,7 @@ function AbaRaioX({
 
   const saude = dados.saude ?? { nota: 0, nivel: 'Sem dados', resumo: '' };
   const ft = dados.forcaTrabalho ?? { total: 0, ativos: 0, desligados: 0, afastados: 0, semS2200: 0 };
-  const rub = dados.rubricas ?? { totalS1010: 0, semS1010: 0, alertas: [] };
+  const rub = { ...dados.rubricas, semS1010: dados.rubricas.semS1010.length };
   const checklist = dados.checklistOnboarding ?? [];
   const monitor = dados.monitorEnvios?.totais ?? dados.monitorEnvios;
   const ultimoFech = monitor?.ultimoFechamento ?? null;
@@ -746,7 +834,7 @@ function AbaRaioX({
   const divergenciasTotal = (dados.competencias ?? []).reduce((a, c) => a + (c.divergencias ?? 0), 0);
   const pendenciasTotal = (dados.competencias ?? []).reduce((a, c) => a + (c.pendencias ?? 0), 0);
   const checklistPendentes = checklist.filter((c) => c.status !== 'ok').length;
-  const totalAlertas = rub.alertas.length + divergenciasTotal + pendenciasTotal;
+  const totalAlertas = rub.alertas.length + pendenciasTotal;
 
   const checklistFiltrado = checklist.filter((item) => {
     if (filtroChecklist === 'pendentes') return item.status !== 'ok';
@@ -1026,7 +1114,7 @@ function AbaRaioX({
                       <td className="dir num">{c.trabalhadores ?? '—'}</td>
                       <td className="dir num">{c.proventos !== undefined ? moeda(c.proventos) : '—'}</td>
                       <td className="dir num">{c.descontos !== undefined ? moeda(c.descontos) : '—'}</td>
-                      <td className="dir num">{c.liquido !== undefined ? moeda(c.liquido) : '—'}</td>
+                      <td className="dir num">{c.liquidoCalculado !== undefined ? moeda(c.liquidoCalculado) : '—'}</td>
                       <td>
                         <Etiqueta classe={fechada ? 'ok' : 'alerta'}>{fechada ? 'Fechada' : 'Aberta'}</Etiqueta>
                       </td>
@@ -1051,7 +1139,7 @@ function AbaRaioX({
 
 // =================================================================== ABA 2: CHAT AUDITOR
 function AbaChat({
-  empresa,
+  local, empresa,
   competencia,
   cfg,
   iaLocalAtiva,
@@ -1067,7 +1155,7 @@ function AbaChat({
   aoIrConfig,
   ir,
 }: {
-  empresa: string;
+  local: boolean; empresa: string;
   competencia: string;
   cfg: ConfigCopiloto | null;
   iaLocalAtiva: boolean;
@@ -1103,14 +1191,14 @@ function AbaChat({
           <div>
             <div className="linha" style={{ gap: 8 }}>
               <strong>Chat Auditor eSocial</strong>
-              {cfg?.configurado ? (
+              {local ? <Etiqueta classe="neutra">Sem IA</Etiqueta> : cfg?.configurado ? (
                 <Etiqueta classe="info">
                   {nomeProvedor(cfg.provedor)} · {cfg.modelo}
                 </Etiqueta>
               ) : (
                 <Etiqueta classe="alerta">IA não configurada</Etiqueta>
               )}
-              {cfg?.configurado &&
+              {!local && cfg?.configurado &&
                 (iaLocalAtiva ? (
                   <Etiqueta classe="ok">
                     <IconeEscudo size={12} />
@@ -1119,7 +1207,7 @@ function AbaChat({
                 ) : cfg.mascararPii ? (
                   <Etiqueta classe="ok">
                     <IconeEscudo size={12} />
-                    <span>LGPD: CPFs/Nomes mascarados</span>
+                    <span>Mascaramento parcial</span>
                   </Etiqueta>
                 ) : (
                   <Etiqueta classe="alerta">Sem mascaramento PII</Etiqueta>
@@ -1146,33 +1234,19 @@ function AbaChat({
             disabled={!mensagens.length || enviando}
           >
             <IconeLixeira size={14} />
-            <span>Limpar conversa</span>
+            <span>Excluir conversa</span>
           </button>
         </div>
       </div>
 
-      {!cfg?.configurado && (
-        <Aviso
-          tipo="alerta"
-          titulo="Conecte um modelo de IA para ativar o Chat Auditor"
-          acao={
-            <button type="button" className="botao primario pequeno" onClick={aoIrConfig}>
-              Ir para Conector Universal
-            </button>
-          }
-        >
-          Escolha Google Gemini, OpenAI, Anthropic, DeepSeek, Groq, OpenRouter ou rode 100% offline via LM Studio / Ollama.
-        </Aviso>
-      )}
-
       {/* Chips de perguntas rápidas */}
       <div className="chat-chips" aria-label="Sugestões rápidas de auditoria">
-        {CHIPS_RAPIDOS.map((chip, idx) => (
+        {(local ? ['Resumo da folha','Divergências','Folha analítica','Recibos','Diagnóstico local'].map(texto=>({texto,modoRaioX:false})) : CHIPS_RAPIDOS).map((chip, idx) => (
           <button
             key={idx}
             type="button"
             className="chat-chip"
-            disabled={enviando || !cfg?.configurado}
+            disabled={enviando}
             onClick={() => aoEnviar(chip.texto, { modoRaioX: chip.modoRaioX })}
           >
             <IconeSparkles size={13} />
@@ -1187,7 +1261,7 @@ function AbaChat({
           <Vazio
             icone={<IconeSparkles size={22} />}
             titulo="Como posso auditar esta empresa hoje?"
-            descricao="Clique em uma das perguntas rápidas acima ou descreva sua dúvida trabalhista/eSocial. O Copiloto consulta suas tabelas reais (S-1010, S-1200, S-1210, S-1299, S-2200, S-2299) antes de responder."
+            descricao={local ? 'Escolha uma consulta acima. Para perguntas abertas, selecione o modelo de IA.' : 'Pergunte sobre a empresa, peça a comparação de competências ou descreva uma melhoria para o sistema.'}
           />
         ) : (
           mensagens.map((m) => {
@@ -1203,7 +1277,14 @@ function AbaChat({
                   {m.role === 'user' ? (
                     <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{m.content}</p>
                   ) : (
-                    <TextoEstruturado texto={m.content} />
+                    <>
+                      <TextoEstruturado texto={m.content} />
+                      <button type="button" className="botao pequeno" onClick={()=>{
+                        const url=URL.createObjectURL(new Blob([m.content],{type:'text/plain;charset=utf-8'}));
+                        const a=document.createElement('a');a.href=url;a.download='copiloto-'+m.id+'.txt';a.click();
+                        setTimeout(()=>URL.revokeObjectURL(url),1000);
+                      }}>Salvar resposta</button>
+                    </>
                   )}
 
                   {/* Badges de ferramentas determinísticas consultadas */}
@@ -1294,17 +1375,17 @@ function AbaChat({
         </label>
         <textarea
           id="copiloto-input"
-          rows={2}
+          rows={2} maxLength={16000}
           placeholder="Pergunte sobre folha, rubricas S-1010, divergências, fechamento S-1299 ou rescisões… (Enter envia, Shift+Enter quebra linha)"
           value={texto}
           onChange={(e) => setTexto(e.target.value)}
           onKeyDown={onKeyDown}
-          disabled={enviando || !cfg?.configurado}
+          disabled={enviando}
         />
         <button
           type="submit"
           className="botao primario"
-          disabled={!texto.trim() || enviando || !cfg?.configurado}
+          disabled={!texto.trim() || enviando}
         >
           <IconeEnviar size={15} />
           <span>{enviando ? 'Enviando…' : 'Enviar'}</span>
@@ -1365,17 +1446,24 @@ function AbaConectorIa({
     [presets, presetId],
   );
 
+  useEffect(() => { setResultadoTeste(null); }, [baseUrl,modelo,provedor,chaveApi]);
   const selecionarPreset = (p: PresetIa) => {
+    setChaveApi('');
     setPresetId(p.id);
     setProvedor(p.provedor);
     setBaseUrl(p.baseUrl);
     setModelo(p.modeloPadrao);
-    setMascararPii(!p.local);
+    setMascararPii(true);
     setResultadoTeste(null);
     setErroForm('');
   };
 
+  const podeManter = !!config?.temChave && config.baseUrl === baseUrl.trim().replace(/\/+$/, '') && config.provedor === provedor;
   const salvar = async () => {
+    if (!podeManter && !chaveApi.trim() && (presetAtual?.requerChave || provedor !== 'openai_compat')) {
+      setErroForm('Informe a chave de API deste provedor.');
+      return;
+    }
     setErroForm('');
     setResultadoTeste(null);
     if (!baseUrl.trim() || !modelo.trim()) {
@@ -1392,7 +1480,7 @@ function AbaConectorIa({
         baseUrl: baseUrl.trim(),
         modelo: modelo.trim(),
         chaveApi: chaveApi.trim() || undefined,
-        manterChave: !chaveApi.trim() && !!config?.temChave,
+        manterChave: !chaveApi.trim() && podeManter,
         mascararPii,
         temperatura: Number.isFinite(tempNum) ? tempNum : 0.2,
         maxTokens: Number.isFinite(maxNum) ? Math.round(maxNum) : 2048,
@@ -1412,7 +1500,10 @@ function AbaConectorIa({
     setResultadoTeste(null);
     setTestando(true);
     try {
-      const r = await api.post<RespTesteIa>('/api/copiloto/testar', {});
+      const r = await api.post<RespTesteIa>('/api/copiloto/testar', {
+        presetId, provedor, baseUrl:baseUrl.trim(), modelo:modelo.trim(), chaveApi:chaveApi.trim(),
+        manterChave: !chaveApi.trim() && podeManter, mascararPii, temperatura:Number(temperatura), maxTokens:Number(maxTokens),
+      });
       setResultadoTeste(r);
       if (r.ok) {
         notificar(`Conexão validada em ${r.latenciaMs ?? 0} ms!`);
@@ -1446,7 +1537,7 @@ function AbaConectorIa({
   if (erro && !config) return <Erro texto={erro} aoTentar={aoAtualizar} />;
 
   // Lista única de protocolos preservando o valor do preset ativo
-  const protocolos = useMemo(() => {
+  const protocolos = (() => {
     const base = [
       { id: 'openai_compat', rotulo: 'OpenAI-compatível (Chat Completions)' },
       { id: 'gemini', rotulo: 'Google Gemini' },
@@ -1456,7 +1547,7 @@ function AbaConectorIa({
       return [{ id: provedor, rotulo: nomeProvedor(provedor) }, ...base];
     }
     return base;
-  }, [provedor]);
+  })();
 
   return (
     <div className="pilha">
@@ -1571,7 +1662,7 @@ function AbaConectorIa({
             id="ia-url"
             type="text"
             value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
+            onChange={(e) => { setBaseUrl(e.target.value); setChaveApi(''); }}
             placeholder="https://api.openai.com/v1"
           />
         </Campo>
@@ -1580,7 +1671,7 @@ function AbaConectorIa({
           rotulo={`Chave API${presetAtual && !presetAtual.requerChave ? ' (opcional para servidor local)' : ''}`}
           id="ia-chave"
           ajuda={
-            config?.temChave
+            podeManter
               ? `Salva cifrada no cofre DPAPI: ${config.chaveMascarada || '••••••••'}. Deixe em branco para manter a chave atual.`
               : 'Nunca é gravada em texto puro nem exibida novamente após salvar.'
           }
@@ -1591,7 +1682,7 @@ function AbaConectorIa({
             autoComplete="off"
             value={chaveApi}
             onChange={(e) => setChaveApi(e.target.value)}
-            placeholder={config?.temChave ? 'Deixe em branco para manter a chave salva no cofre' : 'Cole sua chave API aqui'}
+            placeholder={podeManter ? 'Deixe em branco para manter a chave salva no cofre' : 'Cole sua chave API aqui'}
           />
         </Campo>
 
@@ -1660,8 +1751,8 @@ function AbaConectorIa({
               type="button"
               className="botao"
               onClick={testar}
-              disabled={testando || salvando || !config?.configurado}
-              title={!config?.configurado ? 'Salve a configuração antes de testar' : undefined}
+              disabled={testando || salvando || !modelo.trim() || !baseUrl.trim()}
+              title="Testar com os valores do formulário sem salvar"
             >
               <IconeSincronizar size={15} />
               <span>{testando ? 'Testando…' : 'Testar Conexão'}</span>

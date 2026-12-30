@@ -1,3 +1,5 @@
+import { listarConversas, abrirConversa, excluirConversa, gravarTurno } from './integracoes/conversas.js';
+import { consultaLocal } from './integracoes/consulta-local.js';
 import type { MultipartFile } from '@fastify/multipart';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { TABELAS_PADRAO, type ConjuntoTabelas, validarConjunto } from './calculo/tabelas.js';
@@ -117,7 +119,7 @@ const empresaValida = (e?: string) => {
   return e;
 };
 const compValida = (c?: string) => {
-  if (c && !/^\d{4}(-\d{2})?$/.test(c)) throw new ErroHttp(400, 'Competência inválida (use AAAA-MM).');
+  if (c && !/^\d{4}(-(0[1-9]|1[0-2]))?$/.test(c)) throw new ErroHttp(400, 'Competência inválida (use AAAA-MM).');
   return c || undefined;
 };
 
@@ -202,7 +204,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
 
   app.get('/api/painel', async (req) => {
     const q = req.query as Q;
-    return painel(db(), tabelasEfetivas(arm()), q.empresa ? empresaValida(q.empresa) : undefined);
+    return painel(db(), tabelasEfetivas(arm()), q.empresa ? empresaValida(q.empresa) : undefined, compValida(q.competencia));
   });
 
   app.get('/api/catalogo', async () => CATALOGO_PUBLICO);
@@ -793,7 +795,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       relatorios: (db().prepare('SELECT count(*) n FROM relatorios_gerados').get() as { n: number }).n,
       complementos: (db().prepare('SELECT count(*) n FROM complementos').get() as { n: number }).n,
     },
-    envioExterno: 'Nenhum. O serviço não envia dados, telemetria ou arquivos para fora deste computador.',
+    envioExterno: 'A folha é processada localmente. Integrações e provedores de IA externos podem receber dados quando utilizados.',
   }));
 
   app.post('/api/dados/backup', async (req, reply) => {
@@ -1047,6 +1049,8 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if ((!chaveApi && manterChave) || chaveApi === '__MANTER__') {
       const atual = await lerIaCofre(arm());
       if (atual?.chaveApi) {
+        if (atual.baseUrl !== baseUrl || atual.provedor !== provedor)
+          throw new ErroHttp(400, 'A chave salva pertence a outro servidor ou protocolo. Informe a chave deste provedor.');
         chaveApi = permitirSentinelaManter ? '__MANTER__' : atual.chaveApi;
       } else {
         chaveApi = '';
@@ -1135,6 +1139,20 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     return auditarRubricasS1010(arm(), empresaValida(q.empresa));
   });
 
+  const escopoConversa = (q: Q) => ({empresa:empresaValida(q.empresa),competencia:compValida(q.competencia) || ''});
+  app.get('/api/copiloto/conversas', async (req) => listarConversas(db(), escopoConversa(req.query as Q)));
+  app.get('/api/copiloto/conversas/:id', async (req) => {
+    const c = abrirConversa(db(), escopoConversa(req.query as Q), String((req.params as Q).id));
+    if (!c) throw new ErroHttp(404, 'Conversa não encontrada neste período.');
+    return c;
+  });
+  app.delete('/api/copiloto/conversas/:id', async (req) => {
+    const q = req.query as Q;
+    if (!excluirConversa(db(), escopoConversa(q), String((req.params as Q).id), Number(q.revisao)))
+      throw new ErroHttp(409, 'A conversa mudou. Reabra a conversa e tente de novo.');
+    return {ok:true};
+  });
+
   app.post('/api/copiloto/chat', async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const empresa = empresaValida(texto(b.empresa, 20));
@@ -1154,14 +1172,28 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       return { role, content } as { role: 'user' | 'assistant'; content: string };
     });
 
+    const escopo = { empresa, competencia:competencia || '' };
+    const persistir = b.salvarHistorico === true;
+    const anterior = persistir && b.conversaId ? abrirConversa(db(), escopo, String(b.conversaId)) : undefined;
+    if (persistir && b.conversaId && (!anterior || anterior.revisao !== b.revisao))
+      throw new ErroHttp(409, 'Conversa alterada ou indisponível. Reabra o histórico.');
+    const pergunta = mensagens.at(-1);
+    if (persistir && pergunta?.role !== 'user') throw new ErroHttp(400, 'Informe a pergunta.');
+    const historico = persistir && pergunta
+      ? [...(anterior?.mensagens ?? []).slice(-24).map(({ role, content })=>({role,content})), pergunta] : mensagens;
+    const origem = arm();
     try {
-      const r = await conversarComCopiloto(arm(), tabelasEfetivas(arm()), {
-        empresa,
-        competencia,
-        mensagens,
-        modoRaioX,
-      });
+      const r = b.local === true
+        ? consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia)
+        : await conversarComCopiloto(origem, tabelasEfetivas(origem), {empresa,competencia,mensagens:historico,modoRaioX,moduloCodigo:b.moduloCodigo});
+      if (origem !== arm()) throw new ErroHttp(409,'A base mudou durante a conversa.');
+      const conversa = persistir && pergunta ? gravarTurno(db(),escopo,anterior,pergunta.content,{
+        content:r.resposta, ferramentasUsadas:r.ferramentasUsadas.map(({nome,resumo})=>({nome,resumo})),
+        acoesSugeridas:r.acoesSugeridas, mascaradoPii:r.mascarouPii, modelo:r.modelo, provedor:r.provedor,
+      }) : undefined;
+      if (persistir && !conversa) throw new ErroHttp(409,'Uma outra aba alterou a conversa. Reabra o histórico.');
       return {
+        conversa,
         resposta: r.resposta,
         ferramentasUsadas: r.ferramentasUsadas,
         acoesSugeridas: r.acoesSugeridas,
