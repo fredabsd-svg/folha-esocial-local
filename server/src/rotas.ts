@@ -1,4 +1,6 @@
-import { ImportacaoPortal } from './automacao/importacao-portal.js';
+import { ImportacaoPortal, lerDiagnosticos, recuperarConsultaEncerrada } from './automacao/importacao-portal.js';
+import { FilaPortal, TIPO_TODOS } from './automacao/fila-portal.js';
+import { dividirPeriodo, erroPeriodoLongo, MAX_BLOCOS } from './compartilhado/periodo-portal.js';
 import { validarDatas } from './automacao/portal-web.js';
 import { listarConversas, abrirConversa, excluirConversa, gravarTurno } from './integracoes/conversas.js';
 import { consultaLocal } from './integracoes/consulta-local.js';
@@ -155,7 +157,9 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   const db = () => estado.arm.db;
   const cfg = estado.cfg;
   const portalWeb = new ImportacaoPortal();
-  app.addHook('onClose', async () => { await portalWeb.parar(); });
+  const filaPortal = new FilaPortal(portalWeb, arm);
+  // A sequência para antes da consulta atual, para o encerramento não abrir a janela do bloco seguinte.
+  app.addHook('onClose', async () => { filaPortal.pararSequencia(); await portalWeb.parar(); });
   const exigirPortalLivre = (id?: number) => {
     const atual = portalWeb.status;
     if (atual?.ativo && (id === undefined || id === atual.solicitacaoId))
@@ -600,7 +604,61 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   // ---------------------------------------------------------------- obtenção pelo portal oficial
-  app.get('/api/portal/automatico', async () => ({ consulta: portalWeb.status }));
+  app.get('/api/portal/automatico', async () => {
+    if (!portalWeb.status?.ativo) recuperarConsultaEncerrada(arm());
+    const fila = filaPortal.ler();
+    return { consulta: portalWeb.status, ...(fila && { fila, filaAtiva: filaPortal.ativa }) };
+  });
+  /** Mesma conferência para qualquer busca automática: documento atual do cadastro e autorização. */
+  const confirmarDocumento = (b: Record<string, unknown>, empresa: string) => {
+    const doc = String(b.documentoConfirmado ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    if (b.confirmado !== true) throw new ErroHttp(400, 'Confirme o CPF/CNPJ e a autorização antes de iniciar a consulta.');
+    const cadastro = db().prepare('SELECT documento_completo FROM empresas WHERE chave=?').get(empresa) as
+      { documento_completo: string | null } | undefined;
+    if (!cadastro || doc !== (cadastro.documento_completo || empresa.split(':')[1]))
+      throw new ErroHttp(400, 'O documento não corresponde ao cadastro atual.');
+    return doc;
+  };
+  const depoisDoBloco = (empChave: string, importacaoId: number) => aposImportar([{ empChave, importacaoId }]);
+
+  app.post('/api/portal/fila', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    exigirPortalLivre();
+    const empresa = empresaValida(texto(b.empresa, 20));
+    const documento = confirmarDocumento(b, empresa);
+    const perfil = texto(b.perfil, 60);
+    if (!perfil) throw new ErroHttp(400, 'Informe o perfil de acesso.');
+    const inicio = texto(b.periodoInicio, 10) ?? '';
+    const fim = texto(b.periodoFim, 10) ?? '';
+    const erro = erroPeriodoLongo(inicio, fim);
+    if (erro) throw new ErroHttp(400, erro);
+    const blocos = dividirPeriodo(inicio, fim);
+    // O usuário confirma a lista que viu; se a conta mudar, ele confere de novo.
+    if (blocos.length < 2 || blocos.length > MAX_BLOCOS || b.blocos !== blocos.length)
+      throw new ErroHttp(409, 'A lista de blocos mudou. Confira o período e confirme novamente.');
+    const fila = filaPortal.criar(cfg, { empresa, documento, perfil, somenteConsulta: b.somenteConsulta === true }, blocos, depoisDoBloco);
+    return { fila, consulta: portalWeb.status };
+  });
+
+  app.post('/api/portal/fila/continuar', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    exigirPortalLivre();
+    const fila = filaPortal.ler();
+    if (!fila) throw new ErroHttp(404, 'Não há lista de blocos para continuar.');
+    if (confirmarDocumento(b, fila.empresa) !== fila.documento)
+      throw new ErroHttp(409, 'O cadastro da empresa mudou. Descarte a lista e monte outra.');
+    try {
+      return { fila: filaPortal.continuar(cfg, depoisDoBloco, b.pular === true), consulta: portalWeb.status };
+    } catch (e) {
+      throw new ErroHttp(409, (e as Error).message);
+    }
+  });
+
+  app.delete('/api/portal/fila', async () => {
+    filaPortal.descartar();
+    return { fila: filaPortal.ler() };
+  });
+
   app.delete('/api/portal/automatico/:id', async (req) => {
     if (!portalWeb.status?.ativo || portalWeb.status.id !== (req.params as Q).id) throw new ErroHttp(404, 'Consulta ativa não encontrada.');
     if (portalWeb.status?.fase === 'importando') throw new ErroHttp(409, 'A gravação dos eventos já começou.');
@@ -643,11 +701,14 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   app.get('/api/solicitacoes', async (req) => {
     const q = req.query as Q;
     const where = q.empresa ? 'WHERE emp_chave = ?' : '';
-    return db().prepare(`SELECT s.*, i.importacao_id FROM solicitacoes s
+    if (!portalWeb.status?.ativo) recuperarConsultaEncerrada(arm());
+    const diagnosticos = lerDiagnosticos(arm());
+    const linhas = db().prepare(`SELECT s.*, i.importacao_id FROM solicitacoes s
       LEFT JOIN (SELECT solicitacao_id, max(id) AS importacao_id FROM importacoes
                  WHERE solicitacao_id IS NOT NULL AND status <> 'processando' GROUP BY solicitacao_id) i
         ON i.solicitacao_id = s.id
-      ${where} ORDER BY s.id DESC`).all(...(q.empresa ? [empresaValida(q.empresa)] : []));
+      ${where} ORDER BY s.id DESC`).all(...(q.empresa ? [empresaValida(q.empresa)] : [])) as Array<{ id: number }>;
+    return linhas.map((s) => ({ ...s, diagnostico: diagnosticos[s.id] }));
   });
 
   app.post('/api/solicitacoes', async (req) => {
@@ -679,7 +740,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         { documento_completo: string | null } | undefined;
       if (!cadastro || doc !== (cadastro.documento_completo || empresa.split(':')[1]))
         throw new ErroHttp(400, 'O documento não corresponde ao cadastro atual.');
-      if (tipo !== 'Todos os eventos entregues no período') throw new ErroHttp(400, 'Selecione todos os eventos entregues no período.');
+      if (tipo !== TIPO_TODOS) throw new ErroHttp(400, 'Selecione todos os eventos entregues no período.');
       if (b.somenteConsulta !== undefined && typeof b.somenteConsulta !== 'boolean')
         throw new ErroHttp(400, 'Modo de consulta inválido.');
       try {
@@ -765,18 +826,25 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if (!nomes.length) throw new ErroHttp(400, 'Selecione ao menos um arquivo.');
     const solicitacaoId = b.solicitacaoId !== undefined && b.solicitacaoId !== null && b.solicitacaoId !== '' ? idValido(b.solicitacaoId) : null;
     if (solicitacaoId) exigirPortalLivre(solicitacaoId);
-    const resultados = [];
-    for (const nome of nomes) {
-      const exec = await comLockArquivoPasta(arm(), nome, async () => {
-        const dados = await lerArquivoDaPasta(arm(), nome, cfg.maxUploadBytes).catch((e) => {
-          throw new ErroHttp(400, (e as Error).message);
+    const resultados: Array<Awaited<ReturnType<typeof importarArquivo>>> = [];
+    const conferir = () =>
+      resultados.length &&
+      aposImportar(resultados.flatMap((r) => r.empregadores.map((empChave) => ({ empChave, importacaoId: r.importacaoId }))));
+    try {
+      for (const nome of nomes) {
+        const exec = await comLockArquivoPasta(arm(), nome, async () => {
+          const dados = await lerArquivoDaPasta(arm(), nome, cfg.maxUploadBytes).catch((e) => {
+            throw new ErroHttp(400, (e as Error).message);
+          });
+          return importarArquivo(arm(), cfg, { nomeArquivo: nome, dados, origem: 'pasta_monitorada', solicitacaoId });
         });
-        return importarArquivo(arm(), cfg, { nomeArquivo: nome, dados, origem: 'pasta_monitorada', solicitacaoId });
-      });
-      if (!exec.executado) throw new ErroHttp(409, `Arquivo "${nome}" já está em importação.`);
-      resultados.push(exec.resultado);
+        if (!exec.executado) throw new ErroHttp(409, `Arquivo "${nome}" já está em importação.`);
+        resultados.push(exec.resultado);
+      }
+    } finally {
+      // Os arquivos já gravados precisam das conferências mesmo se um seguinte falhar.
+      conferir();
     }
-    aposImportar(resultados.flatMap((r) => r.empregadores.map((empChave) => ({ empChave, importacaoId: r.importacaoId }))));
     return resultados;
   });
 

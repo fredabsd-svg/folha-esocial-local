@@ -70,7 +70,7 @@ export async function validarPacote(dados: Buffer, cfg: Config, empresa: string,
   if (!total) throw new AvisoPortal('Nenhum evento identificado no pacote recebido.');
 }
 
-type EstadoPortal = {
+export type EstadoPortal = {
   id: string;
   solicitacaoId: number;
   empresa: string;
@@ -80,7 +80,68 @@ type EstadoPortal = {
   fase: FaseWeb | 'abrindo' | 'validando' | 'importando' | 'concluido' | 'erro' | 'interrompido';
   mensagem: string;
   importacaoId?: number;
+  iniciadoEm?: string;
+  faseDesde?: string;
+  terminadoEm?: string;
+  /** Etapa em que a consulta parou, quando não concluiu. */
+  faseFalha?: EstadoPortal['fase'];
+  jaAguardou?: boolean;
+  diagnostico?: string;
 };
+
+export const PRAZO_CONSULTA_MS = 25 * 60_000;
+const CHAVE_DIAGNOSTICOS = 'portal_diagnosticos';
+const CHAVE_EM_ANDAMENTO = 'portal_em_andamento';
+
+export function lerDiagnosticos(arm: Armazenamento): Record<string, string> {
+  return arm.obterConfig<Record<string, string>>(CHAVE_DIAGNOSTICOS, {});
+}
+function gravarDiagnostico(arm: Armazenamento, id: number, texto?: string) {
+  const todos = lerDiagnosticos(arm);
+  if (texto) todos[id] = texto;
+  else if (todos[id]) delete todos[id];
+  else return;
+  arm.salvarConfig(CHAVE_DIAGNOSTICOS, Object.fromEntries(Object.entries(todos).slice(-30)));
+}
+
+// Os detalhes vêm do módulo do portal; CPF, CNPJ e sequências longas saem por precaução.
+const semDocumentos = (s: string) =>
+  s.replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b|\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b|\d{11,}/g, '[omitido]');
+
+function montarDiagnostico(estado: EstadoPortal, erro: unknown) {
+  const detalhes = (erro as { diagnostico?: unknown } | null)?.diagnostico;
+  return [
+    'Folha eSocial Local: diagnóstico da busca no portal',
+    'Quando: ' + new Date().toISOString(),
+    'Pedido local: ' + estado.solicitacaoId,
+    'Período de entrega: ' + estado.inicio + ' a ' + estado.fim,
+    'Etapa em que parou: ' + (estado.faseFalha ?? estado.fase),
+    'Mensagem: ' + estado.mensagem,
+    ...(erro instanceof Error && !(erro instanceof AvisoPortal) ? ['Tipo do erro: ' + erro.name] : []),
+    ...(detalhes && typeof detalhes === 'object' ? ['Detalhes: ' + semDocumentos(JSON.stringify(detalhes)).slice(0, 4000)] : []),
+  ].join('\n');
+}
+
+/**
+ * A consulta vive só na memória. Se o sistema foi encerrado no meio dela, a marca
+ * gravada no início permite explicar no histórico o que aconteceu.
+ */
+export function recuperarConsultaEncerrada(arm: Armazenamento) {
+  const marca = arm.obterConfig<{ solicitacaoId: number; inicio: string; fim: string } | null>(CHAVE_EM_ANDAMENTO, null);
+  if (!marca) return;
+  gravarDiagnostico(
+    arm,
+    marca.solicitacaoId,
+    'Folha eSocial Local: diagnóstico da busca no portal\nPedido local: ' +
+      marca.solicitacaoId +
+      '\nPeríodo de entrega: ' +
+      marca.inicio +
+      ' a ' +
+      marca.fim +
+      '\nMensagem: O sistema foi encerrado durante a consulta. Use Retomar; um pedido já enviado ao eSocial continua válido.',
+  );
+  arm.salvarConfig(CHAVE_EM_ANDAMENTO, null);
+}
 
 export class ImportacaoPortal {
   private atual: EstadoPortal | null = null;
@@ -90,6 +151,12 @@ export class ImportacaoPortal {
   constructor(private abrir = abrirNavegador) {}
   get status() {
     return this.atual;
+  }
+  /** Resolve quando a consulta iniciada por último terminar. */
+  async aguardar() {
+    const estado = this.atual;
+    await this.tarefa;
+    return estado;
   }
 
   iniciar(
@@ -109,7 +176,11 @@ export class ImportacaoPortal {
       ativo: true,
       fase: 'abrindo',
       mensagem: 'Abrindo uma janela exclusiva para o eSocial…',
+      iniciadoEm: new Date().toISOString(),
+      faseDesde: new Date().toISOString(),
     };
+    recuperarConsultaEncerrada(arm);
+    arm.salvarConfig(CHAVE_EM_ANDAMENTO, { solicitacaoId, inicio: pedido.inicio, fim: pedido.fim });
     this.atual = estado;
     this.controle = new AbortController();
     this.tarefa = this.executar(arm, cfg, pedido, estado, this.controle.signal, depois);
@@ -134,6 +205,9 @@ export class ImportacaoPortal {
     depois: (id: number) => void | Promise<void>,
   ) {
     const atualizar = (fase: EstadoPortal['fase'], mensagem: string) => {
+      if (fase === 'erro' || fase === 'interrompido') estado.faseFalha = estado.fase;
+      else if (fase !== estado.fase) estado.faseDesde = new Date().toISOString();
+      if (fase === 'aguardando') estado.jaAguardou = true;
       estado.fase = fase;
       estado.mensagem = mensagem;
     };
@@ -156,7 +230,14 @@ export class ImportacaoPortal {
       if (fase === 'aguardando') status('solicitado');
       if (fase === 'baixando') status('disponivel');
     };
-    const prazo = setTimeout(() => void this.navegador?.close().catch(() => {}), 25 * 60000);
+    let prazoEsgotado = false;
+    let falha: unknown;
+    const prazo = setTimeout(() => {
+      // Depois do download a janela já não é necessária; o prazo não interrompe a gravação.
+      if (estado.fase === 'validando' || estado.fase === 'importando') return;
+      prazoEsgotado = true;
+      void this.navegador?.close().catch(() => {});
+    }, PRAZO_CONSULTA_MS);
     try {
       // Confirme a solicitação antes de abrir o navegador ou enviar qualquer pedido.
       const existente = arm.db
@@ -198,8 +279,16 @@ export class ImportacaoPortal {
         );
       }
     } catch (e) {
+      falha = e;
       if (sinal.aborted)
         atualizar('interrompido', 'Consulta local interrompida. Um pedido já enviado ao eSocial continua válido.');
+      else if (prazoEsgotado)
+        atualizar(
+          'erro',
+          'A consulta passou de 25 minutos e a janela foi fechada. Retome mais tarde sem enviar outro pedido.',
+        );
+      else if (e instanceof Error && e.name === 'AbortError')
+        atualizar('erro', 'A janela do eSocial foi fechada durante a espera. Use Retomar para consultar o mesmo pedido.');
       else
         atualizar(
           'erro',
@@ -211,6 +300,16 @@ export class ImportacaoPortal {
       clearTimeout(prazo);
       await this.navegador?.close().catch(() => {});
       this.navegador = undefined;
+      estado.terminadoEm = new Date().toISOString();
+      try {
+        if (arm.db.open) {
+          if (estado.fase !== 'concluido') estado.diagnostico = montarDiagnostico(estado, falha);
+          gravarDiagnostico(arm, estado.solicitacaoId, estado.diagnostico);
+          arm.salvarConfig(CHAVE_EM_ANDAMENTO, null);
+        }
+      } catch {
+        // O diagnóstico é apoio; a consulta termina de qualquer forma.
+      }
       estado.ativo = false;
       // Auditoria não deve deixar uma rejeição assíncrona sem tratamento.
       try {
