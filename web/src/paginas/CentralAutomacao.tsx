@@ -1617,7 +1617,7 @@ function AbaEspelhoGuias() {
           </div>
           <div className="linha" style={{ gap: 8 }}>
             <Etiqueta classe={reconciliado ? 'ok' : 'erro'}>
-              {reconciliado ? '100% Reconciliado' : 'Divergência / Falta de Trabalhadores'}
+              {reconciliado ? 'Totais conciliados' : 'Revisar documentos'}
             </Etiqueta>
             <Etiqueta classe={prova.temS5011 ? 'ok' : 'neutra'}>S-5011</Etiqueta>
             <Etiqueta classe={prova.temS5013 ? 'ok' : 'neutra'}>S-5013</Etiqueta>
@@ -1630,7 +1630,7 @@ function AbaEspelhoGuias() {
             <div className="linha" style={{ justifyContent: 'space-between' }}>
               <strong>Δ INSS</strong>
               <span className={`prova-delta num ${classeDelta(prova.inss.delta)}`}>
-                {prova.inss.delta !== null ? moeda(prova.inss.delta) : 'Sem S-5011'}
+                {prova.inss.delta !== null ? moeda(prova.inss.delta) : 'Dados parciais'}
               </span>
             </div>
             <dl className="prova-dl">
@@ -1645,7 +1645,7 @@ function AbaEspelhoGuias() {
             <div className="linha" style={{ justifyContent: 'space-between' }}>
               <strong>Δ FGTS</strong>
               <span className={`prova-delta num ${classeDelta(prova.fgts.delta)}`}>
-                {prova.fgts.delta !== null ? moeda(prova.fgts.delta) : 'Sem S-5013'}
+                {prova.fgts.delta !== null ? moeda(prova.fgts.delta) : 'Dados parciais'}
               </span>
             </div>
             <dl className="prova-dl">
@@ -1660,7 +1660,7 @@ function AbaEspelhoGuias() {
             <div className="linha" style={{ justifyContent: 'space-between' }}>
               <strong>Δ IRRF</strong>
               <span className={`prova-delta num ${classeDelta(prova.irrf.delta)}`}>
-                {prova.irrf.delta !== null ? moeda(prova.irrf.delta) : 'Sem S-5012'}
+                {prova.irrf.delta !== null ? moeda(prova.irrf.delta) : 'Dados parciais'}
               </span>
             </div>
             <dl className="prova-dl">
@@ -1675,7 +1675,7 @@ function AbaEspelhoGuias() {
         {(prova.diagnostico || prova.acaoRecomendada) && (
           <Aviso
             tipo={reconciliado ? 'sucesso' : 'alerta'}
-            titulo={reconciliado ? 'Diagnóstico da Prova Real' : 'Atenção: possível trabalhador CLT ou sócio faltante'}
+            titulo={reconciliado ? 'Diagnóstico da Prova Real' : 'Verifique a cobertura e as diferenças'}
           >
             {prova.diagnostico && <p style={{ marginBottom: 4 }}>{prova.diagnostico}</p>}
             {prova.acaoRecomendada && (
@@ -1695,7 +1695,7 @@ function AbaEspelhoGuias() {
             <div>
               <h2>DCTFWeb (S-5011 + S-5012)</h2>
               <span className="legenda">
-                Vencimento: <strong className="num">{espelho.dctfweb.vencimento ? data(espelho.dctfweb.vencimento) : 'Dia 20'}</strong>
+                DARF estimado · <strong className="num">{espelho.dctfweb.vencimento ? data(espelho.dctfweb.vencimento) : 'Dia 20'}</strong>
               </span>
             </div>
             <Etiqueta classe={espelho.dctfweb.disponivel ? 'ok' : 'alerta'}>
@@ -1724,7 +1724,8 @@ function AbaEspelhoGuias() {
           </div>
 
           <div>
-            <h3 style={{ marginBottom: 8 }}>Tripla Conferência</h3>
+            <h3 style={{ marginBottom: 8 }}>Conferência dos tributos</h3>
+            <p className="legenda">INSS recalculado por competência. O IRRF dos totalizadores segue o mês do pagamento e pode diferir das retenções da folha.</p>
             <div className="tabela-rolagem">
               <table className="dados">
                 <thead>
@@ -1732,13 +1733,13 @@ function AbaEspelhoGuias() {
                     <th>Tributo</th>
                     <th className="dir">Consolidado</th>
                     <th className="dir">Σ S-500x</th>
-                    <th className="dir">[CALC]</th>
+                    <th className="dir">Folha</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <td>INSS (S-5011 / S-5001)</td>
-                    <td className="dir num">{valorOuTraco(espelho.dctfweb.totalInssS5011)}</td>
+                    <td>INSS dos segurados (S-5011 / S-5001)</td>
+                    <td className="dir num">{valorOuTraco(espelho.dctfweb.totalSeguradosS5011)}</td>
                     <td className="dir num">{valorOuTraco(espelho.dctfweb.somaS5001)}</td>
                     <td className="dir num">{valorOuTraco(espelho.dctfweb.somaInssCalc)}</td>
                   </tr>

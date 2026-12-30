@@ -698,7 +698,7 @@ function PortalCfg() {
         <h2>Privacidade e segurança</h2>
         <ul className="pilha" style={{ paddingLeft: 20, margin: 0 }}>
           <li>O serviço escuta somente em 127.0.0.1 e recusa acessos de outros computadores ou de outros sites (verificação de Host, Origem e cabeçalho próprio).</li>
-          <li>Nenhum dado de trabalhador é enviado a serviços externos, telemetria ou treinamento de modelos. A interface não carrega fontes, scripts ou imagens de terceiros.</li>
+          <li>O processamento da folha é local. Integrações e serviços de IA externos podem receber dados. Confira o provedor e o mascaramento antes de usar. A interface não carrega fontes, scripts ou imagens de terceiros.</li>
           <li>Senhas do Gov.br, códigos, certificados, tokens e cookies nunca são solicitados nem armazenados. O login no eSocial acontece no site oficial, fora deste sistema.</li>
           <li>Banco e arquivos cifrados; chave protegida pelo usuário do Windows (DPAPI).</li>
           <li>Relatórios são prévias para conferência profissional e não são documentos oficiais do eSocial. Nenhum evento é transmitido, alterado ou excluído no eSocial por este sistema.</li>
