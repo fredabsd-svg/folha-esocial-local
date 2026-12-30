@@ -89,11 +89,16 @@ export function resolverSituacoes(db: DB, empChaves?: string[]) {
     const rb = achar(b);
     if (ra !== rb) paiUF.set(ra, rb);
   };
+  // quem já foi apontado por uma retificação não volta a valer, mesmo que o relógio diga o contrário
+  const retificados = new Set<number>();
   for (const l of linhas) {
     if (l.tipo === 'S-3000' || l.ind_retif !== '2' || !l.nr_recibo_retificado) continue;
     const alvo = porRecibo.get(l.nr_recibo_retificado);
-    if (alvo) unir(l.id, alvo.id);
-    else
+    if (alvo && alvo.id !== l.id) {
+      unir(l.id, alvo.id);
+      if (l.tp_amb !== '2') retificados.add(alvo.id);
+    }
+    else if (!alvo)
       l.situacao_motivo =
         'Retificação de evento cujo recibo original não foi importado (o original não está nos arquivos).';
   }
@@ -106,7 +111,7 @@ export function resolverSituacoes(db: DB, empChaves?: string[]) {
   }
   for (const membros of familias.values()) {
     const candidatos = membros.filter((m) => m.situacao === 'ativo').sort((a, b) => ordem(a).localeCompare(ordem(b)));
-    const vigente = candidatos[candidatos.length - 1];
+    const vigente = candidatos.filter((m) => !retificados.has(m.id)).pop() ?? candidatos[candidatos.length - 1];
     for (const m of candidatos) {
       if (m !== vigente) {
         marcar(m, 'retificado', `Substituído por retificação (evento ${vigente.evento_id}).`, vigente.id);

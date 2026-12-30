@@ -396,7 +396,16 @@ function renderizarPdf(printer: PdfPrinter, def: TDocumentDefinitions): Promise<
   });
 }
 
-export async function gerarPdf(doc: Documento): Promise<Buffer> {
+// As fontes padrão do PDF só desenham o conjunto WinAnsi; fora dele saem caracteres trocados.
+const TROCAS: Record<string, string> = { '−': '-', '≥': '>=', '≤': '<=', '≠': 'diferente de', '→': '->', '↔': '<->', '∕': '/', 'Σ': 'Soma de', 'Δ': 'dif.' };
+const FORA_WINANSI = /[^\n\r\t\x20-\x7e\xa0-\xffŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™]/gu;
+
+export function textoParaPdf(s: string): string {
+  return s.replace(FORA_WINANSI, (c) => TROCAS[c] ?? (c.normalize('NFD').replace(/[^\x20-\x7e]/g, '') || '?'));
+}
+
+export async function gerarPdf(original: Documento): Promise<Buffer> {
+  const doc = JSON.parse(JSON.stringify(original), (_, v: unknown) => (typeof v === 'string' ? textoParaPdf(v) : v)) as Documento;
   const printer = new PdfPrinter(fontes);
   const logo = validarLogoDataUrl(doc.marca?.logoDataUrl);
   try {

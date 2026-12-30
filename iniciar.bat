@@ -1,8 +1,10 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 title Folha eSocial Local
+rem entra na pasta antes de ligar a expansao atrasada, que apagaria "!" do caminho
 pushd "%~dp0"
+setlocal EnableDelayedExpansion
 
 where node >nul 2>nul
 if errorlevel 1 (
@@ -34,18 +36,23 @@ for %%A in (%*) do (
   if /i "%%~A"=="--recompilar" set "RECOMPILAR=1"
 )
 
-if not exist "node_modules\playwright-core\package.json" (
-  echo Instalando dependencias ^(primeira execucao ou atualizacao^)...
-  if exist "package-lock.json" (
-    call npm ci --no-audit --no-fund
-    if errorlevel 1 (
-      echo npm ci falhou; tentando npm install...
-      call npm install --no-audit --no-fund || goto erro
-    )
-  ) else (
+if not exist "node_modules\" goto instalar
+node scripts\verificar-build.mjs --dependencias || goto instalar
+goto dependencias_ok
+
+:instalar
+echo Instalando dependencias ^(primeira execucao ou atualizacao; precisa de internet^)...
+if exist "package-lock.json" (
+  call npm ci --no-audit --no-fund
+  if errorlevel 1 (
+    echo npm ci falhou; tentando npm install...
     call npm install --no-audit --no-fund || goto erro
   )
+) else (
+  call npm install --no-audit --no-fund || goto erro
 )
+
+:dependencias_ok
 
 if "!RECOMPILAR!"=="1" goto compilar
 if not exist "server\dist\index.js" goto compilar
@@ -61,13 +68,14 @@ node scripts\verificar-build.mjs --registrar || goto erro
 :verificar_porta
 set "PORTA=%FOLHA_PORTA%"
 if not defined PORTA set "PORTA=5178"
+set "PORTA=!PORTA: =!"
 
 netstat -ano | findstr /R /C:":!PORTA! .*LISTENING" /C:":!PORTA! .*ESCUTANDO" >nul 2>nul
 if not errorlevel 1 (
   echo.
   echo AVISO: A porta !PORTA! ja parece estar em uso neste computador.
   echo Se o Folha eSocial Local ja estiver em execucao, acesse http://127.0.0.1:!PORTA!
-  echo Para usar outra porta, execute: set FOLHA_PORTA=5179 ^&^& iniciar.bat
+  echo Para usar outra porta, execute: set "FOLHA_PORTA=5179" ^&^& iniciar.bat
   echo.
   pause
   goto fim

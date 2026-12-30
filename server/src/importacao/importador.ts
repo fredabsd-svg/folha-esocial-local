@@ -121,6 +121,8 @@ async function processarImportacao(
   const empregadores = new Set<string>();
   const cpfs = new Set<string>();
   const periodos: string[] = [];
+  // empresas cujos eventos receberam recibo: um retorno sem o evento também muda situações
+  const comReciboNovo = new Set<string>();
 
   const insArquivo = db.prepare(
     `INSERT INTO arquivos_xml (importacao_id, caminho, sha256, tamanho, status, mensagem, qtd_eventos)
@@ -138,10 +140,17 @@ async function processarImportacao(
   const insOcorrencia = db.prepare(
     'INSERT OR IGNORE INTO ocorrencias (evento_pk, arquivo_xml_id, importacao_id) VALUES (?, ?, ?)',
   );
+  const selConflito = db.prepare('SELECT 1 FROM conflitos WHERE evento_id = ? AND hash_conteudo IS ? AND descricao = ?');
   const insConflito = db.prepare(
     `INSERT INTO conflitos (evento_id, importacao_id, arquivo_xml_id, hash_conteudo, detectado_em, descricao)
      VALUES (?, ?, ?, ?, ?, ?)`,
   );
+  const registrarConflito = (eventoId: string, arquivoId: number, hash: string | null, descricao: string) => {
+    resumo.eventos.conflitos++;
+    // reimportar o mesmo arquivo não repete a mesma pendência
+    if (!selConflito.get(eventoId, hash, descricao)) insConflito.run(eventoId, importacaoId, arquivoId, hash, agora(), descricao);
+  };
+  const selEmpresaEvento = db.prepare('SELECT emp_chave FROM eventos WHERE evento_id = ?');
   const insRubricaRecibo = db.prepare(
     `INSERT OR IGNORE INTO rubricas_recibo (emp_chave, evento_id, nr_recibo_evento, cod_rubr, ide_tab_rubr, per_apur, nat_rubr, tp_rubr,
        inc_cp, inc_irrf, inc_fgts, inc_pis, nr_recibo_tabela, id_evento_tabela, importacao_id)
@@ -215,15 +224,7 @@ async function processarImportacao(
           if (existente.hash_conteudo === ev.hash) {
             resumo.eventos.repetidos++;
           } else {
-            resumo.eventos.conflitos++;
-            insConflito.run(
-              ev.eventoId,
-              importacaoId,
-              arquivoId,
-              ev.hash,
-              agora(),
-              'Evento com o mesmo Id e conteúdo diferente do já importado. O conteúdo original foi mantido.',
-            );
+            registrarConflito(ev.eventoId, arquivoId, ev.hash, 'Evento com o mesmo Id e conteúdo diferente do já importado. O conteúdo original foi mantido.');
           }
         }
         insOcorrencia.run(pk, arquivoId, importacaoId);
@@ -262,16 +263,10 @@ async function processarImportacao(
             importacaoId,
           });
           resumo.recibos++;
+          const emp = (selEmpresaEvento.get(r.eventoId) as { emp_chave: string | null } | undefined)?.emp_chave;
+          if (emp) comReciboNovo.add(emp);
         } else if (atual.nr_recibo !== r.nrRecibo) {
-          resumo.eventos.conflitos++;
-          insConflito.run(
-            r.eventoId,
-            importacaoId,
-            arquivoId,
-            null,
-            agora(),
-            `Recibo divergente para o mesmo evento; mantido o primeiro recibo importado.`,
-          );
+          registrarConflito(r.eventoId, arquivoId, null, 'Recibo divergente para o mesmo evento; mantido o primeiro recibo importado.');
         }
       }
     },
@@ -288,6 +283,12 @@ async function processarImportacao(
 
   const processarXml = (caminho: string, bytes: Buffer) => {
     resumo.arquivos.total++;
+    // o que foi contado dentro de uma gravação desfeita precisa ser desfeito junto
+    const antes = {
+      eventos: { ...resumo.eventos }, porTipo: { ...resumo.porTipo }, recibos: resumo.recibos,
+      semEventos: resumo.arquivos.semEventos, totalizadores: resumo.totalizadores, restrita: resumo.producaoRestrita,
+      empregadores: new Set(empregadores), cpfs: new Set(cpfs), periodos: periodos.length,
+    };
     try {
       const raiz = lerXml(bytes, cfg.limitesXml);
       const { eventos, recibos, avisos } = extrairDoDocumento(raiz);
@@ -295,6 +296,12 @@ async function processarImportacao(
       resumo.arquivos.lidos++;
       for (const a of avisos) if (resumo.avisos.length < 50) resumo.avisos.push(`${caminho}: ${a}`);
     } catch (e) {
+      Object.assign(resumo, { eventos: antes.eventos, porTipo: antes.porTipo, recibos: antes.recibos, totalizadores: antes.totalizadores, producaoRestrita: antes.restrita });
+      resumo.arquivos.semEventos = antes.semEventos;
+      for (const [atual, copia] of [[empregadores, antes.empregadores], [cpfs, antes.cpfs]]) {
+        for (const x of atual) if (!copia.has(x)) atual.delete(x);
+      }
+      periodos.length = antes.periodos;
       registrarErro(caminho, (e as Error).message, bytes);
     }
   };
@@ -338,10 +345,9 @@ async function processarImportacao(
     resumo.mensagem = 'Nenhum arquivo XML encontrado.';
   }
 
-  if (resumo.empregadores.length) {
-    resumo.situacoes = resolverSituacoes(db, resumo.empregadores);
-    registrarEmpresasDetectadas(arm, resumo.empregadores);
-  }
+  const afetadas = [...new Set([...empregadores, ...comReciboNovo])];
+  if (afetadas.length) resumo.situacoes = resolverSituacoes(db, afetadas);
+  if (resumo.empregadores.length) registrarEmpresasDetectadas(arm, resumo.empregadores);
 
   db.prepare(
     `UPDATE importacoes SET status = ?, mensagem = ?, qtd_arquivos = ?, qtd_arquivos_erro = ?, qtd_eventos = ?,
@@ -441,8 +447,10 @@ export async function excluirImportacao(arm: Armazenamento, id: number) {
   db.transaction(() => {
     db.prepare('DELETE FROM ocorrencias WHERE importacao_id = ?').run(id);
     db.prepare('DELETE FROM eventos WHERE id NOT IN (SELECT evento_pk FROM ocorrencias)').run();
+    // recibo sem evento só permanece enquanto a importação que o trouxe existir
     db.prepare(
-      'DELETE FROM recibos WHERE importacao_id = ? AND evento_id NOT IN (SELECT evento_id FROM eventos)',
+      `DELETE FROM recibos WHERE evento_id NOT IN (SELECT evento_id FROM eventos)
+        AND (importacao_id = ? OR importacao_id NOT IN (SELECT id FROM importacoes))`,
     ).run(id);
     db.prepare('DELETE FROM rubricas_recibo WHERE evento_id NOT IN (SELECT evento_id FROM eventos)').run();
     db.prepare('DELETE FROM arquivos_xml WHERE importacao_id = ?').run(id);
