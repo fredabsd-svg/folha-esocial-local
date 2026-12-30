@@ -404,3 +404,22 @@ export function IconeRobo(props: IconeProps) {
     </Icone>
   );
 }
+
+export function IconeInfo(props: IconeProps) {
+  return (
+    <Icone {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <path d="M12 8h.01" />
+    </Icone>
+  );
+}
+
+export function IconeVazio(props: IconeProps) {
+  return (
+    <Icone {...props}>
+      <path d="M3 13h5l1.5 3h5L16 13h5" />
+      <path d="M5.5 5h13L21 13v6H3v-6z" />
+    </Icone>
+  );
+}

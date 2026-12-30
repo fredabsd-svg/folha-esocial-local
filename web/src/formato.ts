@@ -32,7 +32,10 @@ export function converterNumeroBr(texto: string): number | null {
     }
   } else if (temPonto) {
     const partes = limpo.split('.');
-    if (partes.length > 2) {
+    if (/^[+-]?[1-9]\d{0,2}(\.\d{3})+$/.test(limpo)) {
+      // Ponto seguido de grupos de 3 dígitos é milhar no padrão brasileiro: 2.500 = dois mil e quinhentos.
+      normalizado = partes.join('');
+    } else if (partes.length > 2) {
       const ultima = partes[partes.length - 1];
       normalizado = ultima.length <= 2 ? `${partes.slice(0, -1).join('')}.${ultima}` : partes.join('');
     }
