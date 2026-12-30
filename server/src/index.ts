@@ -115,6 +115,11 @@ async function principal() {
 }
 
 principal().catch((e) => {
-  log.erro(`Falha ao iniciar: ${(e as Error).message}`);
+  const erro = e as NodeJS.ErrnoException;
+  log.erro(
+    erro.code === 'EADDRINUSE'
+      ? 'Falha ao iniciar: a porta já está em uso. O sistema pode já estar aberto em outra janela; feche-a ou defina FOLHA_PORTA com outro número.'
+      : `Falha ao iniciar: ${erro.message}`,
+  );
   process.exit(1);
 });

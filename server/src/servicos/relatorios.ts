@@ -22,7 +22,7 @@ export function modelo(arm: Armazenamento, tipo: string): ModeloRelatorio | unde
   return arm.obterConfig<ModeloRelatorio | undefined>(`modelo:${tipo}`, undefined);
 }
 
-const PADRAO_PARAM = /^[\w:.\- áéíóúâêôãõçÁÉÍÓÚÂÊÔÃÕÇ]*$/;
+const PADRAO_PARAM = /^[\p{L}\p{M}\p{N}_:./\- '’]*$/u;
 
 export function normalizarParametros(bruto: Record<string, unknown>): Parametros {
   const p: Parametros = { empresa: '' };
@@ -93,7 +93,13 @@ export async function exportarDocumento(arm: Armazenamento, tipo: string, bruto:
         nome,
       ).lastInsertRowid,
   );
-  await arm.salvarRelatorio(id, buf);
+  try {
+    await arm.salvarRelatorio(id, buf);
+  } catch (e) {
+    // sem o arquivo, o item do histórico não abriria
+    arm.db.prepare('DELETE FROM relatorios_gerados WHERE id = ?').run(id);
+    throw e;
+  }
   return { id, buf, nome, mime: MIME[formato] };
 }
 

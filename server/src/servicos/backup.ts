@@ -25,7 +25,15 @@ const TABELAS = [
   'complementos',
   'relatorios_gerados',
   'auditoria',
+  'conversas_dp',
+  'radar_snapshots',
+  'radar_alertas',
+  'briefings_diarios',
+  'workflow_execucoes',
 ];
+
+/** Erro com mensagem que pode ser mostrada na tela (sem caminhos internos). */
+export class ErroBackup extends Error {}
 
 export function validarSenhaBackup(senha: unknown): string {
   if (typeof senha !== 'string' || senha.length < 10 || senha.length > 200) {
@@ -137,14 +145,19 @@ export async function gerarBackup(arm: Armazenamento, senha: string): Promise<Bu
       /* segue */
     }
   }
-  const conteudo = gzipSync(Buffer.from(JSON.stringify({ formato: 1, geradoEm: new Date().toISOString(), tabelas, originais, relatorios })));
+  const json = Buffer.from(JSON.stringify({ formato: 1, geradoEm: new Date().toISOString(), tabelas, originais, relatorios }));
+  // Não gerar uma cópia que a restauração recusaria depois.
+  if (json.length > MAX_BACKUP_DESCOMPACTADO) {
+    throw new ErroBackup('Os dados passam do tamanho que a cópia de segurança suporta (512 MB). Exclua relatórios antigos do histórico e tente de novo.');
+  }
+  const conteudo = gzipSync(json);
   const sal = randomBytes(16);
   arm.auditar('backup_gerado');
   return Buffer.concat([MAGICO, sal, cifrar(chaveDeSenha(senha, sal), conteudo)]);
 }
 
 export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha: string) {
-  if (!arquivo.subarray(0, 6).equals(MAGICO)) throw new Error('Arquivo não é um backup deste sistema.');
+  if (!arquivo.subarray(0, 6).equals(MAGICO)) throw new ErroBackup('Arquivo não é um backup deste sistema.');
   const sal = arquivo.subarray(6, 22);
   let conteudo: { formato: number; tabelas: Record<string, Array<Record<string, unknown>>>; originais: Record<string, string>; relatorios: Record<string, string> };
   try {
@@ -153,9 +166,26 @@ export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha
     });
     conteudo = JSON.parse(descompactado.toString('utf8'));
   } catch {
-    throw new Error('Senha incorreta ou backup corrompido.');
+    throw new ErroBackup('Senha incorreta ou backup corrompido.');
   }
-  if (conteudo.formato !== 1) throw new Error('Versão de backup não suportada.');
+  if (conteudo?.formato !== 1) throw new ErroBackup('Versão de backup não suportada.');
+  if (!conteudo.tabelas?.eventos || !conteudo.tabelas.importacoes) throw new ErroBackup('Senha incorreta ou backup corrompido.');
+
+  // Primeiro os arquivos (sem apagar nada); o banco só é trocado se todos foram gravados.
+  const originaisMantidos = new Set<string>();
+  for (const [sha, b64] of Object.entries(conteudo.originais ?? {})) {
+    if (!/^[a-f0-9]{64}$/.test(sha)) continue;
+    await arm.salvarOriginal(sha, Buffer.from(b64, 'base64'));
+    originaisMantidos.add(`${sha}.bin`);
+  }
+  const relatoriosNovos: number[] = [];
+  for (const [idStr, b64] of Object.entries(conteudo.relatorios ?? {})) {
+    const id = Number(idStr);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    await arm.prepararRelatorio(id, Buffer.from(b64, 'base64'));
+    relatoriosNovos.push(id);
+  }
+
   const db = arm.db;
   db.transaction(() => {
     for (const t of [...TABELAS].reverse()) db.prepare(`DELETE FROM ${t}`).run();
@@ -177,12 +207,6 @@ export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha
     }
   })();
 
-  const originaisMantidos = new Set<string>();
-  for (const [sha, b64] of Object.entries(conteudo.originais ?? {})) {
-    if (!/^[a-f0-9]{64}$/.test(sha)) continue;
-    await arm.salvarOriginal(sha, Buffer.from(b64, 'base64'));
-    originaisMantidos.add(`${sha}.bin`);
-  }
   const dirOriginais = path.join(arm.dir, 'originais');
   if (existsSync(dirOriginais)) {
     for (const nome of await fs.readdir(dirOriginais)) {
@@ -192,13 +216,8 @@ export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha
     }
   }
 
-  const relatoriosMantidos = new Set<string>();
-  for (const [idStr, b64] of Object.entries(conteudo.relatorios ?? {})) {
-    const id = Number(idStr);
-    if (!Number.isSafeInteger(id) || id <= 0) continue;
-    await arm.salvarRelatorio(id, Buffer.from(b64, 'base64'));
-    relatoriosMantidos.add(`${id}.bin`);
-  }
+  for (const id of relatoriosNovos) await arm.confirmarRelatorio(id);
+  const relatoriosMantidos = new Set(relatoriosNovos.map((id) => `${id}.bin`));
   const dirRelatorios = path.join(arm.dir, 'relatorios');
   if (existsSync(dirRelatorios)) {
     for (const nome of await fs.readdir(dirRelatorios)) {
@@ -217,7 +236,9 @@ export async function restaurarBackup(arm: Armazenamento, arquivo: Buffer, senha
 export async function excluirTudo(arm: Armazenamento) {
   const dir = arm.dir;
   arm.fechar();
-  for (const item of await fs.readdir(dir)) {
+  // Banco primeiro e chave por último: se algo travar, o que sobrar continua abrindo.
+  const ordem = (nome: string) => (nome.startsWith('folha.db') ? 0 : nome.startsWith('chave.') ? 2 : 1);
+  for (const item of (await fs.readdir(dir)).sort((a, b) => ordem(a) - ordem(b))) {
     await fs.rm(path.join(dir, item), { recursive: true, force: true });
   }
   return !existsSync(path.join(dir, 'folha.db'));

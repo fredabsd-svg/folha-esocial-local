@@ -4,7 +4,7 @@
  */
 import { arred, somar, ultimoDiaMes } from '../calculo/regras.js';
 import type { Campo, Documento, Linha, Val } from '../compartilhado/tipos.js';
-import { cadastro, descricaoTipo } from '../dominio/cadastros.js';
+import { cadastro, contrato, descricaoTipo } from '../dominio/cadastros.js';
 import { num, va, vc } from '../dominio/dados.js';
 import { consolidarFgts5013, somarS5002Periodo } from '../dominio/totalizadores.js';
 import { somaFgts5003, type Conferencia, descricaoCategoria, type ItemRem, montarFolha, type TrabalhadorFolha } from '../dominio/folha.js';
@@ -227,7 +227,6 @@ export function movimentos(cx: Contexto): Documento {
   const doc = documentoBase(cx, 'movimentos', 'Movimentos da folha', [], 'paisagem');
   const lista = folha(cx);
   const linhas: Linha[] = [];
-  const tot = { p: [] as number[], d: [] as number[] };
   for (const t of lista) {
     linhas.push(linha({ mat: t.matricula ?? '', trab: t.nome }, 'grupo'));
     for (const dm of t.dms) {
@@ -251,13 +250,10 @@ export function movimentos(cx: Contexto): Documento {
     linhas.push(linha({ dsc: 'Subtotal proventos', informado: t.proventos }, 'subtotal'));
     linhas.push(linha({ dsc: 'Subtotal descontos', informado: t.descontos }, 'subtotal'));
     linhas.push(linha({ dsc: 'Líquido', informado: t.liquido }, 'subtotal'));
-    tot.p.push(num(t.proventos) ?? 0);
-    tot.d.push(num(t.descontos) ?? 0);
   }
-  const ref = { regra: 'TOTAL_EMPRESA', versao: '1', formula: 'Soma dos subtotais dos trabalhadores listados' };
-  linhas.push(linha({ dsc: `Total de proventos (${lista.length} trabalhadores)`, informado: vc(somar(tot.p), ref, 'moeda') }, 'total'));
-  linhas.push(linha({ dsc: 'Total de descontos', informado: vc(somar(tot.d), ref, 'moeda') }, 'total'));
-  linhas.push(linha({ dsc: 'Total líquido', informado: vc(somar([somar(tot.p), -somar(tot.d)]), ref, 'moeda') }, 'total'));
+  linhas.push(linha({ dsc: `Total de proventos (${lista.length} trabalhadores)`, informado: totalConhecido(lista.map((t) => t.proventos), 'proventos') }, 'total'));
+  linhas.push(linha({ dsc: 'Total de descontos', informado: totalConhecido(lista.map((t) => t.descontos), 'descontos') }, 'total'));
+  linhas.push(linha({ dsc: 'Total líquido', informado: totalConhecido(lista.map((t) => t.liquido), 'líquidos') }, 'total'));
   doc.blocos.push({
     tabela: {
       colunas: [
@@ -311,6 +307,13 @@ export function reciboPagamento(cx: Contexto): Documento {
       const irrfCalc = usar13 ? t.bases.irrf_13_calc : t.bases.irrf_mensal_calc;
       const faixa = irrfCalc?.c?.parametros?.aliquota;
       const idxRecibo = n++;
+      // com dois vínculos, cada demonstrativo mostra a própria matrícula e o próprio contrato
+      const mat = dm.itens.find((i) => i.matricula)?.matricula;
+      const outroVinculo = !!mat && mat !== t.matricula;
+      const ctr = outroVinculo ? contrato(cx.d, t.cpf, mat, ultimoDiaMes(cx.p.competencia!.length === 4 ? `${cx.p.competencia}-12` : cx.p.competencia!)) : t.contrato;
+      const matriculaVal: Val = outroVinculo
+        ? { v: mat, o: 'xml', f: 'texto', x: { tipoEvento: dm.origem, eventoId: dm.ev.eventoId, recibo: dm.ev.recibo, arquivo: dm.ev.arquivo, campo: 'matricula' } }
+        : t.matriculaVal;
       doc.blocos.push({
         id: `recibo:${dm.ideDmDev}:cab`,
         titulo: `Demonstrativo ${dm.ideDmDev}`,
@@ -322,10 +325,10 @@ export function reciboPagamento(cx: Contexto): Documento {
           { rotulo: 'Inscrição', val: cx.emp.documento },
           { rotulo: 'Trabalhador', val: t.nome },
           { rotulo: 'CPF', val: mascararCpf(t.cpfVal, cx.p.mascararCpf) },
-          { rotulo: 'Matrícula', val: t.matriculaVal },
-          { rotulo: 'Cargo', val: t.contrato.cargo },
-          { rotulo: 'CBO', val: t.contrato.cbo },
-          { rotulo: 'Admissão', val: t.contrato.dtAdm },
+          { rotulo: 'Matrícula', val: matriculaVal },
+          { rotulo: 'Cargo', val: ctr.cargo },
+          { rotulo: 'CBO', val: ctr.cbo },
+          { rotulo: 'Admissão', val: ctr.dtAdm },
         ],
         tabela: { colunas, linhas },
       });
@@ -338,7 +341,7 @@ export function reciboPagamento(cx: Contexto): Documento {
           { rotulo: 'Líquido a receber (calculado)', val: dm.liquido },
           { rotulo: 'Líquido pago (S-1210)', val: dm.pago },
           { rotulo: 'Data do pagamento', val: dm.dtPgto },
-          { rotulo: 'Salário base', val: t.contrato.salario },
+          { rotulo: 'Salário base', val: ctr.salario },
           { rotulo: usar13 ? 'Sal. contribuição INSS 13º (S-5001)*' : 'Sal. contribuição INSS (S-5001)*', val: usar13 ? (t.bases.cp13Xml ?? t.bases.cpXml) : t.bases.cpXml },
           { rotulo: 'Base de cálculo FGTS (S-5003)*', val: t.bases.fgtsBaseXml },
           { rotulo: 'FGTS do mês (S-5003)*', val: t.bases.fgtsDepXml },

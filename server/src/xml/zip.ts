@@ -115,7 +115,11 @@ async function* percorrerZip(
   try {
     zip = await abrir(buf);
   } catch (e) {
-    throw new ZipRejeitadoError(`Arquivo ZIP inválido ou corrompido: ${(e as Error).message}`);
+    const msg = `Arquivo ZIP inválido ou corrompido: ${(e as Error).message}`;
+    if (profundidade === 1) throw new ZipRejeitadoError(msg);
+    // um ZIP interno ruim não pode derrubar os demais arquivos
+    yield { nome: prefixo, erro: msg };
+    return;
   }
   const fila: Array<yauzl.Entry | null> = [];
   let erroZip: Error | null = null;

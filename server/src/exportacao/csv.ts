@@ -1,5 +1,5 @@
 import type { Documento } from '../compartilhado/tipos.js';
-import { descreverOrigem, ehVal, ROTULO_ORIGEM, textoCelula } from './formatar.js';
+import { descreverOrigem, ehVal, formatarValor, ROTULO_ORIGEM, textoCelula } from './formatar.js';
 
 const NUMERO_FORMATADO = /^\s*-?(\d{1,3}(\.\d{3})*|\d+)(,\d+)?%?\s*$/;
 const FORMULA_INICIAL = /^[\t\r\n ]*[=+\-@]/;
@@ -67,7 +67,7 @@ export function gerarCsv(doc: Documento, comOrigem = true): Buffer {
     add(['Pendências']);
     add(['Nível', 'Categoria', 'Trabalhador', 'Competência', 'Descrição']);
     for (const p of doc.pendencias) {
-      add([p.nivel, p.categoria, p.nome || mascararCpfStr(p.cpf, mascarar), p.competencia ?? '', p.mensagem]);
+      add([p.nivel, p.categoria, p.nome || formatarValor(mascararCpfStr(p.cpf, mascarar), 'cpf'), p.competencia ?? '', p.mensagem]);
     }
   }
   return Buffer.concat([Buffer.from('\ufeff', 'utf8'), Buffer.from(linhas.join('\r\n'), 'utf8')]);

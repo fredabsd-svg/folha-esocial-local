@@ -77,7 +77,7 @@ import {
 } from './integracoes/serpro-integra.js';
 import { ErroParametro } from './relatorios/base.js';
 import { definicoes } from './relatorios/registro.js';
-import { excluirTudo, gerarBackup, restaurarBackup, tamanhoDados, validarSenhaBackup } from './servicos/backup.js';
+import { ErroBackup, excluirTudo, gerarBackup, restaurarBackup, tamanhoDados, validarSenhaBackup } from './servicos/backup.js';
 import {
   buscarEventos,
   coberturaEmpresa,
@@ -124,6 +124,13 @@ const compValida = (c?: string) => {
   if (c && !/^\d{4}(-(0[1-9]|1[0-2]))?$/.test(c)) throw new ErroHttp(400, 'Competência inválida (use AAAA-MM).');
   return c || undefined;
 };
+
+/** Aceita "2.500,50", "2500,50", "2500.50" e "2.500"; devolve null se não for número. */
+function salarioNormalizado(v: string): string | null {
+  const s = v.replace(/^R\$/i, '').replace(/\s/g, '');
+  const n = Number(s.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s);
+  return s && Number.isFinite(n) && n >= 0 ? String(n) : null;
+}
 
 export const URL_PORTAL_PADRAO = 'https://login.esocial.gov.br/login.aspx';
 
@@ -314,6 +321,11 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       d.prepare('DELETE FROM eventos WHERE emp_chave = ?').run(emp.chave);
       d.prepare('DELETE FROM complementos WHERE emp_chave = ?').run(emp.chave);
       d.prepare('DELETE FROM solicitacoes WHERE emp_chave = ?').run(emp.chave);
+      d.prepare('DELETE FROM radar_alertas WHERE emp_chave = ?').run(emp.chave);
+      d.prepare('DELETE FROM radar_snapshots WHERE emp_chave = ?').run(emp.chave);
+      d.prepare('DELETE FROM workflow_execucoes WHERE emp_chave = ?').run(emp.chave);
+      // o resumo diário mistura empresas; é refeito no próximo uso
+      d.prepare('DELETE FROM briefings_diarios').run();
       d.prepare('DELETE FROM empresas WHERE id = ?').run(id);
     })();
     const rel = d.prepare('SELECT id FROM relatorios_gerados WHERE emp_chave = ?').all(emp.chave) as Array<{ id: number }>;
@@ -525,11 +537,16 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const escopo = texto(b.escopo, 30);
     const referencia = texto(b.referencia, 120);
     const campo = texto(b.campo, 60);
-    const valor = texto(b.valor, 500);
+    let valor = texto(b.valor, 500);
     const origem = texto(b.origem, 300);
     if (!escopo || !referencia || !campo || !valor) throw new ErroHttp(400, 'Informe escopo, referência, campo e valor.');
     if (!origem) throw new ErroHttp(400, 'Informe a origem da informação (documento, pessoa ou fonte).');
     if (/^(senha|password|token|cookie)/i.test(campo)) throw new ErroHttp(400, 'Campo não permitido.');
+    if (campo === 'salario') {
+      const n = salarioNormalizado(valor);
+      if (n === null) throw new ErroHttp(400, 'Salário deve ser numérico (ex.: 2500,00).');
+      valor = n;
+    }
     const d = db();
     const id = d.transaction(() => {
       const novo = Number(
@@ -570,8 +587,11 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     }));
     for (const i of itens) {
       if (!permitidos[i.escopo]?.includes(i.campo) || !i.referencia || !i.valor) throw new ErroHttp(400, `Item inválido: ${i.escopo}/${i.campo}.`);
-      if (i.campo === 'salario' && !Number.isFinite(Number(i.valor.replace(/\./g, '').replace(',', '.')))) throw new ErroHttp(400, 'Salário deve ser numérico (ex.: 2500,00).');
-      if (i.campo === 'salario') i.valor = String(Number(i.valor.replace(/\./g, '').replace(',', '.')));
+      if (i.campo === 'salario') {
+        const n = salarioNormalizado(i.valor);
+        if (n === null) throw new ErroHttp(400, 'Salário deve ser numérico (ex.: 2500,00).');
+        i.valor = n;
+      }
       if (i.campo === 'data_admissao' && !/^\d{4}-\d{2}-\d{2}$/.test(i.valor)) throw new ErroHttp(400, 'Data de admissão no formato AAAA-MM-DD.');
       if (i.campo === 'dependentes_irrf' && !/^\d{1,2}$/.test(i.valor)) throw new ErroHttp(400, 'Dependentes: número inteiro.');
     }
@@ -886,7 +906,10 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         throw new ErroHttp(400, (e as Error).message);
       }
     })();
-    const buf = await gerarBackup(arm(), senha);
+    const buf = await gerarBackup(arm(), senha).catch((e) => {
+      if (e instanceof ErroBackup) throw new ErroHttp(400, e.message);
+      throw e;
+    });
     const nome = `backup-folha-esocial-${new Date().toISOString().slice(0, 10)}.folhabak`;
     return enviarArquivo(reply, buf, nome, 'application/octet-stream');
   });
@@ -897,11 +920,21 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const { arquivos, campos } = await lerArquivos(req);
     if (arquivos.length !== 1) throw new ErroHttp(400, 'Envie o arquivo de backup.');
     if (campos.confirmacao !== 'SUBSTITUIR') throw new ErroHttp(400, 'Digite SUBSTITUIR para confirmar a substituição dos dados atuais.');
+    exigirPortalLivre();
+    const senha = (() => {
+      try {
+        return validarSenhaBackup(campos.senha);
+      } catch (e) {
+        throw new ErroHttp(400, (e as Error).message);
+      }
+    })();
     try {
-      exigirPortalLivre();
-      return await restaurarBackup(arm(), arquivos[0].dados, validarSenhaBackup(campos.senha));
+      return await restaurarBackup(arm(), arquivos[0].dados, senha);
     } catch (e) {
-      throw new ErroHttp(400, (e as Error).message);
+      if (e instanceof ErroBackup) throw new ErroHttp(400, e.message);
+      // erros do disco ou do banco podem trazer caminhos internos
+      log.erro('Restauração não concluída', { tipo: (e as Error).name });
+      throw new ErroHttp(500, 'Não foi possível restaurar. Verifique o espaço em disco e tente de novo.');
     }
   });
 
@@ -910,8 +943,12 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     portalWeb.limpar();
     const b = (req.body ?? {}) as Record<string, unknown>;
     if (b.confirmacao !== 'EXCLUIR TODOS OS DADOS') throw new ErroHttp(400, 'Digite EXCLUIR TODOS OS DADOS para confirmar.');
-    await excluirTudo(arm());
-    await estado.reabrir();
+    try {
+      await excluirTudo(arm());
+    } finally {
+      // mesmo se algum arquivo estiver preso, o sistema volta a abrir
+      await estado.reabrir();
+    }
     log.info('Todos os dados locais foram excluídos');
     return { ok: true };
   });

@@ -731,10 +731,15 @@ export function remuneracoesPagamentos(cx: Contexto): Documento {
     linhas.push(linha({ comp: `Competência ${competenciaBr(c)}` }, 'grupo'));
     const liq: number[] = [];
     const pago: number[] = [];
+    let semPagamento = 0;
+    let semLiquido = 0;
     for (const t of lista.sort((a, b) => String(a.nome.v).localeCompare(String(b.nome.v), 'pt-BR'))) {
       for (const dm of t.dms) {
-        liq.push(dm.liquidoNum ?? 0);
-        pago.push(num(dm.pago) ?? 0);
+        if (dm.liquidoNum == null) semLiquido++;
+        else liq.push(dm.liquidoNum);
+        const vPago = num(dm.pago);
+        if (vPago == null) semPagamento++;
+        else pago.push(vPago);
         linhas.push(
           linha({
             comp: competenciaBr(c),
@@ -753,7 +758,11 @@ export function remuneracoesPagamentos(cx: Contexto): Documento {
       contarPendencias(doc, t.pendencias.filter((p) => p.categoria !== 'calculo_incompleto'));
     }
     const ref = refRegra('SOMA_COMPETENCIA', 'Σ dos demonstrativos da competência');
-    linhas.push(linha({ nome: `Total ${competenciaBr(c)}`, liq: vc(somar(liq), ref, 'moeda'), pago: vc(somar(pago), ref, 'moeda') }, 'subtotal'));
+    linhas.push(linha({
+      nome: `Total ${competenciaBr(c)}`,
+      liq: semLiquido ? va(`Total incompleto: ${semLiquido} demonstrativo(s) sem líquido calculado`, 'moeda') : vc(somar(liq), ref, 'moeda'),
+      pago: semPagamento ? va(`Total incompleto: ${semPagamento} demonstrativo(s) sem pagamento (S-1210)`, 'moeda') : vc(somar(pago), ref, 'moeda'),
+    }, 'subtotal'));
   }
   doc.blocos.push({
     tabela: {
@@ -774,11 +783,13 @@ export function rubricasPorCompetencia(cx: Contexto): Documento {
   const mapa = new Map<string, { cod: string; dsc: Val; tp?: string; valores: Record<string, number[]> }>();
   const totProv: Record<string, number[]> = {};
   const totDesc: Record<string, number[]> = {};
+  const comFolha = new Set<string>();
   for (const c of comps) {
     totProv[c] = [];
     totDesc[c] = [];
     for (const t of montarFolha(cx.d, cx.tab, c, '1')) {
       if (!correspondeTrabalhador(cx.p.trabalhador, t.cpf, t.nome.v, t.matricula)) continue;
+      comFolha.add(c);
       for (const i of t.dms.flatMap((d) => d.itens)) {
         const k = `${i.codRubr}|${i.ideTabRubr}`;
         if (!mapa.has(k)) mapa.set(k, { cod: i.codRubr, dsc: i.rub.dsc, tp: i.rub.tp, valores: {} });
@@ -812,6 +823,10 @@ export function rubricasPorCompetencia(cx: Contexto): Documento {
   const geralProv: number[] = [];
   const geralDesc: number[] = [];
   for (const comp of comps) {
+    if (!comFolha.has(comp)) {
+      linProv[comp] = linDesc[comp] = linLiq[comp] = va(`Sem folha importada em ${competenciaBr(comp)}`, 'moeda');
+      continue;
+    }
     const p = somar(totProv[comp]);
     const d = somar(totDesc[comp]);
     geralProv.push(p);
@@ -822,9 +837,10 @@ export function rubricasPorCompetencia(cx: Contexto): Documento {
   }
   const gP = somar(geralProv);
   const gD = somar(geralDesc);
-  linProv.total = vc(gP, refTot, 'moeda');
-  linDesc.total = vc(gD, refTot, 'moeda');
-  linLiq.total = vc(arred(gP - gD), refTot, 'moeda');
+  const geral = (v: number): Val => (comFolha.size ? vc(v, refTot, 'moeda') : va('Sem folha importada no período', 'moeda'));
+  linProv.total = geral(gP);
+  linDesc.total = geral(gD);
+  linLiq.total = geral(arred(gP - gD));
   linhas.push(linha(linProv, 'subtotal'), linha(linDesc, 'subtotal'), linha(linLiq, 'total'));
 
   const notas: string[] = [];
@@ -1006,6 +1022,13 @@ export function comparativoCompetencias(cx: Contexto): Documento {
   });
   const rBase = resumir(folhaBase);
   const rAtual = resumir(folhaAtual);
+  // Competência sem folha, ou indicador sem nenhum dado, não vale zero.
+  const temDado = (lista: TrabalhadorFolha[], i: string) =>
+    lista.length > 0 &&
+    (i === 'Líquido pago (S-1210)' ? lista.some((t) => num(t.pago) != null)
+      : i.startsWith('Base do INSS') ? lista.some((t) => num(t.bases.cpXml) != null || num(t.bases.cpRubricas) != null)
+        : i.startsWith('FGTS') ? lista.some((t) => num(t.bases.fgtsDepXml) != null || num(t.bases.fgtsCalc) != null)
+          : true);
 
   // ---- Bloco 1: Resumo Executivo
   const indicadores: Array<{ nome: string; base: number; atual: number; fmt: 'moeda' | 'inteiro' }> = [
@@ -1029,24 +1052,29 @@ export function comparativoCompetencias(cx: Contexto): Documento {
         col('pct', 'Variação (%)', 'percentual', 'dir'),
       ],
       linhas: indicadores.map((x) => {
+        const temBase = temDado(folhaBase, x.nome);
+        const temAtual = temDado(folhaAtual, x.nome);
         const delta = x.fmt === 'inteiro' ? x.atual - x.base : arred(x.atual - x.base);
-        const pct = pctVariacao(x.base, x.atual);
+        const pct = temBase && temAtual ? pctVariacao(x.base, x.atual) : null;
         return linha({
           ind: x.nome,
-          base: vc(x.base, refComp(`Indicador "${x.nome}" na competência base`), x.fmt),
-          atual: vc(x.atual, refComp(`Indicador "${x.nome}" na competência atual`), x.fmt),
-          delta: vc(delta, refComp('Atual − Base'), x.fmt),
+          base: temBase ? vc(x.base, refComp(`Indicador "${x.nome}" na competência base`), x.fmt) : va(`Sem dados em ${competenciaBr(compBase)}`, x.fmt),
+          atual: temAtual ? vc(x.atual, refComp(`Indicador "${x.nome}" na competência atual`), x.fmt) : va(`Sem dados em ${competenciaBr(per)}`, x.fmt),
+          delta: temBase && temAtual ? vc(delta, refComp('Atual − Base'), x.fmt) : null,
           pct: pct !== null ? vc(pct, refComp('(Atual − Base) ÷ |Base|'), 'percentual') : null,
         });
       }),
     },
     notas: !folhaBase.length
-      ? [`Nenhuma folha encontrada na competência base (${competenciaBr(compBase)}); todas as variações partem de zero.`]
+      ? [`Nenhuma folha encontrada na competência base (${competenciaBr(compBase)}): os valores dela aparecem como ausentes e não há variação a calcular.`]
       : undefined,
   });
 
   // ---- Bloco 2: Variação por Trabalhador
-  const chaveTrab = (t: TrabalhadorFolha) => `${t.cpf}|${t.matricula ?? ''}`;
+  // a folha já reúne um trabalhador por CPF; a matrícula principal pode mudar com a ordem dos demonstrativos
+  const chaveTrab = (t: TrabalhadorFolha) => t.cpf;
+  const comparavel = folhaBase.length > 0 && folhaAtual.length > 0;
+  const semFolha = (c: string) => va(`Sem folha importada em ${competenciaBr(c)}`, 'moeda');
   const mapBase = new Map(folhaBase.map((t) => [chaveTrab(t), t]));
   const mapAtual = new Map(folhaAtual.map((t) => [chaveTrab(t), t]));
   const todasChaves = [...new Set([...mapBase.keys(), ...mapAtual.keys()])];
@@ -1061,9 +1089,11 @@ export function comparativoCompetencias(cx: Contexto): Documento {
     const vBase = tb ? (num(tb.liquido) ?? 0) : 0;
     const vAtual = ta ? (num(ta.liquido) ?? 0) : 0;
     const delta = arred(vAtual - vBase);
-    const pct = pctVariacao(vBase, vAtual);
+    const pct = comparavel ? pctVariacao(vBase, vAtual) : null;
     let sit = 'Estável';
-    if (!tb && ta) {
+    if (!comparavel) {
+      sit = 'Sem comparação';
+    } else if (!tb && ta) {
       sit = 'Admitido / Novo na folha';
       admitidos++;
     } else if (tb && !ta) {
@@ -1081,9 +1111,9 @@ export function comparativoCompetencias(cx: Contexto): Documento {
         mat: refT.matricula ?? '',
         nome: refT.nome,
         cpf: mascararCpf(refT.cpfVal, cx.p.mascararCpf),
-        base: tb ? tb.liquido : vc(0, refComp('Sem folha na competência base'), 'moeda'),
-        atual: ta ? ta.liquido : vc(0, refComp('Sem folha na competência atual'), 'moeda'),
-        delta: vc(delta, refComp('Líquido atual − líquido base'), 'moeda'),
+        base: tb ? tb.liquido : folhaBase.length ? vc(0, refComp('Sem folha na competência base'), 'moeda') : semFolha(compBase),
+        atual: ta ? ta.liquido : folhaAtual.length ? vc(0, refComp('Sem folha na competência atual'), 'moeda') : semFolha(per),
+        delta: comparavel ? vc(delta, refComp('Líquido atual − líquido base'), 'moeda') : null,
         pct: pct !== null ? vc(pct, refComp('(Líquido atual − líquido base) ÷ |líquido base|'), 'percentual') : null,
         sit,
       }),
@@ -1091,15 +1121,15 @@ export function comparativoCompetencias(cx: Contexto): Documento {
   }
   linhasTrab.sort((a, b) => b.absVar - a.absVar);
   const deltaLiqTotal = arred(rAtual.liquidoCalc - rBase.liquidoCalc);
-  const pctLiqTotal = pctVariacao(rBase.liquidoCalc, rAtual.liquidoCalc);
+  const pctLiqTotal = comparavel ? pctVariacao(rBase.liquidoCalc, rAtual.liquidoCalc) : null;
   const outTrab = linhasTrab.map((x) => x.l);
   outTrab.push(
     linha(
       {
         nome: `Total (${todasChaves.length} trabalhador(es) · +${admitidos} novo(s) · −${desligados} ausente(s) · ${variacaoRelevante} com variação ≥ 10%)`,
-        base: vc(rBase.liquidoCalc, refComp('Σ líquido calculado base'), 'moeda'),
-        atual: vc(rAtual.liquidoCalc, refComp('Σ líquido calculado atual'), 'moeda'),
-        delta: vc(deltaLiqTotal, refComp('Total atual − total base'), 'moeda'),
+        base: folhaBase.length ? vc(rBase.liquidoCalc, refComp('Σ líquido calculado base'), 'moeda') : semFolha(compBase),
+        atual: folhaAtual.length ? vc(rAtual.liquidoCalc, refComp('Σ líquido calculado atual'), 'moeda') : semFolha(per),
+        delta: comparavel ? vc(deltaLiqTotal, refComp('Total atual − total base'), 'moeda') : null,
         pct: pctLiqTotal !== null ? vc(pctLiqTotal, refComp('Variação percentual do líquido total'), 'percentual') : null,
       },
       'total',
@@ -1152,9 +1182,10 @@ export function comparativoCompetencias(cx: Contexto): Documento {
     const vBase = somar(r.base);
     const vAtual = somar(r.atual);
     const delta = arred(vAtual - vBase);
-    const pct = pctVariacao(vBase, vAtual);
+    const pct = comparavel ? pctVariacao(vBase, vAtual) : null;
     let sit = 'Estável';
-    if (!r.base.length && r.atual.length) sit = 'Rubrica nova';
+    if (!comparavel) sit = 'Sem comparação';
+    else if (!r.base.length && r.atual.length) sit = 'Rubrica nova';
     else if (r.base.length && !r.atual.length) sit = 'Zerada / removida';
     else if (pct !== null && Math.abs(pct) >= 0.1) sit = delta > 0 ? 'Variação ≥ 10% (alta)' : 'Variação ≥ 10% (queda)';
     else if (delta !== 0) sit = 'Variação < 10%';
@@ -1164,9 +1195,9 @@ export function comparativoCompetencias(cx: Contexto): Documento {
         cod: r.cod,
         dsc: r.dsc,
         tipo: descricaoTipo(r.tp),
-        base: vc(vBase, refComp('Σ rubrica na competência base'), 'moeda'),
-        atual: vc(vAtual, refComp('Σ rubrica na competência atual'), 'moeda'),
-        delta: vc(delta, refComp('Rubrica atual − rubrica base'), 'moeda'),
+        base: folhaBase.length ? vc(vBase, refComp('Σ rubrica na competência base'), 'moeda') : semFolha(compBase),
+        atual: folhaAtual.length ? vc(vAtual, refComp('Σ rubrica na competência atual'), 'moeda') : semFolha(per),
+        delta: comparavel ? vc(delta, refComp('Rubrica atual − rubrica base'), 'moeda') : null,
         pct: pct !== null ? vc(pct, refComp('(Rubrica atual − rubrica base) ÷ |rubrica base|'), 'percentual') : null,
         sit,
       }),
