@@ -20,7 +20,7 @@ const GRUPOS = [
   {
     nome: 'eSocial',
     Icone: IconeNuvemDownload,
-    perguntas: ['O que significa o evento S-1298?', 'Qual é a ordem de envio dos eventos?', 'Qual o prazo para enviar uma rescisão?'],
+    perguntas: ['O que significa o evento S-1298?', 'Como reabrir uma folha fechada?', 'Qual o prazo para enviar uma rescisão?'],
   },
 ];
 
