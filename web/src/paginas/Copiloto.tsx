@@ -1,5 +1,5 @@
 import './Copiloto.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { RaioXEmpresa } from '../../../server/src/integracoes/copiloto-dp';
 import { api, qs } from '../api';
 import { SemEmpresa, Tabs } from '../componentes';
@@ -15,6 +15,7 @@ import { focarCampo, useConversa } from './copiloto/useConversa';
 type Aba = 'chat' | 'raio-x' | 'config';
 
 const normalizarAba = (raw?: string): Aba => (raw === 'config' || raw === 'raio-x' ? raw : 'chat');
+const CHAVE_PERGUNTA = 'folha.copiloto.pergunta';
 const PLANO_DE_ACAO = 'Recebi esta empresa agora: faça o Raio-X completo e monte um plano de ação';
 
 export function Copiloto({ abaInicial }: { abaInicial?: string }) {
@@ -56,6 +57,24 @@ function SessaoCopiloto({ abaInicial }: { abaInicial?: string }) {
     focarCampo();
   };
   useEffect(() => { if (!conversa.texto) setPlanoPronto(false); }, [conversa.texto]);
+
+  // Pergunta feita em outra tela (paleta de busca, atalhos): envia, ou deixa no campo se já houver resposta a caminho.
+  const receberPergunta = useRef(() => {});
+  receberPergunta.current = () => {
+    // Antes de saber o modo configurado, o envio poderia ir pelo caminho errado.
+    if (!empresa || configReq.carregando || conversa.abrindo) return;
+    const pergunta = sessionStorage.getItem(CHAVE_PERGUNTA);
+    if (!pergunta) return;
+    sessionStorage.removeItem(CHAVE_PERGUNTA);
+    if (conversa.respondendo) conversa.setTexto(pergunta);
+    else void conversa.enviar(pergunta);
+  };
+  useEffect(() => receberPergunta.current(), [empresa, configReq.carregando, conversa.abrindo]);
+  useEffect(() => {
+    const ouvir = () => receberPergunta.current();
+    window.addEventListener('folha:copiloto-pergunta', ouvir);
+    return () => window.removeEventListener('folha:copiloto-pergunta', ouvir);
+  }, []);
 
   return (
     <div className={`cop-pagina ${aba === 'chat' && empresa ? 'cop-pagina-chat' : ''}`}>
