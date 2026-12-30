@@ -26,11 +26,21 @@ export interface Entidades {
   /** AAAA-MM do vencimento, quando a pergunta é sobre o que vence em um mês. */
   vencimentoEm?: string;
   limite?: number;
+  /** "ganha mais de 5 mil". */
+  filtro?: { op: '>' | '<'; valor: number };
+  /** A pergunta quer a lista dos descontos, não o total. */
+  soDescontos?: boolean;
+  /** Nome de rubrica citado que não existe nesta empresa. */
+  termoRubrica?: string;
+  /** Comparação "com o mês anterior": o anterior é a base, não o mês analisado. */
+  contraAnterior?: boolean;
 }
 
 export interface Leitura {
   /** Texto normalizado, corrigido e com sinônimos unificados. */
   texto: string;
+  /** Texto com nomes, meses e códigos trocados por marcadores, para o classificador. */
+  modelo: string;
   entidades: Entidades;
 }
 
@@ -208,13 +218,33 @@ function acharRubrica(ctx: Contexto, texto: string): Rubrica | undefined {
   return achadas[0]?.r;
 }
 
+const RELATIVO = /\b(?:(?:o )?mes (?:anterior|passado)|o anterior|o passado)\b/g;
+const comparaComAnterior = (t: string) =>
+  /\bcompar|\bdiferenc|\bmudou\b|\bversus\b|\bvs\b|\bem relacao\b|\bvariacao\b|\b(aumentou|diminuiu|subiu|caiu|cresceu)\b/.test(t) && new RegExp(RELATIVO.source).test(t);
+
+function mascarar(texto: string, nomes: Set<string>, e: Entidades): string {
+  let t = texto
+    .split(' ')
+    .map((p) => (nomes.has(p) ? 'xpessoa' : p))
+    .join(' ')
+    .replace(/\bs[- ]?[1-8]\d{3}\b/g, 'xevento')
+    .replace(new RegExp(`\\b(${MESES.join('|')})\\b( de \\d{2,4}| ?/ ?\\d{2,4})?|\\b(${MESES_CURTOS.join('|')})/\\d{2,4}|\\b\\d{1,2}/\\d{2,4}\\b|\\b20\\d\\d-\\d\\d\\b`, 'g'), 'xmes')
+    .replace(/\b\d[\d.,]*\b/g, 'xnum')
+    .replace(/\bxpessoa( xpessoa)+\b/g, 'xpessoa')
+    .replace(/\btrabalhador xpessoa\b/g, 'xpessoa');
+  const rub = e.rubrica?.descricao ? normalizar(e.rubrica.descricao).replace(/ ?\d+%.*$/, '') : e.termoRubrica;
+  if (rub) t = t.replace(rub, 'xrubrica');
+  return t;
+}
+
 export function ler(ctx: Contexto, pergunta: string, compAnterior?: string): Leitura {
   const cru = normalizar(pergunta);
   const pessoa = acharTrabalhador(ctx, cru);
   // "não quero relatório, quero o líquido": o que foi recusado não conta
   const texto = canonizar(corrigir(cru, pessoa.usados)).replace(/\bnao (quero|preciso)( de| do| da| um| o| a)? \w+/g, '').trim();
   // nome de pessoa que também é mês não vira competência
-  const comps = acharCompetencias(ctx, [...pessoa.usados].filter((w) => MESES.includes(w)).reduce((t, w) => t.replace(w, ''), texto), compAnterior);
+  const semRelativo = comparaComAnterior(texto) ? texto.replace(RELATIVO, ' ') : texto;
+  const comps = acharCompetencias(ctx, [...pessoa.usados].filter((w) => MESES.includes(w)).reduce((t, w) => t.replace(w, ''), semRelativo), compAnterior);
 
   const e: Entidades = { competencias: [], faltantes: [], notas: [], intervalo: comps.intervalo, vencimentoEm: comps.vencimentoEm };
   for (const c of comps.citadas) {
@@ -242,5 +272,16 @@ export function ler(ctx: Contexto, pergunta: string, compAnterior?: string): Lei
         : /\bafastamento\b/.test(texto) ? 'afastados' : undefined;
   const n = texto.match(/\btop (\d{1,2})\b|\b(\d{1,2}) (maiores|menores)\b/);
   if (n) e.limite = Number(n[1] ?? n[2]);
-  return { texto, entidades: e };
+  const f = texto.match(/\b(mais|acima|superior|maior|menos|abaixo|inferior|menor)(?:es)? (?:de |que |a |do que )?(?:r\$ ?)?(\d[\d.]*(?:,\d\d)?)( mil\b| k\b)?/);
+  if (f) {
+    const valor = Number(f[2].replace(/\./g, '').replace(',', '.')) * (f[3] ? 1000 : 1);
+    if (valor >= 100) e.filtro = { op: /^(mais|acima|superior|maior)$/.test(f[1]) ? '>' : '<', valor };
+  }
+  e.soDescontos = /\bdescont/.test(texto) && /\b(quais|que|lista\w*|detalh\w*|cada)\b/.test(texto);
+  if (!e.rubrica) {
+    const t = texto.match(/\b(?:rubrica|verba) (?:de |do |da )?((?!de\b|do\b|da\b)[a-z]{4,}(?: (?:de )?[a-z]{4,})??)(?= esta| ta| e | certa| correta| errada| em | no | na |$)/)?.[1];
+    if (t && !/^(esta|certa|errada|correta|pesa|mais|folha|maior|tem|pagamento|desconto)/.test(t)) e.termoRubrica = t;
+  }
+  e.contraAnterior = comparaComAnterior(texto);
+  return { texto, modelo: mascarar(texto, pessoa.usados, e), entidades: e };
 }

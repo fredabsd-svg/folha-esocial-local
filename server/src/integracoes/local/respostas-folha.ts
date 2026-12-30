@@ -6,7 +6,7 @@ import { dtBr } from '../../dominio/folha.js';
 import { moduloAnaliseFolha } from '../analise-folha.js';
 import { compBr, indDe, type Contexto } from './contexto.js';
 import type { Interpretacao } from './intencoes.js';
-import { brl, centavos, chamarFerramenta, comSelo, frasesDe, nomeDe, somaCompleta, somaPresentes, valor, type Resposta } from './resposta.js';
+import { brl, centavos, chamarFerramenta, comSelo, nomeDe, pl, somaCompleta, somaPresentes, valor, type Resposta } from './resposta.js';
 
 export const rotaRelatorio = (ctx: Contexto, tipo: string, comp: string) => `#/relatorios/${tipo}/previa/${comp}/${ctx.empresa}`;
 
@@ -57,7 +57,7 @@ export function resumo(ctx: Contexto, it: Interpretacao, comp: string): Resposta
   return {
     ...base,
     conclusao: /\bpago\b|\bpaguei\b|\bpagou\b|\bpagamentos?\b/.test(it.texto)
-      ? `Em ${compBr(comp)}, o total pago (S-1210) é ${t.pago == null ? `[AUSENTE]: falta o S-1210 de ${t.semPagamento} trabalhador(es); o identificado até agora soma ${ou(t.pagoParcial)} [XML]` : `${brl(t.pago)} [XML]`}.`
+      ? `Em ${compBr(comp)}, o total pago (S-1210) é ${t.pago == null ? `[AUSENTE]: falta o S-1210 de ${pl(t.semPagamento, 'trabalhador', 'trabalhadores')}; o identificado até agora soma ${ou(t.pagoParcial)} [XML]` : `${brl(t.pago)} [XML]`}.`
       : `A folha de ${compBr(comp)} tem ${folha.length} trabalhadores e líquido calculado de ${comSelo(t.liquido, '[CALC]')}; ${fech === 'fechada' ? 'consta fechada' : fech === 'reaberta' ? 'está reaberta' : 'não tem fechamento S-1299 importado'}.`,
     linhas: [
       `Fechamento: ${textoFechamento[fech]}`,
@@ -86,14 +86,14 @@ export function naoFecha(ctx: Contexto, comp: string): Resposta {
 
   const semPgto = folha.flatMap((t) => t.dms.filter((d) => !d.pagamento).map((d) => `${nomeDe(t.nome.v, t.cpf)} (${d.ideDmDev})`));
   if (semPgto.length) {
-    passo(`${semPgto.length} demonstrativo(s) sem S-1210 importado: ${semPgto.slice(0, 4).join(', ')}. Confira se o pagamento foi informado; ele pode pertencer ao mês seguinte. Caminho: Pendências.`);
+    passo(`${pl(semPgto.length, 'demonstrativo', 'demonstrativos')} sem S-1210 importado: ${semPgto.slice(0, 4).join(', ')}. Confira se o pagamento foi informado; ele pode pertencer ao mês seguinte. Caminho: Pendências.`);
   }
   const div = folha.flatMap((t) => t.pendencias.filter((p) => p.categoria === 'divergencia').map((p) => `${nomeDe(t.nome.v, t.cpf)}: ${p.mensagem}`));
-  if (div.length) passo(`${div.length} divergência(s) de valor. ${div.slice(0, 3).join(' ')} Caminho: Pendências.`);
+  if (div.length) passo(`${pl(div.length, 'divergência', 'divergências')} de valor. ${div.slice(0, 3).join(' ')} Caminho: Pendências.`);
   const semVinculo = folha.filter((t) => t.pendencias.some((p) => p.categoria === 'evento_ausente' && /S-2200/.test(p.mensagem)));
-  if (semVinculo.length) passo(`${semVinculo.length} trabalhador(es) sem S-2200/S-2300 importado. Caminho: Completar cadastro.`);
+  if (semVinculo.length) passo(`${pl(semVinculo.length, 'trabalhador', 'trabalhadores')} sem S-2200/S-2300 importado. Caminho: Completar cadastro.`);
   const semRubrica = [...new Set(folha.flatMap((t) => t.dms.flatMap((d) => d.itens.filter((i) => !i.rub.encontrada).map((i) => i.codRubr))))];
-  if (semRubrica.length) passo(`Rubrica(s) sem S-1010: ${semRubrica.join(', ')}. Importe a tabela de rubricas. Caminho: Importações.`);
+  if (semRubrica.length) passo(`${semRubrica.length === 1 ? 'Rubrica' : 'Rubricas'} sem S-1010: ${semRubrica.join(', ')}. Importe a tabela de rubricas. Caminho: Importações.`);
   const g = ctx.guias(comp);
   const faltamTot = [
     !ctx.d.doPeriodo('S-5011', comp, indDe(comp)).length && 'S-5011',
@@ -107,9 +107,9 @@ export function naoFecha(ctx: Contexto, comp: string): Resposta {
   if (fech !== 'fechada') acoes.push({ rotulo: 'Importar arquivos', rota: '#/importacoes' });
   acoes.push({ rotulo: 'Ver pendências', rota: '#/pendencias' }, { rotulo: 'Ver espelho de guias', rota: '#/automacao/guias' });
   const conclusao = fech === 'fechada'
-    ? `A folha de ${compBr(comp)} consta fechada (S-1299) nos XMLs importados${passos.length ? `, mas há ${passos.length} ponto(s) a conferir` : ' e não encontrei pontos a conferir'}.`
+    ? `A folha de ${compBr(comp)} consta fechada (S-1299) nos XMLs importados${passos.length ? `, mas há ${pl(passos.length, 'ponto', 'pontos')} a conferir` : ' e não encontrei pontos a conferir'}.`
     : passos.length
-      ? `Na folha de ${compBr(comp)} encontrei ${passos.length} ponto(s), em ordem de prioridade.`
+      ? `Na folha de ${compBr(comp)} encontrei ${pl(passos.length, 'ponto', 'pontos')}${passos.length > 1 ? ', em ordem de prioridade' : ''}.`
       : `Não encontrei bloqueio nos arquivos importados de ${compBr(comp)}.`;
   return {
     conclusao,
@@ -134,7 +134,7 @@ export function pendencias(ctx: Contexto, comp: string): Resposta {
   ];
   const erros = lista.filter((p) => p.nivel === 'erro').length;
   return {
-    conclusao: linhas.length ? `${compBr(comp)} tem ${linhas.length} pendência(s), sendo ${erros} erro(s).` : `Não encontrei pendências em ${compBr(comp)} nos arquivos importados.`,
+    conclusao: linhas.length ? `${compBr(comp)} tem ${pl(linhas.length, 'pendência', 'pendências')}, sendo ${pl(erros, 'erro', 'erros')}.` : `Não encontrei pendências em ${compBr(comp)} nos arquivos importados.`,
     tabela: { colunas: ['Gravidade', 'Trabalhador', 'O que é', 'O que fazer'], linhas },
     fazer: linhas.length ? ['Comece pelos erros; os itens "info" não impedem a conferência dos demais.'] : undefined,
     acoes: [{ rotulo: 'Ver pendências', rota: '#/pendencias' }, { rotulo: 'Relatório de divergências', rota: rotaRelatorio(ctx, 'divergencias', comp) }],
@@ -143,24 +143,42 @@ export function pendencias(ctx: Contexto, comp: string): Resposta {
   };
 }
 
-export function pagamentos(ctx: Contexto, it: Interpretacao, comp: string): Resposta {
+export async function pagamentos(ctx: Contexto, it: Interpretacao, comp: string): Promise<Resposta> {
   const pessoa = it.entidades.trabalhador;
   const folha = ctx.folha(comp).filter((t) => !pessoa || t.cpf === pessoa.cpf);
   const dms = folha.flatMap((t) => t.dms.map((d) => ({ t, d })));
   const sem = dms.filter((x) => !x.d.pagamento);
   const dif = dms.filter((x) => x.d.conferenciaLiquido.status === 'divergente');
   const ordenados = [...sem, ...dif, ...dms.filter((x) => !sem.includes(x) && !dif.includes(x))];
-  return {
-    conclusao: !dms.length
-      ? `Não há demonstrativos em ${compBr(comp)} [AUSENTE].`
+  // quando a dúvida é o líquido contra o valor pago, a diferença vem primeiro
+  const sobreDiferenca = /\bbat|\bdifer|\bdiverg|a mais|a menos|errado|\bconfere/.test(it.texto);
+  const explicacoes: string[] = [];
+  for (const { t, d } of dif.slice(0, 5)) {
+    const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'detalhar_demonstrativo', { trabalhador: t.cpf, competencia: comp }, comp);
+    const confs = (tool?.dados as { conferencias?: Array<{ titulo: string; explicacao: string }> } | undefined)?.conferencias;
+    const texto = confs?.find((c) => c.titulo === d.conferenciaLiquido.titulo)?.explicacao;
+    explicacoes.push(`${nomeDe(t.nome.v, t.cpf)}: ${texto ?? `pago ${valor(d.pago)}, calculado ${valor(d.liquido)}`}`);
+  }
+  const qtdSem = `${sem.length} de ${pl(dms.length, 'demonstrativo', 'demonstrativos')} ${sem.length === 1 ? 'está' : 'estão'} sem S-1210 importado`;
+  const conclusao = !dms.length
+    ? `Não há demonstrativos em ${compBr(comp)} [AUSENTE].`
+    : sobreDiferenca
+      ? dif.length
+        ? `Em ${compBr(comp)}, o valor pago difere do líquido calculado em ${pl(dif.length, 'demonstrativo', 'demonstrativos')}: ${dif.map((x) => `${nomeDe(x.t.nome.v, x.t.cpf)} (${valor(x.d.conferenciaLiquido.diferenca)})`).join(', ')}.`
+        : `Em ${compBr(comp)}, não há valor pago diferente do líquido calculado${sem.length ? `, mas ${qtdSem}` : ''}.`
       : sem.length
-        ? `Em ${compBr(comp)}, ${sem.length} de ${dms.length} demonstrativo(s) estão sem S-1210 importado${dif.length ? ` e ${dif.length} com valor pago diferente do calculado` : ''}.`
-        : `Todos os ${dms.length} demonstrativo(s) de ${compBr(comp)} têm S-1210${dif.length ? `, mas ${dif.length} com valor diferente do calculado` : ''}.`,
+        ? `Em ${compBr(comp)}, ${qtdSem}${dif.length ? ` e ${dif.length} com valor pago diferente do calculado` : ''}.`
+        : `${dms.length === 1 ? 'O demonstrativo' : `Todos os ${dms.length} demonstrativos`} de ${compBr(comp)} ${dms.length === 1 ? 'tem' : 'têm'} S-1210${dif.length ? `, mas ${dif.length} com valor diferente do calculado` : ''}.`;
+  return {
+    conclusao,
+    linhas: explicacoes,
     tabela: {
       colunas: ['Trabalhador', 'Demonstrativo', 'Líquido calculado', 'Pago (S-1210)', 'Data'],
-      linhas: ordenados.map(({ t, d }) => [nomeDe(t.nome.v, t.cpf), d.ideDmDev, valor(d.liquido), valor(d.pago), d.pagamento ? dtBr(String(d.dtPgto.v)) : '[AUSENTE]']),
+      linhas: (sobreDiferenca && dif.length ? dif : ordenados).map(({ t, d }) => [nomeDe(t.nome.v, t.cpf), d.ideDmDev, valor(d.liquido), valor(d.pago), d.pagamento ? dtBr(String(d.dtPgto.v)) : '[AUSENTE]']),
     },
-    fazer: sem.length || dif.length ? ['Ausência de S-1210 aqui não prova falta de pagamento: confira o comprovante e importe o evento.'] : undefined,
+    fazer: dif.length
+      ? ['Compare o comprovante com o demonstrativo e retifique o S-1200 ou o S-1210 que estiver errado.']
+      : sem.length ? ['Ausência de S-1210 aqui não prova falta de pagamento: confira o comprovante e importe o evento.'] : undefined,
     acoes: [{ rotulo: 'Relação de líquidos', rota: rotaRelatorio(ctx, 'liquidos', comp) }, { rotulo: 'Ver pendências', rota: '#/pendencias' }],
     ferramentas: ['consultar_folha_competencia'],
     sugestoes: [`Qual o líquido total de ${compBr(comp)}?`, 'Quais são as divergências?'],
@@ -187,7 +205,7 @@ export function tributos(ctx: Contexto, it: Interpretacao, comp: string): Respos
   for (const tr of pedidos) {
     const s = total(tr);
     const rotulo = tr === 'fgts' ? 'FGTS (depósito por trabalhador)' : `${NOME_TRIBUTO[tr]} descontado nas rubricas`;
-    linhas.push(`${rotulo}: ${s.texto}${s.faltam && s.valor != null ? ` (${s.faltam} trabalhador(es) sem esse valor nos arquivos)` : ''}`);
+    linhas.push(`${rotulo}: ${s.texto}${s.faltam && s.valor != null ? ` (${pl(s.faltam, 'trabalhador', 'trabalhadores')} sem esse valor nos arquivos)` : ''}`);
     if (tr === 'inss') linhas.push(`S-5011 consolidado, para a DCTFWeb: ${ctx.d.doPeriodo('S-5011', comp, indDe(comp)).length ? `${brl(g.dctfweb.totalInssS5011)} [XML]` : '[AUSENTE]'}`);
     if (tr === 'fgts') linhas.push(`S-5013 consolidado, para o FGTS Digital: ${g.fgtsDigital.disponivel ? `${brl(g.fgtsDigital.totalS5013)} [XML]` : '[AUSENTE]'}`);
     if (tr === 'irrf') linhas.push(`S-5012 consolidado, para a DCTFWeb: ${comp.length === 7 && ctx.d.doPeriodo('S-5012', comp).length ? `${brl(g.dctfweb.totalIrrfS5012)} [XML]` : '[AUSENTE]'}`);
@@ -212,10 +230,12 @@ export function tributos(ctx: Contexto, it: Interpretacao, comp: string): Respos
 export async function comparacao(ctx: Contexto, it: Interpretacao): Promise<Resposta> {
   const mensais = ctx.competencias.filter((c) => c.length === 7);
   let pedidas = it.entidades.competencias.filter((c) => c.length === 7);
+  // "mês anterior" numa comparação é a base: o mês analisado é o citado ou o selecionado
+  if (it.entidades.contraAnterior && pedidas.length > 1) pedidas = [pedidas.at(-1)!];
   if (pedidas.length === 0) pedidas = [ctx.ativa && mensais.includes(ctx.ativa) ? ctx.ativa : mensais[0]].filter(Boolean);
   if (pedidas.length === 1) {
     const i = mensais.indexOf(pedidas[0]);
-    const outra = mensais[i + 1] ?? mensais[i - 1];
+    const outra = it.entidades.contraAnterior ? mensais[i + 1] : (mensais[i + 1] ?? mensais[i - 1]);
     if (outra) pedidas = [outra, pedidas[0]];
   }
   if (pedidas.length < 2) {
@@ -238,8 +258,9 @@ export async function comparacao(ctx: Contexto, it: Interpretacao): Promise<Resp
       porRubrica.set(i.codRubr, r);
     }
   }
-  const causas = [...porRubrica.values()].filter((r) => r.a !== r.b).sort((x, y) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a)).slice(0, 5)
-    .map((r) => `${r.nome}: ${sinal((r.b - r.a) / 100)} (de ${brl(r.a / 100)} para ${brl(r.b / 100)}) [CALC]`);
+  const lado = (v: number) => (v ? brl(v / 100) : 'não houve');
+  const causas = [...porRubrica.values()].filter((r) => r.a !== r.b).sort((x, y) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a)).slice(0, 6)
+    .map((r) => [r.nome, lado(r.a), lado(r.b), sinal((r.b - r.a) / 100)]);
 
   const cpfs = [...new Set([...fa, ...fb].map((t) => t.cpf))];
   const eventos: string[] = [];
@@ -266,15 +287,15 @@ export async function comparacao(ctx: Contexto, it: Interpretacao): Promise<Resp
   const quem = pessoa ? ` de ${nomeDe(pessoa.nome, pessoa.cpf)}` : '';
   return {
     conclusao: dl == null
-      ? `Não dá para fechar a diferença do líquido${quem} entre ${compBr(base)} e ${compBr(atual)}: há valores ausentes.`
+      ? `Comparei ${compBr(base)} com ${compBr(atual)}, mas não dá para fechar a diferença do líquido${quem}: há valores ausentes.`
       : `O líquido${quem} ${dl === 0 ? 'não mudou' : dl > 0 ? `subiu ${brl(dl)}` : `caiu ${brl(-dl)}`} de ${compBr(base)} (${brl(ta.liquido)}) para ${compBr(atual)} (${brl(tb.liquido)}) [CALC].`,
     linhas: [
       `Proventos: ${ou(ta.proventos)} para ${ou(tb.proventos)} (${sinal(delta(ta.proventos, tb.proventos))}) [CALC]`,
       `Descontos: ${ou(ta.descontos)} para ${ou(tb.descontos)} (${sinal(delta(ta.descontos, tb.descontos))}) [CALC]`,
-      ...(causas.length ? ['O que mudou, por rubrica:', ...causas] : []),
       ...[...new Set(eventos)].slice(0, 6),
     ],
-    tabela: pessoa ? undefined : { colunas: ['Trabalhador', `Líquido ${compBr(base)}`, `Líquido ${compBr(atual)}`, 'Diferença'], linhas: linhas.map((x) => x.l) },
+    tabelas: causas.length ? [{ titulo: 'O que mudou, por rubrica [CALC]', colunas: ['Rubrica', compBr(base), compBr(atual), 'Diferença'], linhas: causas }] : undefined,
+    tabela: pessoa ? undefined : { titulo: 'Por trabalhador', colunas: ['Trabalhador', `Líquido ${compBr(base)}`, `Líquido ${compBr(atual)}`, 'Diferença'], linhas: linhas.map((x) => x.l) },
     acoes: [{ rotulo: 'Abrir comparativo', rota: '#/relatorios/comparativo' }, ...(tool?.acoes ?? [])],
     ferramentas: ['consultar_folha_competencia'],
     sugestoes: [`Quem foi admitido ou desligado em ${compBr(atual)}?`, `Quem ganha mais em ${compBr(atual)}?`, 'Tem alguma anomalia?'],
@@ -304,43 +325,126 @@ export function decimoTerceiro(ctx: Contexto, it: Interpretacao): Resposta {
   };
 }
 
-export async function anomalias(ctx: Contexto, comp: string): Promise<Resposta> {
-  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'detectar_anomalias_folha', { competencia: comp }, comp);
-  let achados = frasesDe(tool?.dados);
-  if (!achados.length) {
-    const folha = ctx.folha(comp);
-    const mensais = ctx.competencias.filter((c) => c.length === 7);
-    const antes = mensais[mensais.indexOf(comp) + 1];
-    const anterior = antes ? ctx.folha(antes) : [];
-    for (const t of folha) {
-      const nome = nomeDe(t.nome.v, t.cpf);
-      for (const p of t.pendencias.filter((x) => x.categoria === 'divergencia')) achados.push(`${nome}: ${p.mensagem}`);
-      const liq = num(t.liquido);
-      if (liq != null && liq <= 0) achados.push(`${nome}: líquido zerado ou negativo (${brl(liq)}) [CALC].`);
-      const prev = anterior.find((x) => x.cpf === t.cpf);
-      const pl = prev ? num(prev.liquido) : null;
-      if (liq != null && pl != null && pl > 0 && Math.abs(liq - pl) / pl >= 0.3) {
-        achados.push(`${nome}: líquido variou de ${brl(pl)} em ${compBr(antes)} para ${brl(liq)} [CALC]${t.dms.some((d) => d.origem !== 'S-1200') ? ' (há rescisão no mês)' : ''}.`);
-      }
-      for (const d of t.dms.filter((x) => !x.pagamento)) achados.push(`${nome}: demonstrativo ${d.ideDmDev} sem S-1210.`);
-      const semRub = rubricasSemTabela(t);
-      if (semRub.length) achados.push(`${nome}: rubrica sem S-1010 (${semRub.join(', ')}).`);
-    }
-    for (const t of anterior) {
-      if (!folha.some((x) => x.cpf === t.cpf) && !ctx.d.doTrabalhador('S-2299', t.cpf).length && !ctx.d.doTrabalhador('S-2399', t.cpf).length) {
-        achados.push(`${nomeDe(t.nome.v, t.cpf)}: estava na folha de ${compBr(antes)}, não está nesta e não há desligamento importado.`);
-      }
-    }
+interface Achado {
+  tipo: string;
+  gravidade: 'alta' | 'media' | 'baixa';
+  titulo: string;
+  trabalhador?: { nome: string | null; cpf: string };
+  valores: Record<string, { valor: number | null }>;
+  oQueFazer: string;
+  detalhe?: { explicacao?: string; contexto?: string[]; descricaoRubrica?: string | null };
+}
+
+const minuscula = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
+/** Junta achados do mesmo tipo e diz a causa quando o sistema a conhece. */
+function agrupar(achados: Achado[], comp: string): string[] {
+  const grupos = new Map<string, Achado[]>();
+  for (const a of achados) {
+    const chave = a.tipo === 'variacao' || a.tipo === 'pagamento_diferente_liquido' ? `${a.tipo}:${a.trabalhador?.cpf}` : a.tipo;
+    grupos.set(chave, [...(grupos.get(chave) ?? []), a]);
   }
-  return {
-    conclusao: achados.length ? `Encontrei ${achados.length} ponto(s) fora do esperado em ${compBr(comp)}.` : `Não encontrei anomalias em ${compBr(comp)} com os arquivos importados.`,
-    linhas: achados.slice(0, 10).concat(achados.length > 10 ? [`Ficaram de fora ${achados.length - 10} ponto(s).`] : []),
-    fazer: achados.length ? ['Confira cada ponto no XML de origem; variação grande nem sempre é erro.'] : undefined,
+  const quem = (a: Achado) => (a.trabalhador ? nomeDe(a.trabalhador.nome, a.trabalhador.cpf) : '');
+  return [...grupos.values()].map((g) => {
+    const [a] = g;
+    if (a.tipo === 'rubrica_nova' || a.tipo === 'rubrica_sumiu') {
+      const nomes = g.map((x) => x.detalhe?.descricaoRubrica ?? x.titulo.split(': ').pop()!).join(', ');
+      const verbo = a.tipo === 'rubrica_nova' ? (g.length === 1 ? 'Rubrica que entrou' : 'Rubricas que entraram') : (g.length === 1 ? 'Rubrica que saiu' : 'Rubricas que saíram');
+      return `${verbo} em ${compBr(comp)}: ${nomes}.`;
+    }
+    if (a.tipo === 'variacao') {
+      const causa = a.detalhe?.contexto?.length ? `, porque houve ${a.detalhe.contexto.join(' e ')}` : '. A causa não está nos eventos importados';
+      return `${quem(a)}: ${minuscula(a.titulo)}${causa}.`;
+    }
+    if (g.length > 1) return `${a.titulo.replace(/ (FOL|RESC|FER)\w+/, '')}: ${g.length} casos (${g.map(quem).filter(Boolean).join(', ')}).`;
+    return `${quem(a) ? `${quem(a)}: ` : ''}${a.detalhe?.explicacao ?? `${a.titulo}.`}`;
+  });
+}
+
+export async function anomalias(ctx: Contexto, comp: string): Promise<Resposta> {
+  const tool = await chamarFerramenta(ctx, moduloAnaliseFolha, 'detectar_anomalias_folha', { competencia: comp, limite: 100 }, comp);
+  const dados = tool?.dados as { analisado?: boolean; motivo?: string; achados?: Achado[]; competenciaDeComparacao?: string } | undefined;
+  const comuns = {
     acoes: [{ rotulo: 'Ver pendências', rota: '#/pendencias' }, ...(tool?.acoes ?? [])],
-    ferramentas: [tool ? 'detectar_anomalias_folha' : 'consultar_folha_competencia'],
-    sugestoes: ['Quais são as pendências?', 'Compare com o mês anterior'],
+    ferramentas: ['detectar_anomalias_folha'],
+    sugestoes: ['Quais são as pendências?', 'O que mudou em relação ao mês anterior?'],
+  };
+  if (!dados?.achados) {
+    return { ...comuns, conclusao: dados?.motivo ?? `Não consegui analisar ${compBr(comp)}. Confira as pendências na tela.` };
+  }
+  const graves = dados.achados.filter((a) => a.gravidade !== 'baixa').length;
+  const itens = agrupar(dados.achados, comp);
+  return {
+    ...comuns,
+    conclusao: itens.length
+      ? `Encontrei ${pl(itens.length, 'ponto', 'pontos')} para conferir em ${compBr(comp)}${graves ? `, ${pl(graves, 'deles importante', 'deles importantes')}` : ''}.`
+      : `Não encontrei anomalias em ${compBr(comp)} com os arquivos importados.`,
+    linhas: itens.slice(0, 10).concat(itens.length > 10 ? [`Há mais ${pl(itens.length - 10, 'ponto', 'pontos')}.`] : []),
+    fazer: itens.length ? ['Comece pelos primeiros da lista, que são os mais graves; variação grande nem sempre é erro.'] : undefined,
+  };
+}
+
+function totalizadoresAusentes(ctx: Contexto, comp: string): string[] {
+  const tipos = comp.length === 7 ? ['S-5001', 'S-5002', 'S-5003', 'S-5011', 'S-5012', 'S-5013'] : ['S-5001', 'S-5011'];
+  // o S-5002 segue o pagamento, então o do mês seguinte também serve
+  return tipos.filter((t) => !ctx.d.doPeriodo(t, comp, t === 'S-5001' || t === 'S-5011' ? indDe(comp) : undefined).length);
+}
+
+export function confianca(ctx: Contexto, comp: string): Resposta {
+  const folha = ctx.folha(comp);
+  const conf = folha.flatMap((t) => t.conferencias.map((c) => ({ t, c })));
+  const de = (...s: string[]) => conf.filter((x) => s.includes(x.c.status));
+  const ok = de('ok', 'arredondamento').length;
+  const div = de('divergente');
+  const nao = de('incompleto', 'sem_referencia').length;
+  const ausentes = totalizadoresAusentes(ctx, comp);
+  const semPgto = folha.flatMap((t) => t.dms).filter((d) => !d.pagamento).length;
+  const fech = ctx.fechamento(comp);
+  return {
+    conclusao: !folha.length
+      ? `Não há folha de ${compBr(comp)} para conferir [AUSENTE].`
+      : !div.length && !nao && !ausentes.length && !semPgto && fech === 'fechada'
+        ? `Sim, no que o sistema confere: as ${ok} conferências de ${compBr(comp)} bateram.`
+        : `Em parte. Em ${compBr(comp)}, ${pl(ok, 'conferência confere', 'conferências conferem')}, ${pl(div.length, 'diverge', 'divergem')} e ${pl(nao, 'não pôde ser feita', 'não puderam ser feitas')}.`,
+    linhas: [
+      `Conferido: ${pl(ok, 'conferência', 'conferências')} entre os XMLs e o recálculo do sistema`,
+      ...(div.length ? div.slice(0, 5).map((x) => `Divergente: ${nomeDe(x.t.nome.v, x.t.cpf)}, ${minuscula(x.c.titulo)} (diferença ${valor(x.c.diferenca)})`) : ['Divergente: nada']),
+      `Ausente: ${[
+        ausentes.length && `totalizadores ${ausentes.join(', ')}`,
+        semPgto && `pagamento (S-1210) de ${pl(semPgto, 'demonstrativo', 'demonstrativos')}`,
+        fech !== 'fechada' && (fech === 'reaberta' ? 'novo fechamento (S-1299) após a reabertura' : 'fechamento S-1299'),
+      ].filter(Boolean).join('; ') || 'nada'}`,
+    ],
+    fazer: ['A conferência cobre o que está nos arquivos importados; o valor a recolher é o do portal oficial.'],
+    acoes: [{ rotulo: 'Ver pendências', rota: '#/pendencias' }, { rotulo: 'Obter XMLs', rota: '#/obter' }],
+    ferramentas: ['listar_pendencias_divergencias'],
+    sugestoes: ['Quais são as divergências?', 'Quais eventos faltam importar?', 'A prova real bate?'],
+  };
+}
+
+export function faltamImportar(ctx: Contexto, comp: string): Resposta {
+  const folha = ctx.folha(comp);
+  const linhas: string[][] = [];
+  if (ctx.fechamento(comp) !== 'fechada') linhas.push(['S-1299', ctx.fechamento(comp) === 'reaberta' ? 'Novo fechamento depois da reabertura' : 'Fechamento da folha']);
+  for (const t of totalizadoresAusentes(ctx, comp)) linhas.push([t, 'Totalizador devolvido pelo eSocial']);
+  const semPgto = folha.flatMap((t) => t.dms.filter((d) => !d.pagamento).map(() => nomeDe(t.nome.v, t.cpf)));
+  if (semPgto.length) linhas.push(['S-1210', `Pagamento de ${[...new Set(semPgto)].join(', ')}`]);
+  const semVinculo = folha.filter((t) => t.pendencias.some((p) => p.categoria === 'evento_ausente' && /S-2200/.test(p.mensagem)));
+  if (semVinculo.length) linhas.push(['S-2200/S-2300', `Admissão de ${semVinculo.map((t) => nomeDe(t.nome.v, t.cpf)).join(', ')}`]);
+  const semRubrica = [...new Set(folha.flatMap(rubricasSemTabela))];
+  if (semRubrica.length) linhas.push(['S-1010', `Cadastro das rubricas ${semRubrica.join(', ')}`]);
+  return {
+    conclusao: !folha.length
+      ? `Não há nenhuma folha de ${compBr(comp)} importada [AUSENTE].`
+      : linhas.length
+        ? `Para ${compBr(comp)} ${linhas.length === 1 ? 'falta 1 item' : `faltam ${linhas.length} itens`} nos arquivos importados.`
+        : `Não identifiquei evento faltando em ${compBr(comp)}.`,
+    tabela: { titulo: linhas.length ? 'O que falta importar' : undefined, colunas: ['Evento', 'O que é'], linhas },
+    fazer: linhas.length ? ['Baixe os arquivos no eSocial e importe. Se a folha ainda não foi fechada, os totalizadores consolidados só existem depois do fechamento.'] : undefined,
+    acoes: [{ rotulo: 'Obter XMLs', rota: '#/obter' }, { rotulo: 'Relatório de eventos ausentes', rota: rotaRelatorio(ctx, 'eventos_ausentes', comp) }, { rotulo: 'Importar arquivos', rota: '#/importacoes' }],
+    ferramentas: ['gerar_previa_relatorio'],
+    sugestoes: [`Por que a folha de ${compBr(comp)} não fecha?`, 'Posso confiar nesses números?'],
   };
 }
 
 const rubricasSemTabela = (t: TrabalhadorFolha) => [...new Set(t.dms.flatMap((d) => d.itens.filter((i) => !i.rub.encontrada).map((i) => i.codRubr)))];
-
