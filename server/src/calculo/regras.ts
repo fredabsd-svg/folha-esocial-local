@@ -91,8 +91,10 @@ export function totalPorTipo(
   const sel = itens.filter((i) => (tipo === '3' ? i.tpRubr === '3' || i.tpRubr === '4' : i.tpRubr === tipo));
   const semTipo = itens.filter((i) => !i.tpRubr || !['1', '2', '3', '4'].includes(i.tpRubr) || !Number.isFinite(i.valor)).length;
   const nome = tipo === '1' ? 'proventos' : tipo === '2' ? 'descontos' : 'informativas';
+  // sem nenhuma parcela conhecida não há total: 0,00 pareceria um valor apurado
+  const semParcela = semTipo > 0 && !sel.some((i) => Number.isFinite(i.valor));
   return {
-    valor: somar(sel.map((i) => i.valor)),
+    valor: semParcela ? null : somar(sel.map((i) => i.valor)),
     ref: {
       regra: REGRA_TOTAIS.id,
       versao: REGRA_TOTAIS.versao,
@@ -148,7 +150,7 @@ export function basePorIncidencia(
     n++;
   }
   return {
-    valor: total / 100,
+    valor: semInfo && !n ? null : total / 100,
     ref: {
       regra,
       versao: '1',

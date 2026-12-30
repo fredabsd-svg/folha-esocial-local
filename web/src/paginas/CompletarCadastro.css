@@ -1,0 +1,16 @@
+.cc-nowrap {white-space:nowrap}
+#completar-cadastro input.cc-nome {width:220px}
+#completar-cadastro input.cc-cargo {width:170px}
+#completar-cadastro input.cc-cbo {width:90px}
+#completar-cadastro input.cc-salario {width:120px}
+#completar-cadastro input.cc-data_admissao {width:150px}
+#completar-cadastro input.cc-dependentes_irrf {width:80px}
+#completar-cadastro input.cc-descricao {width:min(320px,60vw);min-width:200px}
+.cc-rubricas {max-height:380px}
+.cc-gravar {align-items:flex-end}
+.cc-gravar .cc-origem {flex:1 1 280px}
+.cc-origem input {width:100%}
+
+@media screen and (max-width:650px) {
+  #completar-cadastro input, .cc-gravar .botao {min-height:40px}
+}

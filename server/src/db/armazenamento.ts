@@ -303,6 +303,10 @@ const MIGRACOES: string[] = [
   );
   CREATE INDEX ix_conversas_dp ON conversas_dp(empresa, competencia, atualizada DESC);
   `,
+  // 6: sem este índice, excluir uma importação varre todas as ocorrências para cada arquivo
+  `
+  CREATE INDEX IF NOT EXISTS idx_ocorrencias_arquivo ON ocorrencias(arquivo_xml_id);
+  `,
 ];
 
 export class Armazenamento {
@@ -416,6 +420,15 @@ export class Armazenamento {
 
   async salvarRelatorio(id: number, dados: Buffer) {
     await fs.writeFile(this.caminhoRelatorio(id), cifrar(this.chaveRelatorios, dados), { mode: 0o600 });
+  }
+
+  /** Restauração: grava ao lado e só troca depois que o banco foi substituído. */
+  async prepararRelatorio(id: number, dados: Buffer) {
+    await fs.writeFile(`${this.caminhoRelatorio(id)}.novo`, cifrar(this.chaveRelatorios, dados), { mode: 0o600 });
+  }
+
+  async confirmarRelatorio(id: number) {
+    await fs.rename(`${this.caminhoRelatorio(id)}.novo`, this.caminhoRelatorio(id));
   }
 
   async lerRelatorio(id: number): Promise<Buffer> {

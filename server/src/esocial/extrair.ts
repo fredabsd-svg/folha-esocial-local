@@ -173,6 +173,14 @@ function camposEspecificos(tag: string, evt: XNode, e: Partial<EventoExtraido>) 
       e.chaveNatural = `${emp}|S-1200|${e.cpf}|${e.indApuracao}|${e.perApur}`;
       break;
     }
+    case 'evtRmnRPPS':
+      e.cpf = t('ideTrabalhador/cpfTrab');
+      e.chaveNatural = `${emp}|S-1202|${e.cpf}|${e.indApuracao}|${e.perApur}`;
+      break;
+    case 'evtBenPrRP':
+      e.cpf = t('ideBenef/cpfBenef');
+      e.chaveNatural = `${emp}|S-1207|${e.cpf}|${e.indApuracao}|${e.perApur}`;
+      break;
     case 'evtPgtos':
       e.cpf = t('ideBenef/cpfBenef');
       e.chaveNatural = `${emp}|S-1210|${e.cpf}|${e.perApur}`;
@@ -248,7 +256,8 @@ function camposEspecificos(tag: string, evt: XNode, e: Partial<EventoExtraido>) 
       e.cpf = t('ideTrabSemVinculo/cpfTrab');
       e.matricula = t('ideTrabSemVinculo/matricula');
       e.dataRef = t('infoTSVTermino/dtTerm');
-      e.chaveNatural = `${emp}|S-2399|${e.cpf}|${e.matricula ?? ''}|${t('ideTrabSemVinculo/codCateg') ?? ''}`;
+      // sem matrícula, dois contratos da mesma categoria só se distinguem pela data do término
+      e.chaveNatural = `${emp}|S-2399|${e.cpf}|${e.matricula ?? `${t('ideTrabSemVinculo/codCateg') ?? ''}|${e.dataRef}`}`;
       break;
     case 'evtExclusao':
       e.nrReciboRetificado = t('infoExclusao/nrRecEvt');

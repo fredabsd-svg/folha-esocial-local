@@ -264,6 +264,10 @@ export class WatcherRealtime {
   private monitorando: string[] = [];
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private emProcessamento = new Set<string>();
+  /** Arquivos que mudaram enquanto eram processados. */
+  private repetir = new Set<string>();
+  private adiamentos = new Map<string, number>();
+  private inicializacao: Promise<void> = Promise.resolve();
   private csvProcessadosSha = new Set<string>();
   private arquivosProcessados = 0;
   private arquivosDescartadosPrivacidade = 0;
@@ -280,7 +284,14 @@ export class WatcherRealtime {
     this.estabilidadeMs = opcoes.estabilidadeMs ?? 1500;
   }
 
-  async iniciar(): Promise<void> {
+  /** Chamadas simultâneas esperam a anterior, senão sobrariam observadores abertos. */
+  iniciar(): Promise<void> {
+    const proxima = this.inicializacao.then(() => this.abrirPastas());
+    this.inicializacao = proxima.catch(() => undefined);
+    return proxima;
+  }
+
+  private async abrirPastas(): Promise<void> {
     this.parar();
     this.erro = undefined;
     const cfgW = obterConfigWatcher(this.arm);
@@ -339,6 +350,8 @@ export class WatcherRealtime {
   parar(): void {
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    this.repetir.clear();
+    this.adiamentos.clear();
     for (const w of this.watchers) {
       try {
         w.close();
@@ -420,17 +433,11 @@ export class WatcherRealtime {
       }
     }
 
-    // Última tentativa de leitura após estabilizar
-    try {
-      const st = await fs.lstat(caminhoCompleto);
-      if (!st.isFile() || st.isSymbolicLink() || st.size === 0 || st.size > this.cfg.maxUploadBytes) return null;
-      const realArq = await fs.realpath(caminhoCompleto);
-      const realDir = await fs.realpath(dir);
-      if (!dentroDe(realArq, realDir)) return null;
-      return await fs.readFile(realArq);
-    } catch {
-      return null;
-    }
+    // Ainda está sendo gravado ou bloqueado: ler agora traria um arquivo cortado. Tenta depois.
+    const vezes = (this.adiamentos.get(caminhoCompleto) ?? 0) + 1;
+    this.adiamentos.set(caminhoCompleto, vezes);
+    if (this.ativoEmExecucao && vezes <= 20) this.agendarArquivo(dir, path.basename(caminhoCompleto));
+    return null;
   }
 
   /**
@@ -485,12 +492,16 @@ export class WatcherRealtime {
 
   private async processarArquivo(dir: string, nome: string, caminhoCompleto: string): Promise<void> {
     const chave = normalizarParaComparacao(caminhoCompleto);
-    if (this.emProcessamento.has(chave)) return;
+    if (this.emProcessamento.has(chave)) {
+      this.repetir.add(chave);
+      return;
+    }
     this.emProcessamento.add(chave);
 
     try {
       const dados = await this.lerComEstabilidade(dir, caminhoCompleto);
       if (!dados) return;
+      this.adiamentos.delete(caminhoCompleto);
 
       const classificacao = await this.classificarWhitelistPrivacidade(nome, dados);
       if (!classificacao) {
@@ -575,6 +586,7 @@ export class WatcherRealtime {
       log.aviso('Falha ao processar arquivo no watcher em tempo real', { erro: (err as Error).message });
     } finally {
       this.emProcessamento.delete(chave);
+      if (this.repetir.delete(chave)) await this.processarArquivo(dir, nome, caminhoCompleto);
     }
   }
 }

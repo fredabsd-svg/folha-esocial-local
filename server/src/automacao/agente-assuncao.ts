@@ -4,13 +4,14 @@
  * Persiste o estado completo na tabela `workflow_execucoes` e transmite
  * progresso em tempo real via SSE (`workflow_progresso`):
  *   1. Ingestão & Descoberta de CPFs (XML/ZIP + extrator universal PDF/CSV/XLSX/TXT + manuais)
- *   2. Sincronização Cirúrgica A1 (com QuotaGuard — respeitando janela dias 1–7 e cota diária)
+ *   2. Sincronização com certificado A1 (opcional; respeita a janela dos dias 1–7 e a cota diária)
  *   3. Auditoria Determinística (Raio-X, S-1010, Prova Real e Espelho de Guias)
  *   4. Kit ZIP da Última Competência (resumo, líquidos, divergências, eventos ausentes em PDF)
  *   5. Dossiê & Mensagem Pronta de Cobrança (WhatsApp/E-mail + resumo IA opcional com LGPD)
  *   6. Baseline do Radar Proativo (snapshot inicial e detecção de alertas)
  */
 import { createHash } from 'node:crypto';
+import { fmtMoeda } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento, DB } from '../db/armazenamento.js';
 import { Dados } from '../dominio/dados.js';
@@ -18,7 +19,7 @@ import { calcularEspelhoGuias, type EspelhoGuias } from '../dominio/guias.js';
 import { importarArquivo } from '../importacao/importador.js';
 import { lerCertificadoCofre, lerIaCofre } from '../integracoes/cofre.js';
 import { auditarRubricasS1010, construirRaioXEmpresa, mascararPii } from '../integracoes/copiloto-dp.js';
-import { sincronizarEmpresaEsocial } from '../integracoes/esocial-ws.js';
+import { obterStatusCotaEsocial, sincronizarEmpresaEsocial, verificarJanelaFechamentoEsocial } from '../integracoes/esocial-ws.js';
 import { executarChatComFerramentas } from '../integracoes/ia-provedores.js';
 import { pendenciasCadastro } from '../servicos/consultas.js';
 import { exportarPacoteCompetencia } from '../servicos/relatorios.js';
@@ -26,13 +27,13 @@ import { LIMITES_XML_PADRAO } from '../xml/arvore.js';
 import { ehZip, LIMITES_ZIP_PADRAO } from '../xml/zip.js';
 import { extrairCpfsEmLote } from './extrator-cpfs.js';
 import { calcularProvaReal, type ResultadoProvaReal } from './prova-real.js';
-import { executarRadarDiff } from './radar-diff.js';
+import { executarRadarDiff, textoIaFielAosDados } from './radar-diff.js';
 import { emitirSse } from './watcher-realtime.js';
 
 export interface EtapaWorkflow {
   id: string;
   titulo: string;
-  status: 'pendente' | 'em_andamento' | 'concluida' | 'aviso' | 'erro';
+  status: 'pendente' | 'em_andamento' | 'concluida' | 'aviso' | 'erro' | 'pulada';
   detalhe: string;
 }
 
@@ -61,20 +62,14 @@ export interface ExecucaoWorkflow {
   concluido_em: string | null;
 }
 
-const LIMITE_COTA_DIARIA_WS = 1800;
+/** Execuções em curso neste processo, por empresa. */
+const emCurso = new Map<string, number>();
 
 function tabelaExiste(db: DB, nome: string): boolean {
   const row = db
     .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?`)
     .get(nome) as { ok?: number } | undefined;
   return Boolean(row?.ok);
-}
-
-function dataBrasiliaAtual(): { dataBrt: string; diaDoMes: number } {
-  const brt = new Date(Date.now() - 3 * 3_600_000);
-  const dataBrt = brt.toISOString().slice(0, 10);
-  const diaDoMes = brt.getUTCDate();
-  return { dataBrt, diaDoMes };
 }
 
 function normalizarEmpChave(empresa: string, documento?: string): { empChave: string; tpInsc: '1' | '2'; nrInsc: string } {
@@ -125,27 +120,6 @@ function pareceXmlOuZip(nome: string, dados: Buffer): boolean {
   return inicio.startsWith('<?xml') || inicio.startsWith('<eSocial');
 }
 
-function consultarCotaDiariaWs(arm: Armazenamento, empChave: string, dataBrt: string): number {
-  if (!tabelaExiste(arm.db, 'ws_cota_diaria')) return 0;
-  const row = arm.db
-    .prepare(`SELECT usadas FROM ws_cota_diaria WHERE emp_chave = ? AND data_brt = ?`)
-    .get(empChave, dataBrt) as { usadas: number } | undefined;
-  return row?.usadas ?? 0;
-}
-
-function registrarUsoCotaWs(arm: Armazenamento, empChave: string, dataBrt: string, incremento: number): void {
-  if (!tabelaExiste(arm.db, 'ws_cota_diaria') || incremento <= 0) return;
-  arm.db
-    .prepare(
-      `INSERT INTO ws_cota_diaria (emp_chave, data_brt, usadas, atualizado_em)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(emp_chave, data_brt) DO UPDATE SET
-         usadas = ws_cota_diaria.usadas + excluded.usadas,
-         atualizado_em = excluded.atualizado_em`,
-    )
-    .run(empChave, dataBrt, incremento, new Date().toISOString());
-}
-
 function extrairLacunaProvaReal(provaReal: unknown): {
   temLacuna: boolean;
   resumoLacuna: string | null;
@@ -193,6 +167,7 @@ function montarMensagemCobranca(params: {
   cpfsDescobertos: number;
 }): string {
   const { empChave, razaoSocial, ultimaCompetencia, raioX, espelho, provaReal, pendCad, cpfsDescobertos } = params;
+  const divergeCalculo = (provaReal as { status?: string } | undefined)?.status === 'divergencia_calculo';
   const nomeEmp = razaoSocial || empChave;
   const itens: string[] = [];
 
@@ -236,7 +211,12 @@ function montarMensagemCobranca(params: {
   }
 
   const lacuna = extrairLacunaProvaReal(provaReal);
-  if (lacuna.temLacuna) {
+  if (lacuna.temLacuna && divergeCalculo) {
+    // Soma individual maior que o total: faltam exclusões ou retificações, não CPFs.
+    itens.push(
+      `• Enviar os XMLs de exclusão (S-3000), retificações e o último fechamento da competência ${ultimaCompetencia ?? 'mais recente'}: os totais da empresa não batem com a soma dos trabalhadores.`,
+    );
+  } else if (lacuna.temLacuna) {
     itens.push(
       `• Enviar relação completa de CPFs ativos/desligados da competência ${ultimaCompetencia ?? 'mais recente'} (folha anterior, SEFIP/GFIP ou planilha): ${lacuna.resumoLacuna ?? 'há diferença entre os totalizadores consolidados e os trabalhadores importados (Prova Real Δ)'}` +
         (lacuna.acaoRecomendada ? ` (${lacuna.acaoRecomendada})` : '') +
@@ -252,20 +232,22 @@ function montarMensagemCobranca(params: {
     itens.push(`• Confirmar dados cadastrais complementares (nome/cargo/admissão/dependentes) de ${pendCad.trabalhadores.length} trabalhador(es).`);
   }
 
+  if (itens.length === 0 && (!ultimaCompetencia || !espelho)) {
+    itens.push('• Enviar os XMLs de folha (S-1200, S-1210), fechamento (S-1299) e totalizadores das últimas competências.');
+  }
   if (itens.length === 0) {
     return (
-      `Olá! Concluímos a conferência inicial de recebimento da empresa ${nomeEmp}` +
-      `${ultimaCompetencia ? ` (última competência ${ultimaCompetencia})` : ''}.\n\n` +
-      `A base eSocial está íntegra (nota de saúde ${raioX.saude.nota}/100) e não há pendências documentais imediatas para solicitar ao escritório anterior.`
+      `Olá! Fizemos a primeira conferência da empresa ${nomeEmp} (última competência ${ultimaCompetencia}).\n\n` +
+      `Nos arquivos recebidos não identificamos documentos a solicitar.`
     );
   }
 
   return (
     `Olá! Estamos concluindo a assunção de folha da empresa ${nomeEmp}` +
     `${ultimaCompetencia ? ` (referência ${ultimaCompetencia})` : ''}. ` +
-    `Para finalizarmos a auditoria e conferência das guias (nota atual ${raioX.saude.nota}/100), precisamos dos seguintes itens:\n\n` +
+    `Para concluirmos a conferência da folha e das guias, precisamos dos seguintes itens:\n\n` +
     itens.join('\n') +
-    `\n\nAssim que recebermos esses arquivos/informações, concluímos o fechamento do diagnóstico inicial. Obrigado!`
+    `\n\nAssim que recebermos esses arquivos, concluímos a conferência. Obrigado!`
   );
 }
 
@@ -293,6 +275,16 @@ function deserializarWorkflow(row: {
       resultado = JSON.parse(row.resultado_json) as ExecucaoWorkflow['resultado'];
     } catch {
       resultado = undefined;
+    }
+  }
+  // "Em andamento" sem processo rodando: o programa foi fechado no meio.
+  if (row.status === 'em_andamento' && emCurso.get(row.emp_chave) !== row.id) {
+    row = { ...row, status: 'erro' };
+    for (const e of etapas) {
+      if (e.status === 'em_andamento') {
+        e.status = 'erro';
+        e.detalhe = 'Interrompida antes de terminar. Execute a conferência novamente.';
+      }
     }
   }
   return {
@@ -325,16 +317,17 @@ export async function executarAssuncaoEmpresa(
 ): Promise<ExecucaoWorkflow> {
   const empInfo = normalizarEmpChave(opcoes.empresa, opcoes.documento);
   const empChave = empInfo.empChave;
+  if (emCurso.has(empChave)) throw new Error('Já existe uma conferência em andamento para esta empresa. Aguarde terminar.');
   garantirEmpresaCadastrada(arm, empInfo, opcoes.razaoSocial, opcoes.documento);
 
   const iniciadoEm = new Date().toISOString();
   const etapas: EtapaWorkflow[] = [
-    { id: 'ingestao_cpfs', titulo: '1. Ingestão & Descoberta de CPFs', status: 'pendente', detalhe: 'Aguardando início.' },
-    { id: 'sincronizacao_a1', titulo: '2. Sincronização Cirúrgica A1', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
-    { id: 'auditoria_deterministica', titulo: '3. Auditoria Determinística', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
-    { id: 'kit_zip', titulo: '4. Kit ZIP da Última Competência', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
-    { id: 'dossie_cobranca', titulo: '5. Dossiê & Mensagem Pronta de Cobrança', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
-    { id: 'baseline_radar', titulo: '6. Baseline do Radar Proativo', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
+    { id: 'ingestao_cpfs', titulo: 'Ler os arquivos', status: 'pendente', detalhe: 'Aguardando início.' },
+    { id: 'sincronizacao_a1', titulo: 'Buscar no eSocial com certificado', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
+    { id: 'auditoria_deterministica', titulo: 'Conferir cadastro, rubricas e guias', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
+    { id: 'kit_zip', titulo: 'Montar os relatórios da última competência', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
+    { id: 'dossie_cobranca', titulo: 'Preparar a mensagem de pendências', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
+    { id: 'baseline_radar', titulo: 'Ligar os avisos e prazos', status: 'pendente', detalhe: 'Aguardando etapa anterior.' },
   ];
 
   const temTabelaWf = tabelaExiste(arm.db, 'workflow_execucoes');
@@ -350,6 +343,7 @@ export async function executarAssuncaoEmpresa(
     );
   }
 
+  emCurso.set(empChave, wfId);
   let statusGeral: ExecucaoWorkflow['status'] = 'em_andamento';
   let etapaAtual = 'ingestao_cpfs';
   let progresso = 0;
@@ -424,6 +418,12 @@ export async function executarAssuncaoEmpresa(
           qtdImportados++;
           qtdNovosEventos += resImp.eventos.novos;
           ultimaImportacaoId = resImp.importacaoId;
+          if (resImp.status !== 'concluida') {
+            avisosIngestao.push(`${arq.nome}: ${resImp.mensagem ?? 'importado com erros'}`);
+          }
+          if (resImp.empregadores.some((e) => e !== empChave)) {
+            avisosIngestao.push(`${arq.nome}: contém dados de outra empresa; confira o CNPJ informado.`);
+          }
           if (resImp.status === 'rejeitada' || resImp.eventos.encontrados === 0) {
             outrosParaExtrator.push(arq);
           }
@@ -477,9 +477,9 @@ export async function executarAssuncaoEmpresa(
 
     atualizarEstado(
       'ingestao_cpfs',
-      avisosIngestao.length > 0 && qtdImportados === 0 && cpfsDescobertos === 0 ? 'aviso' : 'concluida',
-      `${qtdImportados} arquivo(s) eSocial processado(s) (${qtdNovosEventos} evento(s) novo(s)); ` +
-        `${cpfsDescobertos} CPF(s) e ${recibosDescobertos} recibo(s) descoberto(s).` +
+      avisosIngestao.length > 0 ? 'aviso' : 'concluida',
+      `${qtdImportados} arquivo(s) do eSocial lido(s) (${qtdNovosEventos} evento(s) novo(s)); ` +
+        `${cpfsDescobertos} CPF(s) e ${recibosDescobertos} recibo(s) encontrado(s).` +
         (avisosIngestao.length ? ` Avisos: ${avisosIngestao.slice(0, 2).join(' | ')}` : ''),
       18,
     );
@@ -487,60 +487,50 @@ export async function executarAssuncaoEmpresa(
     // =========================================================================
     // ETAPA 2 — Sincronização Cirúrgica A1 (com QuotaGuard)
     // =========================================================================
-    atualizarEstado('sincronizacao_a1', 'em_andamento', 'Verificando certificado A1 e regras do QuotaGuard...', 22);
+    atualizarEstado('sincronizacao_a1', 'em_andamento', 'Verificando o certificado e a cota do dia...', 22);
 
     if (!opcoes.sincronizarA1) {
-      atualizarEstado(
-        'sincronizacao_a1',
-        'aviso',
-        'Sincronização A1 não solicitada; prosseguindo com os dados locais importados.',
-        35,
-      );
+      atualizarEstado('sincronizacao_a1', 'pulada', 'Não solicitada. Foram usados só os arquivos enviados.', 35);
     } else {
-      const { dataBrt, diaDoMes } = dataBrasiliaAtual();
       const cert = await lerCertificadoCofre(arm);
-      const usadasHoje = consultarCotaDiariaWs(arm, empChave, dataBrt);
+      const janela = verificarJanelaFechamentoEsocial();
+      // A cota diária é contada pelo próprio serviço do eSocial; aqui só se consulta.
+      const cota = obterStatusCotaEsocial(arm, empChave);
 
       if (!cert) {
-        atualizarEstado(
-          'sincronizacao_a1',
-          'aviso',
-          'Certificado A1 não configurado no cofre local — etapa ignorada sem abortar o diagnóstico.',
-          35,
-        );
+        atualizarEstado('sincronizacao_a1', 'aviso', 'Nenhum certificado A1 configurado; a busca não foi feita.', 35);
       } else if (Date.parse(cert.validoAte) < Date.now()) {
         atualizarEstado(
           'sincronizacao_a1',
           'aviso',
-          `Certificado A1 (${cert.apelido || cert.titular}) está vencido — sincronização adiada.`,
+          `O certificado ${cert.apelido || cert.titular} está vencido; a busca não foi feita.`,
           35,
         );
-      } else if (diaDoMes >= 1 && diaDoMes <= 7) {
+      } else if (janela.bloqueado) {
         atualizarEstado(
           'sincronizacao_a1',
           'aviso',
-          `QuotaGuard ativo (dia ${diaDoMes} do mês — janela de fechamento dias 1–7): sincronização automática em lote adiada para preservar a cota do eSocial.`,
+          `Do dia 1 ao 7 a busca automática fica suspensa (hoje é dia ${janela.diaBrt}). Tente a partir do dia 8.`,
           35,
         );
-      } else if (usadasHoje >= LIMITE_COTA_DIARIA_WS) {
+      } else if (cota.restantes <= 0) {
         atualizarEstado(
           'sincronizacao_a1',
           'aviso',
-          `QuotaGuard: cota diária de segurança atingida (${usadasHoje}/${LIMITE_COTA_DIARIA_WS} consultas em ${dataBrt}).`,
+          `Cota de consultas de hoje já usada (${cota.usadas} de ${cota.limiteDefensivo}). Tente amanhã.`,
           35,
         );
       } else {
+        const ambiente = opcoes.ambiente ?? 'producao';
         try {
-          const ambiente = opcoes.ambiente ?? 'producao';
-          const resSync = await sincronizarEmpresaEsocial(arm, {
-            empresa: empChave,
-            ambiente,
-            modo: 'empresa_nova',
-          });
-          registrarUsoCotaWs(arm, empChave, dataBrt, Math.max(1, resSync.consultados));
+          const resSync = await sincronizarEmpresaEsocial(arm, { empresa: empChave, ambiente, modo: 'empresa_nova' });
           if (resSync.importacaoId) ultimaImportacaoId = resSync.importacaoId;
+          const erros = [...resSync.erros];
+          let novos = resSync.novosImportados;
+          let parou = !resSync.ok || Boolean(resSync.codigoParada);
+          let faltaram = 0;
 
-          // Sincronizar CPFs descobertos fora da base (lote cirúrgico limitado)
+          // Trabalhadores conhecidos pelos arquivos mas ainda sem eventos na base.
           const cpfsNaBase = new Set(
             (
               arm.db
@@ -548,33 +538,32 @@ export async function executarAssuncaoEmpresa(
                 .all(empChave) as Array<{ cpf: string }>
             ).map((r) => r.cpf.replace(/\D/g, '')),
           );
-          const cpfsParaBuscar = [...cpfsSet].filter((c) => !cpfsNaBase.has(c)).slice(0, 20);
-          let baixadosExtras = 0;
-          for (const cpfTrab of cpfsParaBuscar) {
-            if (consultarCotaDiariaWs(arm, empChave, dataBrt) >= LIMITE_COTA_DIARIA_WS) break;
-            const rTrab = await sincronizarEmpresaEsocial(arm, {
-              empresa: empChave,
-              ambiente,
-              modo: 'trabalhador',
-              cpfTrab,
-            });
-            registrarUsoCotaWs(arm, empChave, dataBrt, Math.max(1, rTrab.consultados));
-            baixadosExtras += rTrab.novosImportados;
+          const cpfsParaBuscar = [...cpfsSet].filter((c) => !cpfsNaBase.has(c));
+          for (const [i, cpfTrab] of cpfsParaBuscar.entries()) {
+            if (parou || obterStatusCotaEsocial(arm, empChave).restantes <= 0) {
+              faltaram = cpfsParaBuscar.length - i;
+              break;
+            }
+            const rTrab = await sincronizarEmpresaEsocial(arm, { empresa: empChave, ambiente, modo: 'trabalhador', cpfTrab });
+            novos += rTrab.novosImportados;
+            erros.push(...rTrab.erros);
             if (rTrab.importacaoId) ultimaImportacaoId = rTrab.importacaoId;
+            parou = !rTrab.ok || Boolean(rTrab.codigoParada);
           }
 
           atualizarEstado(
             'sincronizacao_a1',
-            resSync.ok ? 'concluida' : 'aviso',
-            `Sincronização A1 (${ambiente}): ${resSync.novosImportados + baixadosExtras} evento(s) novo(s) importado(s)` +
-              (resSync.erros.length ? ` · Avisos: ${resSync.erros.slice(0, 2).join('; ')}` : '.'),
+            resSync.ok && !erros.length && !faltaram && !parou ? 'concluida' : 'aviso',
+            `${novos} evento(s) novo(s) baixado(s).` +
+              (faltaram ? ` ${faltaram} trabalhador(es) ficaram para outro dia.` : '') +
+              (erros.length ? ` O eSocial informou: ${erros.slice(0, 2).join('; ')}` : ''),
             35,
           );
         } catch (e) {
           atualizarEstado(
             'sincronizacao_a1',
-            'aviso',
-            `Falha de comunicação com WebService A1 (${(e as Error).message}); prosseguindo com dados locais.`,
+            'erro',
+            `Não foi possível falar com o eSocial (${(e as Error).message}). A conferência seguiu só com os arquivos.`,
             35,
           );
         }
@@ -600,33 +589,35 @@ export async function executarAssuncaoEmpresa(
 
     let provaReal: unknown = undefined;
     let espelhoGuias: EspelhoGuias | null = null;
+    const falhasConferencia: string[] = [];
 
     if (ultimaCompetencia) {
       try {
         provaReal = calcularProvaReal(arm, empChave, ultimaCompetencia, tab);
       } catch (e) {
-        provaReal = { erro: (e as Error).message, competencia: ultimaCompetencia };
+        falhasConferencia.push(`conferência de totais (${(e as Error).message})`);
       }
       try {
         espelhoGuias = calcularEspelhoGuias(arm, empChave, ultimaCompetencia, tab);
-      } catch {
-        espelhoGuias = null;
+      } catch (e) {
+        falhasConferencia.push(`guias (${(e as Error).message})`);
       }
     }
 
     atualizarEstado(
       'auditoria_deterministica',
-      'concluida',
-      `Saúde ${raioX.saude.nota}/100 (${raioX.saude.nivel}) · ${raioX.forcaTrabalho.total} trabalhador(es) · ` +
-        `${audS1010.alertas.length} alerta(s) S-1010` +
-        (ultimaCompetencia ? ` · Ref.: ${ultimaCompetencia}` : ' · Sem competência com movimento ainda.'),
+      falhasConferencia.length || !ultimaCompetencia ? 'aviso' : 'concluida',
+      `Nota ${raioX.saude.nota}/100 · ${raioX.forcaTrabalho.total} trabalhador(es) · ` +
+        `${audS1010.alertas.length} rubrica(s) a revisar` +
+        (ultimaCompetencia ? ` · competência ${ultimaCompetencia}` : ' · nenhuma competência com movimento') +
+        (falhasConferencia.length ? ` · não foi possível fazer: ${falhasConferencia.join('; ')}` : ''),
       58,
     );
 
     // =========================================================================
     // ETAPA 4 — Kit ZIP da Última Competência
     // =========================================================================
-    atualizarEstado('kit_zip', 'em_andamento', 'Gerando pacote PDF (resumo, líquidos, divergências, ausentes)...', 64);
+    atualizarEstado('kit_zip', 'em_andamento', 'Gerando os PDFs (resumo, líquidos, divergências, eventos ausentes)...', 64);
 
     let kitRelatorioId: number | undefined;
     let kitNome: string | undefined;
@@ -677,22 +668,22 @@ export async function executarAssuncaoEmpresa(
         atualizarEstado(
           'kit_zip',
           'concluida',
-          `Kit ZIP gerado (${pacote.nome}, ${(pacote.buffer.length / 1024).toFixed(1)} KB) e salvo para download em 1 clique.`,
+          `Arquivo ${pacote.nome} pronto para baixar.`,
           75,
         );
       } catch (e) {
         atualizarEstado(
           'kit_zip',
           'aviso',
-          `Não foi possível gerar o Kit ZIP automaticamente: ${(e as Error).message}`,
+          `Não foi possível gerar os relatórios: ${(e as Error).message}`,
           75,
         );
       }
     } else {
       atualizarEstado(
         'kit_zip',
-        'aviso',
-        'Nenhuma competência com trabalhadores/movimento para gerar o Kit ZIP.',
+        'pulada',
+        'Não há folha com trabalhadores para gerar relatórios.',
         75,
       );
     }
@@ -700,7 +691,7 @@ export async function executarAssuncaoEmpresa(
     // =========================================================================
     // ETAPA 5 — Dossiê & Mensagem Pronta de Cobrança
     // =========================================================================
-    atualizarEstado('dossie_cobranca', 'em_andamento', 'Elaborando mensagem de cobrança e dossiê executivo...', 82);
+    atualizarEstado('dossie_cobranca', 'em_andamento', 'Escrevendo a mensagem de pendências...', 82);
 
     const pendCad = pendenciasCadastro(arm.db, empChave);
     const mensagemCobranca = montarMensagemCobranca({
@@ -715,72 +706,70 @@ export async function executarAssuncaoEmpresa(
     });
 
     let resumoIa: string | undefined;
+    let falhaIa = false;
     if (opcoes.gerarResumoIa) {
       try {
         const cfgIa = await lerIaCofre(arm);
         if (cfgIa && cfgIa.modelo && cfgIa.baseUrl) {
-          const contextoSeguro = mascararPii({
-            empresa: raioX.empresa,
-            saude: raioX.saude,
-            forcaTrabalho: raioX.forcaTrabalho,
-            ultimaCompetencia,
-            rubricasAlertas: audS1010.alertas.slice(0, 15),
-            provaReal,
-            espelhoGuias: espelhoGuias
-              ? {
-                  prontidao: espelhoGuias.prontidao,
-                  motivoProntidao: espelhoGuias.motivoProntidao,
-                  dctfweb: {
-                    totalEsperadoDarf: espelhoGuias.dctfweb.totalEsperadoDarf,
-                    totalInssS5011: espelhoGuias.dctfweb.totalInssS5011,
-                    totalIrrfS5012: espelhoGuias.dctfweb.totalIrrfS5012,
-                  },
-                  fgtsDigital: {
-                    totalS5013: espelhoGuias.fgtsDigital.totalS5013,
-                    desligamentosComMulta: espelhoGuias.fgtsDigital.desligamentosComMulta,
-                  },
-                  avisos: espelhoGuias.avisos,
-                }
-              : null,
-          });
+          const pr = provaReal as ResultadoProvaReal | undefined;
+          const reais = (v: number | null | undefined) => (typeof v === 'number' ? `R$ ${fmtMoeda(v)}` : null);
+          // Valores já calculados e formatados; o que não existe vai como null.
+          const dados = JSON.stringify(
+            mascararPii({
+              competencia: ultimaCompetencia,
+              notaDeSaude: raioX.saude.nota,
+              trabalhadores: raioX.forcaTrabalho.total,
+              rubricasComProblema: audS1010.alertas.slice(0, 10).map((r) => ({ codigo: r.codRubr, motivo: r.motivo })),
+              conferenciaDeTotais: pr ? { situacao: pr.status, explicacao: pr.diagnostico } : null,
+              guias: espelhoGuias
+                ? {
+                    situacao: espelhoGuias.motivoProntidao,
+                    inss: reais(pr?.inss.consolidadoS5011),
+                    irrf: reais(pr?.irrf.consolidadoS5012),
+                    fgts: reais(pr?.fgts.consolidadoS5013),
+                    rescisoesComMulta: espelhoGuias.fgtsDigital.desligamentosComMulta,
+                  }
+                : null,
+            }),
+          );
           const respIa = await executarChatComFerramentas(
             cfgIa,
-            'Você é um especialista em Departamento Pessoal preparando um parecer executivo de assunção de empresa nova. ' +
-              'Seja objetivo (máximo 8 linhas em português), destaque riscos críticos de rubricas, guias e eventos faltantes, sem inventar números.',
-            [
-              {
-                role: 'user',
-                content: `Elabore o resumo executivo da assunção com base neste dossiê auditado:\n${JSON.stringify(contextoSeguro)}`,
-              },
-            ],
+            'Você resume, para um contador, a situação de uma empresa que o escritório acabou de receber. ' +
+              'Máximo 6 linhas em português claro, riscos primeiro. Use somente o JSON recebido: não calcule nem crie ' +
+              'valores, datas ou obrigações; campo null significa dado ausente.',
+            [{ role: 'user', content: dados }],
             [],
             async () => ({}),
             1,
           );
-          if (respIa.resposta?.trim()) resumoIa = respIa.resposta.trim();
+          const t = respIa.resposta?.trim();
+          if (t && textoIaFielAosDados(t, dados)) resumoIa = t;
         }
       } catch {
-        /* resumo IA é opcional */
+        /* resumo por IA é opcional */
       }
+      falhaIa = !resumoIa;
     }
 
     atualizarEstado(
       'dossie_cobranca',
-      'concluida',
-      `Mensagem pronta de cobrança gerada${resumoIa ? ' com síntese executiva via IA (LGPD mascarado)' : ' (modo determinístico offline)'}.`,
+      falhaIa ? 'aviso' : 'concluida',
+      `Mensagem pronta para copiar.` +
+        (resumoIa ? ' Resumo por IA incluído.' : falhaIa ? ' O resumo por IA não foi gerado; confira a configuração no Copiloto.' : ''),
       90,
     );
 
     // =========================================================================
     // ETAPA 6 — Baseline do Radar Proativo
     // =========================================================================
-    atualizarEstado('baseline_radar', 'em_andamento', 'Criando snapshot inicial do Radar Proativo...', 95);
+    atualizarEstado('baseline_radar', 'em_andamento', 'Procurando prazos e avisos...', 95);
 
-    let radarResumo = { novosAlertas: 0 };
+    let novosAlertas: number | null = null;
+    let falhaRadar = '';
     try {
-      radarResumo = executarRadarDiff(arm, empChave, ultimaImportacaoId, tab);
-    } catch {
-      /* segue sem abortar */
+      novosAlertas = executarRadarDiff(arm, empChave, ultimaImportacaoId, tab).novosAlertas;
+    } catch (e) {
+      falhaRadar = (e as Error).message;
     }
 
     const lacunaFinal = extrairLacunaProvaReal(provaReal);
@@ -805,11 +794,11 @@ export async function executarAssuncaoEmpresa(
 
     atualizarEstado(
       'baseline_radar',
-      'concluida',
-      `Baseline criado no Radar Proativo (${radarResumo.novosAlertas} alerta(s) inicial(is)).` +
-        (precisaCpfs
-          ? ' Nenhum trabalhador ou movimento localizado — aguardando lista de CPFs para completar a busca.'
-          : ''),
+      novosAlertas === null || precisaCpfs ? 'aviso' : 'concluida',
+      (novosAlertas === null
+        ? `Não foi possível procurar avisos: ${falhaRadar}.`
+        : `${novosAlertas} aviso(s) novo(s).`) +
+        (precisaCpfs ? ' Nenhum trabalhador encontrado: envie a lista de CPFs ou os XMLs da folha.' : ''),
       100,
     );
 
@@ -846,6 +835,8 @@ export async function executarAssuncaoEmpresa(
       iniciado_em: iniciadoEm,
       concluido_em: concluidoEm,
     };
+  } finally {
+    emCurso.delete(empChave);
   }
 }
 

@@ -1,0 +1,44 @@
+.ev-barra {display:flex;flex-wrap:wrap;gap:var(--e3);align-items:flex-end}
+.ev-barra .campo {flex:1 1 170px}
+.ev-barra .campo.ev-busca {flex:2 1 240px}
+.ev-barra select, .ev-barra input:not([type="checkbox"]) {width:100%;min-width:0}
+.ev-avancados {border-top:1px solid var(--cor-borda-suave);padding-top:var(--e3)}
+.ev-avancados .checkbox {min-height:36px;align-items:center}
+.ev-ativos {display:flex;flex-wrap:wrap;gap:var(--e2);align-items:center}
+.ev-ficha {font:inherit;font-size:var(--t-pequeno);display:inline-flex;gap:6px;align-items:center;min-height:28px;padding:2px 10px;cursor:pointer;color:var(--cor-primaria);background:var(--cor-primaria-suave);border:1px solid var(--cor-primaria-borda);border-radius:999px;overflow-wrap:anywhere;text-align:left}
+.ev-tabela td {padding-block:6px;vertical-align:top}
+.ev-tabela .ev-tipo {min-width:200px}
+.ev-nome {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;max-width:34ch}
+.ev-fixo {white-space:nowrap}
+.ev-tabela .etiqueta + .etiqueta {margin-left:6px}
+.ev-paginas {display:flex;justify-content:flex-end;align-items:center;gap:var(--e3);margin-top:var(--e3);flex-wrap:wrap}
+.conteudo h1.ev-titulo {margin-top:var(--e2);overflow-wrap:anywhere}
+.ev-principais {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr));gap:var(--e3) var(--e4);margin:0}
+.ev-principais dt {font-size:var(--t-legenda);color:var(--cor-texto-3)}
+.ev-principais dd {margin:0;font-weight:600;overflow-wrap:anywhere}
+.ev-historico {list-style:none;margin:0;padding:0}
+.ev-historico li {display:flex;flex-wrap:wrap;gap:4px var(--e3);align-items:center;padding:8px;border-top:1px solid var(--cor-borda-suave);overflow-wrap:anywhere}
+.ev-historico li[aria-current] {background:var(--cor-primaria-suave);border-radius:var(--raio)}
+.ev-detalhe > * {min-width:0}
+.ev-detalhe dl.detalhes {margin-top:var(--e3)}
+.conteudo .ev-sub {margin-top:var(--e4)}
+.ev-detalhe ul {overflow-wrap:anywhere}
+.conteudo .ev-xml-barra {justify-content:space-between}
+.arvore .ev-grupo {color:var(--cor-primaria)}
+.arvore, pre.xml {overflow-wrap:anywhere}
+
+@media screen and (min-width:651px) and (max-width:1100px) {
+  .ev-recibo {display:none}
+}
+@media screen and (max-width:1100px) {
+  .ev-detalhe {grid-template-columns:minmax(0,1fr)}
+}
+@media screen and (max-width:650px) {
+  .ev-barra .botao, .ev-barra input:not([type="checkbox"]), .ev-barra select, .ev-ficha, .ev-paginas .botao {min-height:40px}
+  .ev-tabela thead {display:none}
+  .ev-tabela, .ev-tabela tbody {display:block;width:100%}
+  .ev-tabela tr {display:grid;grid-template-columns:minmax(0,1fr) auto;border-bottom:1px solid var(--cor-borda-suave);padding:6px 0}
+  table.dados.ev-tabela td {display:block;border:0;padding:3px 10px;min-width:0;white-space:normal}
+  .ev-tabela .ev-tipo {grid-column:1/-1;min-width:0}
+  .ev-nome {max-width:none;-webkit-line-clamp:2}
+}

@@ -1,4 +1,6 @@
-import { ImportacaoPortal } from './automacao/importacao-portal.js';
+import { ImportacaoPortal, lerDiagnosticos, recuperarConsultaEncerrada } from './automacao/importacao-portal.js';
+import { FilaPortal, TIPO_TODOS } from './automacao/fila-portal.js';
+import { dividirPeriodo, erroPeriodoLongo, MAX_BLOCOS } from './compartilhado/periodo-portal.js';
 import { validarDatas } from './automacao/portal-web.js';
 import { listarConversas, abrirConversa, excluirConversa, gravarTurno, renomearConversa, sugerirPerguntas } from './integracoes/conversas.js';
 import type { EventoChat, OpcoesChat } from './integracoes/ferramentas-base.js';
@@ -79,7 +81,7 @@ import {
 } from './integracoes/serpro-integra.js';
 import { ErroParametro } from './relatorios/base.js';
 import { definicoes } from './relatorios/registro.js';
-import { excluirTudo, gerarBackup, restaurarBackup, tamanhoDados, validarSenhaBackup } from './servicos/backup.js';
+import { ErroBackup, excluirTudo, gerarBackup, restaurarBackup, tamanhoDados, validarSenhaBackup } from './servicos/backup.js';
 import {
   buscarEventos,
   coberturaEmpresa,
@@ -127,6 +129,13 @@ const compValida = (c?: string) => {
   return c || undefined;
 };
 
+/** Aceita "2.500,50", "2500,50", "2500.50" e "2.500"; devolve null se não for número. */
+function salarioNormalizado(v: string): string | null {
+  const s = v.replace(/^R\$/i, '').replace(/\s/g, '');
+  const n = Number(s.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s);
+  return s && Number.isFinite(n) && n >= 0 ? String(n) : null;
+}
+
 export const URL_PORTAL_PADRAO = 'https://login.esocial.gov.br/login.aspx';
 
 function enviarArquivo(reply: FastifyReply, buf: Buffer, nome: string, mime: string) {
@@ -157,7 +166,9 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   const db = () => estado.arm.db;
   const cfg = estado.cfg;
   const portalWeb = new ImportacaoPortal();
-  app.addHook('onClose', async () => { await portalWeb.parar(); });
+  const filaPortal = new FilaPortal(portalWeb, arm);
+  // A sequência para antes da consulta atual, para o encerramento não abrir a janela do bloco seguinte.
+  app.addHook('onClose', async () => { filaPortal.pararSequencia(); await portalWeb.parar(); });
   const exigirPortalLivre = (id?: number) => {
     const atual = portalWeb.status;
     if (atual?.ativo && (id === undefined || id === atual.solicitacaoId))
@@ -274,16 +285,18 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       doc = String(b.documento).toUpperCase().replace(/[^0-9A-Z]/g, '');
       if (doc && chaveEmpregador(atual.tp_insc, doc) !== atual.chave) throw new ErroHttp(400, 'O documento informado não corresponde à inscrição desta empresa.');
     }
+    // Campo omitido mantém o valor; campo enviado em branco foi apagado pela pessoa.
+    const campo = (v: unknown, anterior: string | null, max?: number) => (v === undefined ? anterior : texto(v, max) || null);
     db().prepare(
       `UPDATE empresas SET razao_social = ?, nome_fantasia = ?, documento_completo = ?, perfil_acesso = ?, autorizacao_obs = ?, observacoes = ?,
          origem_cadastro = 'cadastrada', atualizado_em = ? WHERE id = ?`,
     ).run(
-      texto(b.razaoSocial, 200) ?? atual.razao_social,
-      texto(b.nomeFantasia, 200) ?? atual.nome_fantasia,
+      campo(b.razaoSocial, atual.razao_social, 200),
+      campo(b.nomeFantasia, atual.nome_fantasia, 200),
       doc || null,
-      texto(b.perfilAcesso, 60) ?? atual.perfil_acesso,
-      texto(b.autorizacaoObs) ?? atual.autorizacao_obs,
-      texto(b.observacoes) ?? atual.observacoes,
+      campo(b.perfilAcesso, atual.perfil_acesso, 60),
+      campo(b.autorizacaoObs, atual.autorizacao_obs),
+      campo(b.observacoes, atual.observacoes),
       agora(),
       id,
     );
@@ -316,6 +329,11 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       d.prepare('DELETE FROM eventos WHERE emp_chave = ?').run(emp.chave);
       d.prepare('DELETE FROM complementos WHERE emp_chave = ?').run(emp.chave);
       d.prepare('DELETE FROM solicitacoes WHERE emp_chave = ?').run(emp.chave);
+      d.prepare('DELETE FROM radar_alertas WHERE emp_chave = ?').run(emp.chave);
+      d.prepare('DELETE FROM radar_snapshots WHERE emp_chave = ?').run(emp.chave);
+      d.prepare('DELETE FROM workflow_execucoes WHERE emp_chave = ?').run(emp.chave);
+      // o resumo diário mistura empresas; é refeito no próximo uso
+      d.prepare('DELETE FROM briefings_diarios').run();
       d.prepare('DELETE FROM empresas WHERE id = ?').run(id);
     })();
     const rel = d.prepare('SELECT id FROM relatorios_gerados WHERE emp_chave = ?').all(emp.chave) as Array<{ id: number }>;
@@ -527,11 +545,16 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const escopo = texto(b.escopo, 30);
     const referencia = texto(b.referencia, 120);
     const campo = texto(b.campo, 60);
-    const valor = texto(b.valor, 500);
+    let valor = texto(b.valor, 500);
     const origem = texto(b.origem, 300);
     if (!escopo || !referencia || !campo || !valor) throw new ErroHttp(400, 'Informe escopo, referência, campo e valor.');
     if (!origem) throw new ErroHttp(400, 'Informe a origem da informação (documento, pessoa ou fonte).');
     if (/^(senha|password|token|cookie)/i.test(campo)) throw new ErroHttp(400, 'Campo não permitido.');
+    if (campo === 'salario') {
+      const n = salarioNormalizado(valor);
+      if (n === null) throw new ErroHttp(400, 'Salário deve ser numérico (ex.: 2500,00).');
+      valor = n;
+    }
     const d = db();
     const id = d.transaction(() => {
       const novo = Number(
@@ -572,8 +595,11 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     }));
     for (const i of itens) {
       if (!permitidos[i.escopo]?.includes(i.campo) || !i.referencia || !i.valor) throw new ErroHttp(400, `Item inválido: ${i.escopo}/${i.campo}.`);
-      if (i.campo === 'salario' && !Number.isFinite(Number(i.valor.replace(/\./g, '').replace(',', '.')))) throw new ErroHttp(400, 'Salário deve ser numérico (ex.: 2500,00).');
-      if (i.campo === 'salario') i.valor = String(Number(i.valor.replace(/\./g, '').replace(',', '.')));
+      if (i.campo === 'salario') {
+        const n = salarioNormalizado(i.valor);
+        if (n === null) throw new ErroHttp(400, 'Salário deve ser numérico (ex.: 2500,00).');
+        i.valor = n;
+      }
       if (i.campo === 'data_admissao' && !/^\d{4}-\d{2}-\d{2}$/.test(i.valor)) throw new ErroHttp(400, 'Data de admissão no formato AAAA-MM-DD.');
       if (i.campo === 'dependentes_irrf' && !/^\d{1,2}$/.test(i.valor)) throw new ErroHttp(400, 'Dependentes: número inteiro.');
     }
@@ -602,7 +628,61 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   });
 
   // ---------------------------------------------------------------- obtenção pelo portal oficial
-  app.get('/api/portal/automatico', async () => ({ consulta: portalWeb.status }));
+  app.get('/api/portal/automatico', async () => {
+    if (!portalWeb.status?.ativo) recuperarConsultaEncerrada(arm());
+    const fila = filaPortal.ler();
+    return { consulta: portalWeb.status, ...(fila && { fila, filaAtiva: filaPortal.ativa }) };
+  });
+  /** Mesma conferência para qualquer busca automática: documento atual do cadastro e autorização. */
+  const confirmarDocumento = (b: Record<string, unknown>, empresa: string) => {
+    const doc = String(b.documentoConfirmado ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    if (b.confirmado !== true) throw new ErroHttp(400, 'Confirme o CPF/CNPJ e a autorização antes de iniciar a consulta.');
+    const cadastro = db().prepare('SELECT documento_completo FROM empresas WHERE chave=?').get(empresa) as
+      { documento_completo: string | null } | undefined;
+    if (!cadastro || doc !== (cadastro.documento_completo || empresa.split(':')[1]))
+      throw new ErroHttp(400, 'O documento não corresponde ao cadastro atual.');
+    return doc;
+  };
+  const depoisDoBloco = (empChave: string, importacaoId: number) => aposImportar([{ empChave, importacaoId }]);
+
+  app.post('/api/portal/fila', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    exigirPortalLivre();
+    const empresa = empresaValida(texto(b.empresa, 20));
+    const documento = confirmarDocumento(b, empresa);
+    const perfil = texto(b.perfil, 60);
+    if (!perfil) throw new ErroHttp(400, 'Informe o perfil de acesso.');
+    const inicio = texto(b.periodoInicio, 10) ?? '';
+    const fim = texto(b.periodoFim, 10) ?? '';
+    const erro = erroPeriodoLongo(inicio, fim);
+    if (erro) throw new ErroHttp(400, erro);
+    const blocos = dividirPeriodo(inicio, fim);
+    // O usuário confirma a lista que viu; se a conta mudar, ele confere de novo.
+    if (blocos.length < 2 || blocos.length > MAX_BLOCOS || b.blocos !== blocos.length)
+      throw new ErroHttp(409, 'A lista de blocos mudou. Confira o período e confirme novamente.');
+    const fila = filaPortal.criar(cfg, { empresa, documento, perfil, somenteConsulta: b.somenteConsulta === true }, blocos, depoisDoBloco);
+    return { fila, consulta: portalWeb.status };
+  });
+
+  app.post('/api/portal/fila/continuar', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    exigirPortalLivre();
+    const fila = filaPortal.ler();
+    if (!fila) throw new ErroHttp(404, 'Não há lista de blocos para continuar.');
+    if (confirmarDocumento(b, fila.empresa) !== fila.documento)
+      throw new ErroHttp(409, 'O cadastro da empresa mudou. Descarte a lista e monte outra.');
+    try {
+      return { fila: filaPortal.continuar(cfg, depoisDoBloco, b.pular === true), consulta: portalWeb.status };
+    } catch (e) {
+      throw new ErroHttp(409, (e as Error).message);
+    }
+  });
+
+  app.delete('/api/portal/fila', async () => {
+    filaPortal.descartar();
+    return { fila: filaPortal.ler() };
+  });
+
   app.delete('/api/portal/automatico/:id', async (req) => {
     if (!portalWeb.status?.ativo || portalWeb.status.id !== (req.params as Q).id) throw new ErroHttp(404, 'Consulta ativa não encontrada.');
     if (portalWeb.status?.fase === 'importando') throw new ErroHttp(409, 'A gravação dos eventos já começou.');
@@ -645,11 +725,14 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
   app.get('/api/solicitacoes', async (req) => {
     const q = req.query as Q;
     const where = q.empresa ? 'WHERE emp_chave = ?' : '';
-    return db().prepare(`SELECT s.*, i.importacao_id FROM solicitacoes s
+    if (!portalWeb.status?.ativo) recuperarConsultaEncerrada(arm());
+    const diagnosticos = lerDiagnosticos(arm());
+    const linhas = db().prepare(`SELECT s.*, i.importacao_id FROM solicitacoes s
       LEFT JOIN (SELECT solicitacao_id, max(id) AS importacao_id FROM importacoes
                  WHERE solicitacao_id IS NOT NULL AND status <> 'processando' GROUP BY solicitacao_id) i
         ON i.solicitacao_id = s.id
-      ${where} ORDER BY s.id DESC`).all(...(q.empresa ? [empresaValida(q.empresa)] : []));
+      ${where} ORDER BY s.id DESC`).all(...(q.empresa ? [empresaValida(q.empresa)] : [])) as Array<{ id: number }>;
+    return linhas.map((s) => ({ ...s, diagnostico: diagnosticos[s.id] }));
   });
 
   app.post('/api/solicitacoes', async (req) => {
@@ -681,7 +764,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         { documento_completo: string | null } | undefined;
       if (!cadastro || doc !== (cadastro.documento_completo || empresa.split(':')[1]))
         throw new ErroHttp(400, 'O documento não corresponde ao cadastro atual.');
-      if (tipo !== 'Todos os eventos entregues no período') throw new ErroHttp(400, 'Selecione todos os eventos entregues no período.');
+      if (tipo !== TIPO_TODOS) throw new ErroHttp(400, 'Selecione todos os eventos entregues no período.');
       if (b.somenteConsulta !== undefined && typeof b.somenteConsulta !== 'boolean')
         throw new ErroHttp(400, 'Modo de consulta inválido.');
       try {
@@ -767,18 +850,25 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     if (!nomes.length) throw new ErroHttp(400, 'Selecione ao menos um arquivo.');
     const solicitacaoId = b.solicitacaoId !== undefined && b.solicitacaoId !== null && b.solicitacaoId !== '' ? idValido(b.solicitacaoId) : null;
     if (solicitacaoId) exigirPortalLivre(solicitacaoId);
-    const resultados = [];
-    for (const nome of nomes) {
-      const exec = await comLockArquivoPasta(arm(), nome, async () => {
-        const dados = await lerArquivoDaPasta(arm(), nome, cfg.maxUploadBytes).catch((e) => {
-          throw new ErroHttp(400, (e as Error).message);
+    const resultados: Array<Awaited<ReturnType<typeof importarArquivo>>> = [];
+    const conferir = () =>
+      resultados.length &&
+      aposImportar(resultados.flatMap((r) => r.empregadores.map((empChave) => ({ empChave, importacaoId: r.importacaoId }))));
+    try {
+      for (const nome of nomes) {
+        const exec = await comLockArquivoPasta(arm(), nome, async () => {
+          const dados = await lerArquivoDaPasta(arm(), nome, cfg.maxUploadBytes).catch((e) => {
+            throw new ErroHttp(400, (e as Error).message);
+          });
+          return importarArquivo(arm(), cfg, { nomeArquivo: nome, dados, origem: 'pasta_monitorada', solicitacaoId });
         });
-        return importarArquivo(arm(), cfg, { nomeArquivo: nome, dados, origem: 'pasta_monitorada', solicitacaoId });
-      });
-      if (!exec.executado) throw new ErroHttp(409, `Arquivo "${nome}" já está em importação.`);
-      resultados.push(exec.resultado);
+        if (!exec.executado) throw new ErroHttp(409, `Arquivo "${nome}" já está em importação.`);
+        resultados.push(exec.resultado);
+      }
+    } finally {
+      // Os arquivos já gravados precisam das conferências mesmo se um seguinte falhar.
+      conferir();
     }
-    aposImportar(resultados.flatMap((r) => r.empregadores.map((empChave) => ({ empChave, importacaoId: r.importacaoId }))));
     return resultados;
   });
 
@@ -888,7 +978,10 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         throw new ErroHttp(400, (e as Error).message);
       }
     })();
-    const buf = await gerarBackup(arm(), senha);
+    const buf = await gerarBackup(arm(), senha).catch((e) => {
+      if (e instanceof ErroBackup) throw new ErroHttp(400, e.message);
+      throw e;
+    });
     const nome = `backup-folha-esocial-${new Date().toISOString().slice(0, 10)}.folhabak`;
     return enviarArquivo(reply, buf, nome, 'application/octet-stream');
   });
@@ -899,11 +992,21 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     const { arquivos, campos } = await lerArquivos(req);
     if (arquivos.length !== 1) throw new ErroHttp(400, 'Envie o arquivo de backup.');
     if (campos.confirmacao !== 'SUBSTITUIR') throw new ErroHttp(400, 'Digite SUBSTITUIR para confirmar a substituição dos dados atuais.');
+    exigirPortalLivre();
+    const senha = (() => {
+      try {
+        return validarSenhaBackup(campos.senha);
+      } catch (e) {
+        throw new ErroHttp(400, (e as Error).message);
+      }
+    })();
     try {
-      exigirPortalLivre();
-      return await restaurarBackup(arm(), arquivos[0].dados, validarSenhaBackup(campos.senha));
+      return await restaurarBackup(arm(), arquivos[0].dados, senha);
     } catch (e) {
-      throw new ErroHttp(400, (e as Error).message);
+      if (e instanceof ErroBackup) throw new ErroHttp(400, e.message);
+      // erros do disco ou do banco podem trazer caminhos internos
+      log.erro('Restauração não concluída', { tipo: (e as Error).name });
+      throw new ErroHttp(500, 'Não foi possível restaurar. Verifique o espaço em disco e tente de novo.');
     }
   });
 
@@ -912,8 +1015,12 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     portalWeb.limpar();
     const b = (req.body ?? {}) as Record<string, unknown>;
     if (b.confirmacao !== 'EXCLUIR TODOS OS DADOS') throw new ErroHttp(400, 'Digite EXCLUIR TODOS OS DADOS para confirmar.');
-    await excluirTudo(arm());
-    await estado.reabrir();
+    try {
+      await excluirTudo(arm());
+    } finally {
+      // mesmo se algum arquivo estiver preso, o sistema volta a abrir
+      await estado.reabrir();
+    }
     log.info('Todos os dados locais foram excluídos');
     return { ok: true };
   });
@@ -1303,7 +1410,7 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       const origem = arm();
       try {
         const r = b.local === true
-          ? await consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia, historico.slice(0, -1))
+          ? await consultaLocal(origem, empresa, tabelasEfetivas(origem), pergunta?.content || '', competencia, historico)
           : await conversarComCopiloto(origem, tabelasEfetivas(origem), {empresa,competencia,mensagens:historico,modoRaioX,moduloCodigo:b.moduloCodigo}, opcoes);
         // Resposta cancelada no navegador não entra no histórico.
         if (opcoes.sinal?.aborted) throw new ErroHttp(409, 'Resposta interrompida.');
@@ -1394,6 +1501,12 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     return n;
   };
 
+  // Fluxo SSE aberto impede o encerramento do servidor: fecha todos antes.
+  const streamsAbertos = new Set<() => void>();
+  app.addHook('preClose', async () => {
+    for (const encerrar of [...streamsAbertos]) encerrar();
+  });
+
   app.get('/api/automacao/stream', async (req, reply) => {
     reply.hijack();
     reply.raw.writeHead(200, {
@@ -1426,12 +1539,16 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
     }, 25_000);
     heartbeat.unref?.();
 
+    const encerrar = () => reply.raw.end();
+    streamsAbertos.add(encerrar);
     const limpar = () => {
       clearInterval(heartbeat);
       cancelar();
+      streamsAbertos.delete(encerrar);
     };
-    req.raw.on('close', limpar);
-    req.raw.on('error', limpar);
+    // O fim do pedido GET não indica que a aba fechou; quem indica é a resposta.
+    reply.raw.on('close', limpar);
+    reply.raw.on('error', limpar);
   });
 
   app.get('/api/automacao/watcher', async () => ({
@@ -1841,10 +1958,14 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
         if (!item || typeof item !== 'object') continue;
         const o = item as Record<string, unknown>;
         const cpf = String(o.cpf ?? '').replace(/\D/g, '');
+        // Sem valor informado não há o que conferir: vazio não pode virar zero.
+        const valorTexto = String(o.valorParcela ?? '').trim();
         const valorNum =
           typeof o.valorParcela === 'number'
             ? o.valorParcela
-            : Number(String(o.valorParcela ?? '').replace(',', '.'));
+            : valorTexto
+              ? Number(valorTexto.replace(',', '.'))
+              : NaN;
         if (cpf.length !== 11 || !Number.isFinite(valorNum) || valorNum < 0) {
           throw new ErroHttp(400, 'Cada parcela deve informar cpf (11 dígitos) e valorParcela numérico não negativo.');
         }

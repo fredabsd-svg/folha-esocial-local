@@ -52,7 +52,7 @@ export interface EspelhoGuias {
     totalIrrfS5012: number;
     totalEsperadoDarf: number;
     somaS5001: number;
-    somaInssCalc: number;
+    somaInssCalc: number | null;
     somaS5002: number;
     somaIrrfRetido: number;
     itensInss: ItemReceitaGuia[];
@@ -64,7 +64,7 @@ export interface EspelhoGuias {
     totalS5013: number;
     baseS5013: number;
     somaS5003: number;
-    somaFgtsCalc: number;
+    somaFgtsCalc: number | null;
     desligamentosComMulta: number;
     vencimento: string;
   };
@@ -108,8 +108,14 @@ const CR_FALLBACK: Record<string, string> = {
   '356201': 'IRRF — Participação nos Lucros ou Resultados (PLR)',
 };
 
-/** Motivos de desligamento (Tabela 19) que geram multa indenizatória do FGTS (40% ou 20%). */
-const MOTIVOS_MULTA_FGTS = new Set(['02', '03', '05', '33']);
+/**
+ * Motivos de desligamento (Tabela 19) com multa do FGTS: Lei 8.036/1990, art. 18
+ * (40%; 20% na culpa recíproca e na força maior) e CLT, art. 484-A (acordo, 20%).
+ */
+const MOTIVOS_MULTA_FGTS = new Set(['02', '03', '05', '17', '27', '33']);
+const MOTIVOS_MULTA_20 = new Set(['05', '27', '33']);
+/** Transferência, sucessão e mudança cadastral: não há rescisão nem verbas a pagar. */
+const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '13', '34', '36', '37', '43', '44']);
 
 function descreverCrSeguro(codigo: string): string {
   const limpo = codigo.trim();
@@ -132,9 +138,34 @@ function hojeBrasiliaIso(): string {
   return new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
 }
 
+/** Domingo de Páscoa (algoritmo gregoriano de Meeus). */
+function pascoa(ano: number): number {
+  const a = ano % 19;
+  const b = Math.floor(ano / 100);
+  const c = ano % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  return Date.UTC(ano, Math.floor(n / 31) - 1, (n % 31) + 1);
+}
+
+/**
+ * Feriados nacionais e bancários, que antecipam o vencimento (o MTE adota o calendário
+ * bancário do Banco Central). Feriados estaduais e municipais não entram.
+ */
+function feriadoBancario(dt: Date): boolean {
+  const ano = dt.getUTCFullYear();
+  const mmdd = dt.toISOString().slice(5, 10);
+  if (['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '12-25'].includes(mmdd)) return true;
+  if (mmdd === '11-20') return ano >= 2024; // Lei 14.759/2023
+  // segunda e terça de carnaval, sexta-feira santa e Corpus Christi
+  return [-48, -47, -2, 60].includes(Math.round((dt.getTime() - pascoa(ano)) / 86_400_000));
+}
+
 /**
  * Calcula a data útil anterior para um dia-alvo (ex.: dia 20 do mês seguinte),
- * antecipando sábado e domingo para sexta-feira.
+ * antecipando fins de semana e feriados nacionais/bancários.
  * `mes` é 1-based (1 = janeiro .. 12 = dezembro).
  */
 export function calcularDataUtilAnterior(ano: number, mes: number, dia: number): string {
@@ -143,9 +174,7 @@ export function calcularDataUtilAnterior(ano: number, mes: number, dia: number):
   const ultDia = new Date(Date.UTC(anoNorm, mesNorm, 0)).getUTCDate();
   const diaNorm = Math.max(1, Math.min(ultDia, Math.trunc(dia)));
   const dt = new Date(Date.UTC(anoNorm, mesNorm - 1, diaNorm));
-  const dow = dt.getUTCDay();
-  if (dow === 6) dt.setUTCDate(dt.getUTCDate() - 1); // sábado → sexta
-  else if (dow === 0) dt.setUTCDate(dt.getUTCDate() - 2); // domingo → sexta
+  while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6 || feriadoBancario(dt)) dt.setUTCDate(dt.getUTCDate() - 1);
   return dt.toISOString().slice(0, 10);
 }
 
@@ -233,7 +262,15 @@ export function calcularEspelhoGuias(
   const individuaisIr = d.doPeriodo('S-5002', comp);
   const individuaisFgts = d.doPeriodo('S-5003', comp);
   const somaS5001 = somar(individuaisCp.flatMap(e => desc(e.raiz, 'vrCpSeg').map(n => numSeguro(n.no.t))));
-  const somaInssCalc = somar(listaFolha.map((t) => num(t.bases.inssTotalCalc)));
+  // trabalhador sem recálculo fica fora dos dois lados da comparação
+  const comparavel = (campo: 'inssTotalCalc' | 'fgtsCalc') => {
+    const sem = new Set(listaFolha.filter((t) => num(t.bases[campo]) == null).map((t) => t.cpf));
+    const com = listaFolha.filter((t) => !sem.has(t.cpf));
+    return { sem, soma: com.length ? somar(com.map((t) => num(t.bases[campo]))) : null };
+  };
+  const inssRecalc = comparavel('inssTotalCalc');
+  const fgtsRecalc = comparavel('fgtsCalc');
+  const somaInssCalc = inssRecalc.soma;
   const somaS5002 = somarS5002Periodo(individuaisIr);
   const somaIrrfRetido = somar(
     listaFolha.flatMap((t) =>
@@ -244,7 +281,7 @@ export function calcularEspelhoGuias(
   );
   const fgtsIndividual = somaFgts5003(individuaisFgts, 'dpsFGTS');
   const somaS5003 = fgtsIndividual.valor;
-  const somaFgtsCalc = somar(listaFolha.map((t) => num(t.bases.fgtsCalc)));
+  const somaFgtsCalc = fgtsRecalc.soma;
 
   // 3) S-5011 (INSS Consolidado — base DCTFWeb)
   const s5011 = d.doPeriodo('S-5011', comp, indApuracao);
@@ -329,7 +366,7 @@ export function calcularEspelhoGuias(
     diasRestantes: diasDctf,
     vencido: diasDctf < 0,
     detalhe: dctfwebDisponivel
-      ? `DARF esperado: R$ ${fmtMoeda(totalEsperadoDarf)} (INSS S-5011 R$ ${fmtMoeda(totalInssS5011)} + IRRF S-5012 R$ ${fmtMoeda(totalIrrfS5012)}).`
+      ? `DARF esperado: R$ ${fmtMoeda(totalEsperadoDarf)} (INSS S-5011 ${s5011.length ? `R$ ${fmtMoeda(totalInssS5011)}` : '[AUSENTE]'} + IRRF S-5012 ${s5012.length ? `R$ ${fmtMoeda(totalIrrfS5012)}` : '[AUSENTE]'}).`
       : 'S-5011/S-5012 ainda não importados para esta competência.',
   });
 
@@ -342,7 +379,7 @@ export function calcularEspelhoGuias(
     vencido: diasFgts < 0,
     detalhe: fgtsDisponivel
       ? `FGTS consolidado (S-5013): R$ ${fmtMoeda(totalS5013)} sobre base de R$ ${fmtMoeda(baseS5013)}.`
-      : `S-5013 não importado (Σ S-5003: R$ ${fmtMoeda(somaS5003)} · FGTS recalculado: R$ ${fmtMoeda(somaFgtsCalc)}).`,
+      : `S-5013 não importado (Σ S-5003: R$ ${fmtMoeda(somaS5003)} · FGTS recalculado: ${somaFgtsCalc == null ? '[AUSENTE]' : `R$ ${fmtMoeda(somaFgtsCalc)}`}).`,
   });
 
   const prefixoComp = eh13 ? `${comp}-` : comp;
@@ -354,6 +391,7 @@ export function calcularEspelhoGuias(
     if (!dataIso.startsWith(prefixoComp)) continue;
 
     const mtv = txt(ev.raiz, 'infoDeslig/mtvDeslig') ?? '';
+    if (MOTIVOS_SEM_RESCISAO.has(mtv)) continue;
     const temMulta = MOTIVOS_MULTA_FGTS.has(mtv);
     if (temMulta) desligamentosComMulta++;
 
@@ -362,7 +400,7 @@ export function calcularEspelhoGuias(
     const nomeTrab = ev.cpf ? str(cadastro(d, ev.cpf, dataIso).nome) : undefined;
     const ident = nomeTrab || (ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId);
     const descMotivo = MTV_DESLIG[mtv] ? `${mtv} - ${MTV_DESLIG[mtv]}` : mtv || 'não informado';
-    const pctMulta = mtv === '05' || mtv === '33' ? '20%' : '40%';
+    const pctMulta = MOTIVOS_MULTA_20.has(mtv) ? '20%' : '40%';
 
     prazos.push({
       tipo: 'rescisao',
@@ -372,7 +410,8 @@ export function calcularEspelhoGuias(
       vencido: diasRestantes < 0,
       detalhe:
         `Desligamento em ${dtBr(dataIso)} (prazo CLT art. 477 §6º: +10 dias). Motivo: ${descMotivo}.` +
-        (temMulta ? ` Gera guia rescisória com multa FGTS (${pctMulta}) no FGTS Digital.` : ''),
+        (temMulta ? ` Gera guia rescisória com multa FGTS (${pctMulta}) no FGTS Digital.` : '') +
+        (mtv === '27' ? ' A força maior precisa ser reconhecida pela Justiça do Trabalho.' : ''),
     });
   }
 
@@ -430,11 +469,17 @@ export function calcularEspelhoGuias(
     }
   }
 
-  if (somaS5001 > 0 && somaInssCalc > 0) {
-    const difInssCalc = arred(somaS5001 - somaInssCalc);
+  const s5001Comparavel = somar(
+    individuaisCp.filter((e) => !inssRecalc.sem.has(e.cpf ?? '')).flatMap((e) => desc(e.raiz, 'vrCpSeg').map((n) => numSeguro(n.no.t))),
+  );
+  if (inssRecalc.sem.size) {
+    avisos.push(`${inssRecalc.sem.size} trabalhador(es) sem recálculo de INSS ficaram fora da comparação com o S-5001.`);
+  }
+  if (s5001Comparavel > 0 && somaInssCalc != null) {
+    const difInssCalc = arred(s5001Comparavel - somaInssCalc);
     if (Math.abs(difInssCalc) > tol) {
       avisos.push(
-        `Diferença de R$ ${fmtMoeda(difInssCalc)} entre Σ S-5001 (R$ ${fmtMoeda(somaS5001)}) e Σ INSS recalculado [CALC] (R$ ${fmtMoeda(somaInssCalc)}).`,
+        `Diferença de R$ ${fmtMoeda(difInssCalc)} entre Σ S-5001 (R$ ${fmtMoeda(s5001Comparavel)}) e Σ INSS recalculado [CALC] (R$ ${fmtMoeda(somaInssCalc)}).`,
       );
     }
   }
@@ -459,11 +504,15 @@ export function calcularEspelhoGuias(
     }
   }
 
-  if (somaS5003 > 0 && somaFgtsCalc > 0) {
-    const difFgtsCalc = arred(somaS5003 - somaFgtsCalc);
+  const s5003Comparavel = somaFgts5003(individuaisFgts.filter((e) => !fgtsRecalc.sem.has(e.cpf ?? '')), 'dpsFGTS').valor;
+  if (fgtsRecalc.sem.size) {
+    avisos.push(`${fgtsRecalc.sem.size} trabalhador(es) sem recálculo de FGTS ficaram fora da comparação com o S-5003.`);
+  }
+  if (s5003Comparavel > 0 && somaFgtsCalc != null) {
+    const difFgtsCalc = arred(s5003Comparavel - somaFgtsCalc);
     if (Math.abs(difFgtsCalc) > tol) {
       avisos.push(
-        `Diferença de R$ ${fmtMoeda(difFgtsCalc)} entre Σ S-5003 (R$ ${fmtMoeda(somaS5003)}) e Σ FGTS recalculado [CALC] (R$ ${fmtMoeda(somaFgtsCalc)}).`,
+        `Diferença de R$ ${fmtMoeda(difFgtsCalc)} entre Σ S-5003 (R$ ${fmtMoeda(s5003Comparavel)}) e Σ FGTS recalculado [CALC] (R$ ${fmtMoeda(somaFgtsCalc)}).`,
       );
     }
   }

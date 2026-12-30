@@ -305,10 +305,16 @@ export interface Cadastro {
 }
 
 export function cadastro(d: Dados, cpf: string, ateData: string, nomeRemun?: { ev: EvCarregado; c?: Ctx }): Cadastro {
-  const adm = d.doTrabalhador('S-2200', cpf)[0] ?? d.doTrabalhador('S-2300', cpf)[0];
+  // readmissão e sucessão de vínculo: vale o cadastro da admissão mais recente até a data
+  const admissoes = [...d.doTrabalhador('S-2200', cpf), ...d.doTrabalhador('S-2300', cpf)].sort(
+    (a, b) => (a.dataRef ?? '').localeCompare(b.dataRef ?? '') || a.ordem.localeCompare(b.ordem),
+  );
+  const anteriores = admissoes.filter((e) => (e.dataRef ?? '') <= ateData);
+  const adm = anteriores.at(-1) ?? admissoes[0];
+  const desde = anteriores.at(-1)?.dataRef ?? '';
   const alt = d
     .doTrabalhador('S-2205', cpf)
-    .filter((e) => (e.dataRef ?? '') <= ateData)
+    .filter((e) => (e.dataRef ?? '') <= ateData && (e.dataRef ?? '') >= desde)
     .sort((a, b) => (a.dataRef ?? '').localeCompare(b.dataRef ?? '') || a.ordem.localeCompare(b.ordem))
     .pop();
   const altDados = alt ? um(alt.raiz, 'alteracao/dadosTrabalhador') : undefined;

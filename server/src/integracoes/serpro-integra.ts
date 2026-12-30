@@ -13,6 +13,7 @@ import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento } from '../db/armazenamento.js';
 import { calcularEspelhoGuias } from '../dominio/guias.js';
 import { log } from '../util/log.js';
+import { credenciaisTls } from './certificado.js';
 import { lerCertificadoCofre, type CertificadoCofre } from './cofre.js';
 
 export type AmbienteSerpro = 'producao' | 'trial';
@@ -455,7 +456,7 @@ function registrarConsumoSerpro(
 // 3. Cliente HTTPS / mTLS + Autenticação Oficial SERPRO (Cache apenas em RAM)
 // ---------------------------------------------------------------------------
 
-function requisicaoHttpsSerpro(
+async function requisicaoHttpsSerpro(
   urlStr: string,
   opcoes: {
     method: 'POST' | 'GET';
@@ -470,7 +471,9 @@ function requisicaoHttpsSerpro(
     return Promise.reject(new Error('O conector SERPRO permite exclusivamente comunicação HTTPS.'));
   }
   const bodyBuf = opcoes.body !== undefined ? Buffer.from(opcoes.body, 'utf8') : undefined;
-  const pfx = opcoes.cert ? Buffer.from(opcoes.cert.pfxBase64, 'base64') : undefined;
+  const tls = opcoes.cert
+    ? await credenciaisTls(Buffer.from(opcoes.cert.pfxBase64, 'base64'), opcoes.cert.passphrase)
+    : {};
 
   return new Promise((resolve, reject) => {
     const req = https.request(
@@ -480,7 +483,7 @@ function requisicaoHttpsSerpro(
         port: url.port || 443,
         path: `${url.pathname}${url.search}`,
         method: opcoes.method,
-        ...(pfx ? { pfx, passphrase: opcoes.cert?.passphrase } : {}),
+        ...tls,
         rejectUnauthorized: true,
         timeout: opcoes.timeoutMs ?? 30_000,
         headers: {
@@ -492,6 +495,7 @@ function requisicaoHttpsSerpro(
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('aborted', () => reject(new Error('A conexão com o SERPRO caiu antes do fim da resposta.')));
         res.on('end', () => {
           resolve({
             status: res.statusCode ?? 0,
@@ -556,7 +560,12 @@ export async function autenticarSerpro(
     if (resp.status < 200 || resp.status >= 300) {
       throw new Error(`Falha na autenticação OAuth2 SERPRO Trial (HTTP ${resp.status}).`);
     }
-    const json = JSON.parse(resp.texto) as { access_token?: string; jwt_token?: string; expires_in?: number };
+    let json: { access_token?: string; jwt_token?: string; expires_in?: number };
+    try {
+      json = JSON.parse(resp.texto) as typeof json;
+    } catch {
+      throw new Error('Resposta inválida do servidor de autenticação SERPRO.');
+    }
     if (!json.access_token) {
       throw new Error('Resposta de autenticação SERPRO Trial sem access_token.');
     }
@@ -715,23 +724,33 @@ export async function chamarServicoSerpro<T = unknown>(
     },
   };
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${sessao.accessToken}`,
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (sessao.jwtToken) {
-    headers.jwt_token = sessao.jwtToken;
-  }
-
-  const resp = await requisicaoHttpsSerpro(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-
   const servicoChave = `${params.idSistema}/${params.idServico}`;
   const custoUnitario = params.ehGuia ? cfg.custoMedioGuia : cfg.custoMedioConsulta;
+  const enviar = async (credencial: typeof sessao) => {
+    try {
+      return await requisicaoHttpsSerpro(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${credencial.accessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(credencial.jwtToken ? { jwt_token: credencial.jwtToken } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      // Sem resposta, o SERPRO pode ter processado e cobrado: conta no teto do mês.
+      if (!/ENOTFOUND|ECONNREFUSED|EAI_AGAIN/.test((e as Error).message)) {
+        registrarConsumoSerpro(arm, servicoChave, custoUnitario, contribDig);
+      }
+      throw e;
+    }
+  };
+
+  let resp = await enviar(sessao);
+  // Token revogado antes do prazo: o pedido nem foi processado, então renova e tenta uma vez.
+  if (resp.status === 401) resp = await enviar(await autenticarSerpro(arm, true));
+
   const consumoDepois = registrarConsumoSerpro(arm, servicoChave, custoUnitario, contribDig);
 
   let bruto: unknown = null;
@@ -877,7 +896,10 @@ function extrairValorNumericoRecursivo(obj: unknown, chavesAlvo: Set<string>, pr
   const rec = obj as Record<string, unknown>;
   for (const [k, v] of Object.entries(rec)) {
     if (chavesAlvo.has(k.toLowerCase())) {
-      const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.replace(',', '.')) : NaN;
+      const s = typeof v === 'string' ? v.trim() : '';
+      // "1.234,56" (brasileiro) perde os pontos de milhar; "1234.56" fica como está.
+      const n =
+        typeof v === 'number' ? v : s ? Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s) : NaN;
       if (Number.isFinite(n)) return arred2(n);
     }
   }

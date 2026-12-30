@@ -1,0 +1,27 @@
+.emp-barra {display:flex;flex-wrap:wrap;gap:var(--e3);align-items:flex-end}
+.emp-barra .emp-busca {flex:1 1 260px}
+.emp-barra input, .emp-barra select {width:100%}
+.emp-conta {margin-left:auto;padding-bottom:8px}
+.emp-tabela td {vertical-align:top}
+.emp-nome {min-width:240px;overflow-wrap:anywhere}
+.emp-nome .botao.link {height:auto;min-height:24px;padding:0;text-align:left;white-space:normal;font-weight:650;margin-right:var(--e2)}
+.emp-alertas {display:flex;flex-wrap:wrap;gap:var(--e1)}
+.emp-excluir {display:flex;flex-wrap:wrap;gap:var(--e2);align-items:center;justify-content:space-between;border-top:1px solid var(--cor-borda-suave);padding-top:var(--e3);margin-top:var(--e2)}
+
+@media screen and (min-width:651px) and (max-width:1100px) {
+  table.dados.emp-tabela th, table.dados.emp-tabela td {padding-inline:7px}
+  .emp-nome {min-width:180px}
+}
+@media screen and (max-width:650px) {
+  .emp-barra input, .emp-barra select, .emp-tabela .botao.pequeno, .emp-excluir .botao {min-height:40px}
+  .emp-tabela, .emp-tabela tbody {display:block;width:100%}
+  .emp-tabela thead {display:block}
+  .emp-tabela thead tr {display:flex;flex-wrap:wrap}
+  table.dados.emp-tabela thead th {position:static;border:0;text-align:left;padding:0 8px}
+  .emp-tabela thead tr {background:var(--cor-superficie-2)}
+  .emp-tabela thead th button {min-height:40px}
+  .emp-tabela thead th:last-child {display:none}
+  .emp-tabela tbody tr {display:block;border-bottom:1px solid var(--cor-borda-suave);padding:8px 0}
+  table.dados.emp-tabela tbody td {display:block;border:0;padding:3px 10px;min-width:0;text-align:left}
+  .emp-tabela td[data-rotulo]::before {content:attr(data-rotulo) ": ";color:var(--cor-texto-3)}
+}

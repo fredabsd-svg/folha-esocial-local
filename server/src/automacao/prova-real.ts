@@ -282,7 +282,8 @@ export function calcularProvaReal(
 
   // 3. Δ INSS > 0,05 ou Δ IRRF > 0,05, com |Δ FGTS| <= 0,05 (ou S-5013 ausente)
   if (inssFalta || irrfFalta) {
-    const fgtsZerado = deltaFgts !== null && Math.abs(deltaFgts) <= TOLERANCIA;
+    // diferença no CR 1082 é de empregado, mesmo com o FGTS conferido
+    const fgtsZerado = deltaFgts !== null && Math.abs(deltaFgts) <= TOLERANCIA && delta1082 <= TOLERANCIA;
     if (fgtsZerado) {
       const partesDelta: string[] = [];
       if (inssFalta) partesDelta.push(`Δ INSS R$ ${fmt(deltaInss)}`);
