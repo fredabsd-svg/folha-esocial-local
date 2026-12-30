@@ -5,7 +5,7 @@
 import { arred, somar, ultimoDiaMes } from '../calculo/regras.js';
 import type { Campo, Documento, Linha, Val } from '../compartilhado/tipos.js';
 import { cadastro, contrato, descricaoTipo } from '../dominio/cadastros.js';
-import { num, va, vc } from '../dominio/dados.js';
+import { juntarMotivos, num, va, vc } from '../dominio/dados.js';
 import { consolidarFgts5013, somarS5002Periodo } from '../dominio/totalizadores.js';
 import { somaFgts5003, type Conferencia, descricaoCategoria, type ItemRem, montarFolha, type TrabalhadorFolha } from '../dominio/folha.js';
 import { descrever, descreverCr, NAT_RUBR, UND_SAL_FIXO } from '../esocial/catalogo.js';
@@ -906,7 +906,7 @@ export function divergencias(cx: Contexto): Documento {
           xml: c.referencias.find((r) => r.val.v !== null)?.val ?? null,
           dif: c.diferenca,
           sit: STATUS[c.status],
-          obs: c.obs ?? (c.calculado.c?.incompleto ?? []).join('; '),
+          obs: c.obs ?? juntarMotivos(c.calculado.c?.incompleto),
         }),
       );
     }

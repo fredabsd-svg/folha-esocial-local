@@ -362,7 +362,7 @@ export function vc(valor: number | string | null, ref: RefCalculo, f?: Formato):
       o: 'ausente',
       f,
       c: ref,
-      obs: `Não calculado: ${(ref.incompleto ?? ['dados insuficientes']).join('; ')}`,
+      obs: `Não calculado: ${juntarMotivos(ref.incompleto) || 'dados insuficientes'}`,
     };
   }
   return { v: valor, o: 'calculado', f, c: ref };
@@ -396,3 +396,7 @@ export function vxOuComp(
 export const num = (v: Val | undefined): number | null => (v && typeof v.v === 'number' ? v.v : null);
 export const str = (v: Val | undefined): string | undefined =>
   v && v.v !== null && v.v !== undefined ? String(v.v) : undefined;
+
+/** Une motivos em uma frase: cada um pode ou não terminar com ponto na origem. */
+export const juntarMotivos = (motivos: string[] | undefined): string =>
+  (motivos ?? []).map((m) => m.trim().replace(/\.+$/, '')).filter(Boolean).join('; ');

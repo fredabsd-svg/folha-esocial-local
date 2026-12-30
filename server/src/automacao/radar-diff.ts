@@ -22,6 +22,7 @@ import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento, DB } from '../db/armazenamento.js';
 import { versoesTabela } from '../dominio/cadastros.js';
 import { Dados } from '../dominio/dados.js';
+import { MOTIVOS_SEM_RESCISAO } from '../dominio/guias.js';
 import { dtBr } from '../dominio/folha.js';
 import { consolidarFgts5013 } from '../dominio/totalizadores.js';
 import { lerIaCofre } from '../integracoes/cofre.js';
@@ -142,9 +143,6 @@ function itensS1200(arvoreJson: string): Record<string, number> | null {
     return null;
   }
 }
-
-/** Transferências não encerram o contrato: não há prazo do art. 477 da CLT (Tabela 19). */
-const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '43']);
 
 /** S-2299 que de fato encerra contrato. S-2399 (autônomo, sócio, estagiário) não segue o art. 477. */
 function desligamentosComPrazo(d: Dados) {

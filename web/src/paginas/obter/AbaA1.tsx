@@ -447,16 +447,16 @@ export function AbaConexaoDiretaA1() {
             onClick={() => ir('automacao/empresa-nova')}
           >
             <IconeRadar size={14} />
-            <span>Central de Automação</span>
+            <span>Guias e automação</span>
           </button>
         </div>
 
-        {/* Medidor QuotaGuard A1 + Calendar Guard */}
+        {/* Cota diária de consultas do eSocial */}
         {cota && (
           <div className="medidor-box">
             <div className="medidor-topo">
               <div className="linha">
-                <strong>Cota Diária Oficial (QuotaGuard A1 · {cota.dataBrt})</strong>
+                <strong>Consultas permitidas hoje ({cota.dataBrt})</strong>
                 <Etiqueta
                   classe={
                     cota.restantes <= 0
@@ -506,7 +506,7 @@ export function AbaConexaoDiretaA1() {
         </Aviso>
 
         <div className="grade grade-2">
-          <Campo rotulo="Empresa alvo" id="sync-emp" ajuda="Cadastre novas empresas em Cadastros › Empresas.">
+          <Campo rotulo="Empresa alvo" id="sync-emp" ajuda="Cadastre novas empresas em Escritório › Empresas.">
             <select id="sync-emp" value={emp} onChange={(e) => setEmp(e.target.value)}>
               <option value="">Selecione a empresa…</option>
               {empresas.map((e) => (

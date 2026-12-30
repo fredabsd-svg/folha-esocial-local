@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react';
 import { api, baixarPost, qs } from '../api';
-import { Campo, CartaoKpi, Erro, Etiqueta, Modal, Skeleton } from '../componentes';
+import { Campo, Erro, Etiqueta, Modal, Skeleton } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
 import { competencia as fmtComp, dataHora, documentoEmpresa, moeda } from '../formato';
-import { BarraCobertura, GraficoBarrasHorizontais, GraficoEvolucaoFolha } from '../graficos';
+import { GraficoBarrasHorizontais, GraficoEvolucaoFolha, type PontoFolha } from '../graficos';
 import {
-  IconeAlerta,
   IconeBusca,
   IconeCarteira,
   IconeGrafico,
@@ -13,16 +12,17 @@ import {
   IconePainel,
   IconeRelatorio,
   IconeUpload,
-  IconeUsuarios,
   IconeZip,
 } from '../icones';
+import { Fechamento, type Cobertura } from './PainelFechamento';
+import './Painel.css';
 
 interface ResumoComp {
   competencia: string;
   trabalhadores: number;
-  proventos: number;
-  descontos: number;
-  liquido: number;
+  proventos: number | null;
+  descontos: number | null;
+  liquido: number | null;
   pago: number | null;
   demonstrativos: number;
   pagamentosIdentificados: number;
@@ -52,16 +52,6 @@ interface DadosPainel {
     resumo: ResumoComp[];
     totalPeriodos: number;
   };
-}
-
-interface Cobertura {
-  s1000: number;
-  s1010: number;
-  rubricasDoRecibo: number;
-  s2200: number;
-  razaoSocial: boolean;
-  trabalhadoresSemCadastro: number;
-  rubricasSemDescricao: number;
 }
 
 const TIPOS_PACOTE_PADRAO: Array<{ id: string; rotulo: string }> = [
@@ -110,24 +100,13 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
   const res = dados?.empresa?.resumo ?? [];
   const compAtiva = competencia || res[0]?.competencia || '';
   const atual = res.find(r => r.competencia === compAtiva) ?? null;
-  const pares = res.filter(r => r.competencia.length === compAtiva.length && r.trabalhadores > 0 && !r.totaisParciais);
-  const anterior = pares.find(r => r.competencia < compAtiva) ?? null;
-  const inicioGrafico = Math.max(0, pares.findIndex(r => r.competencia === compAtiva) - 5);
-  const resCrono = pares.slice(inicioGrafico, inicioGrafico + 8).reverse();
-
-  const deltaProventos = useMemo(() => {
-    if (!atual || !anterior || !anterior.proventos) return null;
-    return ((atual.proventos - anterior.proventos) / anterior.proventos) * 100;
-  }, [atual, anterior]);
-
-  const percDescontos = useMemo(() => {
-    if (!atual || !atual.proventos) return null;
-    return (atual.descontos / atual.proventos) * 100;
-  }, [atual]);
-
-  const percentual = atual?.demonstrativos ? Math.floor(100 * atual.conciliados / atual.demonstrativos) : null;
-  const pagamentosParciais = atual && atual.pagamentosIdentificados < atual.demonstrativos;
   const comTotais = atual && atual.trabalhadores > 0 && !atual.totaisParciais;
+  const completo = (r: ResumoComp) => r.trabalhadores > 0 && !r.totaisParciais;
+  const anterior = res.find((r) => r.competencia.length === compAtiva.length && r.competencia < compAtiva && completo(r)) ?? null;
+  const variacao = comTotais && anterior?.proventos ? ((atual.proventos! - anterior.proventos) / anterior.proventos) * 100 : null;
+  const percDescontos = comTotais && atual.proventos ? (atual.descontos! / atual.proventos) * 100 : null;
+  const serie = useMemo(() => serieContinua(res, compAtiva), [dados, compAtiva]);
+  const pct = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
 
   const empresasFiltradas = useMemo(() => {
     const termo = buscaCarteira.trim().toLowerCase();
@@ -253,22 +232,10 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
         <div className="pilha" style={{ gap: 'var(--e2)' }}>
           <div className="linha" style={{ gap: 'var(--e3)' }}>
             <h1>{visao === 'ativa' ? 'Visão geral' : 'Carteira de empresas'}</h1>
-            <div
-              role="group"
-              aria-label="Modo de visualização do painel"
-              style={{
-                display: 'inline-flex',
-                gap: 4,
-                padding: 3,
-                borderRadius: 'var(--raio)',
-                background: 'var(--cor-superficie-2)',
-                border: '1px solid var(--cor-borda-suave)',
-              }}
-            >
+            <div role="group" aria-label="Modo de visualização do painel" className="painel-visao">
               <button
                 type="button"
                 className={`botao pequeno ${visao === 'ativa' ? 'primario' : ''}`}
-                style={visao === 'ativa' ? undefined : { border: '1px solid transparent', background: 'transparent', boxShadow: 'none' }}
                 aria-pressed={visao === 'ativa'}
                 onClick={() => setVisao('ativa')}
               >
@@ -278,7 +245,6 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
               <button
                 type="button"
                 className={`botao pequeno ${visao === 'carteira' ? 'primario' : ''}`}
-                style={visao === 'carteira' ? undefined : { border: '1px solid transparent', background: 'transparent', boxShadow: 'none' }}
                 aria-pressed={visao === 'carteira'}
                 onClick={() => setVisao('carteira')}
               >
@@ -429,73 +395,66 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
         </section>
       ) : (
         <>
-          {atual?.totaisParciais && <a className="linha" href="#/pendencias"><IconeAlerta size={16}/> Faltam dados para totalizar a folha. Revisar pendências →</a>}
-          <div className="grade grade-4 resumo-folha">
-            <CartaoKpi titulo="Proventos" valor={comTotais ? moeda(atual.proventos) : '—'} destaque="primario"
-              icone={<IconeGrafico size={17}/>}
-              detalhe={comTotais && deltaProventos !== null && anterior ?
-                (deltaProventos > 0 ? '+' : '') + deltaProventos.toLocaleString('pt-BR',{maximumFractionDigits:1}) + '% ante ' + fmtComp(anterior.competencia) : 'Total de vencimentos'} />
-            <CartaoKpi titulo="Descontos" valor={comTotais ? moeda(atual.descontos) : '—'} destaque="alerta"
-              icone={<IconeRelatorio size={17}/>}
-              detalhe={!comTotais || percDescontos === null ? 'Total de descontos' : percDescontos.toLocaleString('pt-BR',{maximumFractionDigits:1}) + '% dos proventos'} />
-            <CartaoKpi titulo="Líquido calculado" valor={comTotais ? moeda(atual.liquido) : '—'}
-              className="liquido-painel" destaque="sucesso" icone={<IconeCarteira size={17}/>}
-              detalhe={atual?.pago == null ? 'Sem pagamento vinculado' : (pagamentosParciais ? 'Pago parcial · ' : 'Pago · ') + moeda(atual.pago)} />
-            <CartaoKpi titulo="Trabalhadores" valor={atual?.trabalhadores ?? '—'} destaque="info"
-              icone={<IconeUsuarios size={17}/>} detalhe="Ver vínculos e eventos →" aoClicar={() => navegar('trabalhadores')} />
-          </div>
-
-          <div className="visual-folha">
-            <section className="cartao pilha" style={{ flex: '2 1 460px', minWidth: 0 }}>
-              <div className="cartao-titulo" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2>Evolução da folha</h2>
-                  <span className="legenda">{compAtiva.length === 4 ? '13º salário' : 'Folha mensal'} · Até 8 períodos com totais completos</span>
-                </div>
-                <IconeGrafico size={18} />
-              </div>
-              {resCrono.length ? (
-                <GraficoEvolucaoFolha
-                  dados={resCrono.map((r) => ({
-                    competencia: r.competencia,
-                    proventos: r.proventos,
-                    descontos: r.descontos,
-                    liquido: r.liquido,
-                    pago: r.pago,
-                    trabalhadores: r.trabalhadores,
-                    divergencias: r.divergencias,
-                  }))}
-                  competenciaAtiva={compAtiva}
-                  aoSelecionar={(c) => setCompetencia(c)}
-                />
-              ) : (
-                <p className="suave">Importe eventos periódicos (S-1200) para visualizar a evolução.</p>
-              )}
+          {compAtiva ? (
+            <Fechamento
+              empresa={empresa}
+              competencia={compAtiva}
+              versao={versaoDados}
+              demonstrativos={atual?.demonstrativos ?? 0}
+              pagos={atual?.pagamentosIdentificados ?? 0}
+              fechamento={atual?.fechamento ?? 'sem S-1299'}
+              cobertura={cobertura.dados}
+            />
+          ) : (
+            <section className="cartao">
+              <h2>Esta empresa ainda não tem folha importada</h2>
+              <p className="suave">Importe os eventos de remuneração (S-1200) e de pagamento (S-1210) para conferir a competência.</p>
+              <a className="botao primario" href="#/importacoes">Importar XMLs</a>
             </section>
+          )}
 
-            <section className="cartao conciliacao">
-              <div className="cartao-titulo"><h2>Conciliação dos líquidos</h2><a href="#/pendencias" className="pequeno">Revisar →</a></div>
-              <div className="anel-resumo">
-                <div className="anel-pagamentos">
-                  <svg viewBox="0 0 100 100" aria-hidden="true">
-                    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--cor-superficie-3)" strokeWidth="9"/>
-                    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--cor-primaria)" strokeWidth="9"
-                      pathLength="100" strokeDasharray={String(percentual ?? 0) + ' 100'} transform="rotate(-90 50 50)"/>
-                  </svg>
-                  <strong>{percentual === null ? '—' : percentual + '%'}</strong>
-                </div>
-                <div><strong>{atual?.conciliados ?? 0} de {atual?.demonstrativos ?? 0}</strong>
-                  <p className="legenda">demonstrativos conciliados com o S-1210, incluindo arredondamentos</p></div>
+          {atual && (
+            <dl className="painel-numeros">
+              <div>
+                <dt>Proventos</dt>
+                <dd className="num">{comTotais ? moeda(atual.proventos) : 'ausente'}</dd>
+                <dd className="legenda">{variacao === null ? 'Total de vencimentos' : `${variacao > 0 ? '+' : ''}${pct(variacao)}% sobre ${fmtComp(anterior!.competencia)}`}</dd>
               </div>
-              <dl>
-                <div><dt>Sem pagamento vinculado</dt><dd>{atual ? atual.demonstrativos - atual.pagamentosIdentificados : '—'}</dd></div>
-                <div><dt>Diferenças ou dados incompletos</dt><dd>{atual ? atual.pagamentosIdentificados - atual.conciliados : '—'}</dd></div>
-              </dl>
-              <a href="#/relatorios/folha_analitica/previa" className="botao"><IconeRelatorio size={16}/> Abrir folha analítica</a>
-            </section>
-          </div>
+              <div>
+                <dt>Descontos</dt>
+                <dd className="num">{comTotais ? moeda(atual.descontos) : 'ausente'}</dd>
+                <dd className="legenda">{percDescontos === null ? 'Total de descontos' : `Equivalem a ${pct(percDescontos)}% dos proventos`}</dd>
+              </div>
+              <div>
+                <dt>Líquido calculado</dt>
+                <dd className="num">{comTotais ? moeda(atual.liquido) : 'ausente'}</dd>
+                <dd className="legenda">{atual.totaisParciais ? <a href="#/pendencias">Faltam dados para totalizar</a> : 'Proventos menos descontos'}</dd>
+              </div>
+              <div>
+                <dt>Pago (S-1210)</dt>
+                <dd className="num">{atual.pago === null ? 'ausente' : moeda(atual.pago)}</dd>
+                <dd className="legenda">
+                  {atual.pagamentosIdentificados} de {atual.demonstrativos} demonstrativos com pagamento; {atual.conciliados} {atual.conciliados === 1 ? 'confere' : 'conferem'}
+                </dd>
+              </div>
+              <div>
+                <dt>Trabalhadores</dt>
+                <dd className="num">{atual.trabalhadores}</dd>
+                <dd className="legenda"><a href="#/trabalhadores">Abrir a lista</a></dd>
+              </div>
+            </dl>
+          )}
 
-          {cobertura.dados && !cobertura.carregando && <AvisoCobertura c={cobertura.dados} fechamento={atual?.fechamento} />}
+          {serie.length > 0 && (
+            <section className="cartao pilha">
+              <div>
+                <h2>Evolução da folha</h2>
+                <span className="legenda">{compAtiva.length === 4 ? '13º salário' : 'Folha mensal'}; meses sem dados completos aparecem marcados</span>
+              </div>
+              <GraficoEvolucaoFolha dados={serie} competenciaAtiva={compAtiva} aoSelecionar={setCompetencia} />
+            </section>
+          )}
+
           {/* Tabela de Competências */}
           <section className="cartao">
             <div className="cartao-titulo">
@@ -565,17 +524,7 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
                               <Etiqueta classe="alerta">{r.fechamento === 'reaberta' ? 'Reaberta' : 'Sem S-1299'}</Etiqueta>
                             )}
                           </td>
-                          <td className="linha" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              className="botao pequeno"
-                              onClick={() => {
-                                setCompetencia(r.competencia);
-                                navegar('relatorios');
-                              }}
-                            >
-                              Relatórios
-                            </button>
+                          <td onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
                               className="botao pequeno"
@@ -596,27 +545,10 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
             )}
           </section>
 
-          {/* Faixa compacta do acervo local */}
-          <div className="faixa-resumo-acervo cartao" style={{ padding: 'var(--e3) var(--e5)' }}>
-            <div className="linha" style={{ justifyContent: 'space-between' }}>
-              <div className="linha" style={{ gap: 'var(--e5)' }}>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.eventos.toLocaleString('pt-BR')}</strong> eventos ativos{' '}
-                  <span className="legenda num">({dados.geral.eventosInativos} inativos)</span>
-                </span>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.importacoes}</strong> importações
-                </span>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.empresas}</strong> empresa(s)
-                </span>
-                <span className="pequeno">
-                  <strong className="num">{dados.geral.relatorios}</strong> relatórios gerados
-                </span>
-              </div>
-              <a className="pequeno" href="#/eventos">Explorar eventos →</a>
-            </div>
-          </div>
+          <p className="legenda">
+            Base local: <span className="num">{dados.geral.eventos.toLocaleString('pt-BR')}</span> eventos ativos ({dados.geral.eventosInativos} inativos),{' '}
+            {dados.geral.importacoes} importações, {dados.geral.empresas} empresa(s), {dados.geral.relatorios} relatórios gerados.
+          </p>
 
           <div className="visual-acervo">
             <section className="cartao pilha" style={{ flex: '1 1 280px', minWidth: 0 }}>
@@ -754,62 +686,34 @@ export function Painel({ navegar }: { navegar: (r: string) => void }) {
   );
 }
 
-/** Exibe barra visual de cobertura cadastral e atalho direto para completar pendências. */
-function AvisoCobertura({ c, fechamento }: { c: Cobertura; fechamento?: string }) {
-  const itensBarra = [
-    { rotulo: 'Razão social', ok: c.razaoSocial, detalhe: c.razaoSocial ? 'Informada' : 'Completar em Empresas' },
-    {
-      rotulo: 'Rubricas (S-1010)',
-      ok: c.s1010 > 0 && c.rubricasSemDescricao === 0,
-      detalhe:
-        c.s1010 > 0
-          ? `${c.s1010} rubrica(s)`
-          : c.rubricasDoRecibo
-            ? `${c.rubricasSemDescricao} sem descrição`
-            : 'Ausente',
-    },
-    {
-      rotulo: 'Admissões (S-2200)',
-      ok: c.trabalhadoresSemCadastro === 0 && c.s2200 > 0,
-      detalhe: c.trabalhadoresSemCadastro ? `${c.trabalhadoresSemCadastro} sem cadastro` : `${c.s2200} vínculo(s)`,
-    },
-    {
-      rotulo: 'Fechamento (S-1299)',
-      ok: fechamento === 'fechada',
-      detalhe: fechamento === 'fechada' ? 'Fechada' : fechamento === 'reaberta' ? 'Reaberta' : 'Pendente',
-    },
-  ];
-
-  const alertas: string[] = [];
-  if (!c.razaoSocial) alertas.push('Razão social não informada (o S-1000 não traz esse campo).');
-  if (c.s1010 && c.rubricasSemDescricao) alertas.push(c.rubricasSemDescricao + ' rubrica(s) sem descrição.');
-  if (!c.s1010 && c.rubricasDoRecibo)
-    alertas.push(`S-1010 não importado: incidências lidas dos recibos; faltam descrições de ${c.rubricasSemDescricao} rubrica(s).`);
-  if (!c.s1010 && !c.rubricasDoRecibo)
-    alertas.push('Sem S-1010 e sem dados de rubricas nos recibos: peça “Tabela de rubricas” no eSocial Download.');
-  if (c.trabalhadoresSemCadastro)
-    alertas.push(`${c.trabalhadoresSemCadastro} trabalhador(es) sem S-2200: nome, cargo e salário ficam ausentes.`);
-
-  const precisaAcao = alertas.length > 0;
-  return (
-    <section className="cartao pilha" style={{ padding: 'var(--e4) var(--e5)' }}>
-      <BarraCobertura itens={itensBarra} />
-      {precisaAcao && (
-        <div className="linha" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-          <ul className="pequeno suave" style={{ margin: 0, paddingLeft: 18, flex: '1 1 360px' }}>
-            {alertas.map((a, idx) => (
-              <li key={idx}>{a}</li>
-            ))}
-          </ul>
-          <div className="linha">
-            <a className="botao pequeno primario" href="#/complementos">Completar cadastro</a>
-            <a className="botao pequeno" href="#/obter">
-              <IconeBusca size={14} />
-              Obter XMLs
-            </a>
-          </div>
-        </div>
-      )}
-    </section>
-  );
+/** Preenche os meses intermediários para que um buraco na base apareça como ausência. */
+function serieContinua(res: ResumoComp[], ativa: string): PontoFolha[] {
+  const mesmos = res.filter((r) => r.competencia.length === ativa.length);
+  if (!mesmos.length) return [];
+  const porComp = new Map(mesmos.map((r) => [r.competencia, r]));
+  const ordenadas = [...porComp.keys()].sort();
+  const chaves: string[] = [];
+  const anual = ativa.length === 4;
+  let c = ordenadas[0];
+  while (c <= ordenadas[ordenadas.length - 1] && chaves.length < 600) {
+    chaves.push(c);
+    if (anual) c = String(Number(c) + 1);
+    else {
+      const [a, m] = c.split('-').map(Number);
+      c = m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, '0')}`;
+    }
+  }
+  return chaves.map((chave) => {
+    const r = porComp.get(chave);
+    const ok = !!r && r.trabalhadores > 0 && !r.totaisParciais;
+    return {
+      competencia: chave,
+      proventos: ok ? r.proventos : null,
+      descontos: ok ? r.descontos : null,
+      liquido: ok ? r.liquido : null,
+      pago: ok ? r.pago : null,
+      trabalhadores: r?.trabalhadores ?? 0,
+      divergencias: r?.divergencias ?? 0,
+    };
+  });
 }

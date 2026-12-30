@@ -121,7 +121,9 @@ export function App() {
 
     const parseData = (ev: MessageEvent): Record<string, unknown> => {
       try {
-        return JSON.parse(String(ev.data ?? '{}')) as Record<string, unknown>;
+        // O servidor envia { tipo, dados, em }: o conteúdo está em `dados`.
+        const envelope = JSON.parse(String(ev.data ?? '{}')) as { dados?: Record<string, unknown> };
+        return envelope.dados ?? {};
       } catch {
         return {};
       }

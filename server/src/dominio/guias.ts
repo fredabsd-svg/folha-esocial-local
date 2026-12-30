@@ -12,7 +12,7 @@
 import { arred, diasEntre, fmtMoeda, somar, somarDias } from '../calculo/regras.js';
 import type { Tabelas } from '../calculo/tabelas.js';
 import type { Armazenamento } from '../db/armazenamento.js';
-import { descreverCr, MTV_DESLIG } from '../esocial/catalogo.js';
+import { descreverCr, MTV_DESLIG, MULTA_FGTS_POR_MOTIVO } from '../esocial/catalogo.js';
 import { desc, txt } from '../xml/arvore.js';
 import { cadastro } from './cadastros.js';
 import { Dados, num, str } from './dados.js';
@@ -45,15 +45,15 @@ export interface EspelhoGuias {
   reabertaS1298: boolean;
   dctfweb: {
     disponivel: boolean;
-    totalInssS5011: number;
-    totalSeguradosS5011: number;
-    totalPatronalS5011: number;
-    totalTerceirosS5011: number;
-    totalIrrfS5012: number;
-    totalEsperadoDarf: number;
-    somaS5001: number;
+    totalInssS5011: number | null;
+    totalSeguradosS5011: number | null;
+    totalPatronalS5011: number | null;
+    totalTerceirosS5011: number | null;
+    totalIrrfS5012: number | null;
+    totalEsperadoDarf: number | null;
+    somaS5001: number | null;
     somaInssCalc: number | null;
-    somaS5002: number;
+    somaS5002: number | null;
     somaIrrfRetido: number;
     itensInss: ItemReceitaGuia[];
     itensIrrf: ItemReceitaGuia[];
@@ -61,9 +61,9 @@ export interface EspelhoGuias {
   };
   fgtsDigital: {
     disponivel: boolean;
-    totalS5013: number;
-    baseS5013: number;
-    somaS5003: number;
+    totalS5013: number | null;
+    baseS5013: number | null;
+    somaS5003: number | null;
     somaFgtsCalc: number | null;
     desligamentosComMulta: number;
     vencimento: string;
@@ -108,14 +108,8 @@ const CR_FALLBACK: Record<string, string> = {
   '356201': 'IRRF — Participação nos Lucros ou Resultados (PLR)',
 };
 
-/**
- * Motivos de desligamento (Tabela 19) com multa do FGTS: Lei 8.036/1990, art. 18
- * (40%; 20% na culpa recíproca e na força maior) e CLT, art. 484-A (acordo, 20%).
- */
-const MOTIVOS_MULTA_FGTS = new Set(['02', '03', '05', '17', '27', '33']);
-const MOTIVOS_MULTA_20 = new Set(['05', '27', '33']);
 /** Transferência, sucessão e mudança cadastral: não há rescisão nem verbas a pagar. */
-const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '13', '34', '36', '37', '43', '44']);
+export const MOTIVOS_SEM_RESCISAO = new Set(['11', '12', '13', '34', '36', '37', '43', '44']);
 
 function descreverCrSeguro(codigo: string): string {
   const limpo = codigo.trim();
@@ -392,7 +386,7 @@ export function calcularEspelhoGuias(
 
     const mtv = txt(ev.raiz, 'infoDeslig/mtvDeslig') ?? '';
     if (MOTIVOS_SEM_RESCISAO.has(mtv)) continue;
-    const temMulta = MOTIVOS_MULTA_FGTS.has(mtv);
+    const temMulta = mtv in MULTA_FGTS_POR_MOTIVO;
     if (temMulta) desligamentosComMulta++;
 
     const dataLimite = somarDias(dataIso, 10);
@@ -400,7 +394,7 @@ export function calcularEspelhoGuias(
     const nomeTrab = ev.cpf ? str(cadastro(d, ev.cpf, dataIso).nome) : undefined;
     const ident = nomeTrab || (ev.cpf ? `CPF ${ev.cpf}` : ev.eventoId);
     const descMotivo = MTV_DESLIG[mtv] ? `${mtv} - ${MTV_DESLIG[mtv]}` : mtv || 'não informado';
-    const pctMulta = MOTIVOS_MULTA_20.has(mtv) ? '20%' : '40%';
+    const pctMulta = MULTA_FGTS_POR_MOTIVO[mtv] === 0.2 ? '20%' : '40%';
 
     prazos.push({
       tipo: 'rescisao',
@@ -569,6 +563,7 @@ export function calcularEspelhoGuias(
     motivoProntidao = 'Competência fechada com totalizadores conferidos no escopo desta apuração.';
   }
 
+  // Sem o evento, o total é desconhecido: null, nunca zero (a tela e a IA leriam "nada a pagar").
   return {
     empresa: empChave,
     competencia: comp,
@@ -578,15 +573,15 @@ export function calcularEspelhoGuias(
     reabertaS1298,
     dctfweb: {
       disponivel: dctfwebDisponivel,
-      totalInssS5011,
-      totalSeguradosS5011,
-      totalPatronalS5011,
-      totalTerceirosS5011,
-      totalIrrfS5012,
-      totalEsperadoDarf,
-      somaS5001,
+      totalInssS5011: s5011.length ? totalInssS5011 : null,
+      totalSeguradosS5011: s5011.length ? totalSeguradosS5011 : null,
+      totalPatronalS5011: s5011.length ? totalPatronalS5011 : null,
+      totalTerceirosS5011: s5011.length ? totalTerceirosS5011 : null,
+      totalIrrfS5012: s5012.length ? totalIrrfS5012 : null,
+      totalEsperadoDarf: dctfwebDisponivel ? totalEsperadoDarf : null,
+      somaS5001: individuaisCp.length ? somaS5001 : null,
       somaInssCalc,
-      somaS5002,
+      somaS5002: individuaisIr.length ? somaS5002 : null,
       somaIrrfRetido,
       itensInss,
       itensIrrf,
@@ -594,9 +589,9 @@ export function calcularEspelhoGuias(
     },
     fgtsDigital: {
       disponivel: fgtsDisponivel,
-      totalS5013,
-      baseS5013,
-      somaS5003,
+      totalS5013: fgtsDisponivel ? totalS5013 : null,
+      baseS5013: fgtsDisponivel ? baseS5013 : null,
+      somaS5003: individuaisFgts.length ? somaS5003 : null,
       somaFgtsCalc,
       desligamentosComMulta,
       vencimento: vencs.fgtsDigital,

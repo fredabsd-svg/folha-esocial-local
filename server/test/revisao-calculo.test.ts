@@ -191,3 +191,14 @@ describe('limites conferidos à mão', () => {
     expect(calcularFgts(1621.01, '103', '2026-01', tab).valor).toBe(32.42);
   });
 });
+
+describe('totalizador ausente', () => {
+  it('o espelho de guias devolve null, e não zero, quando o governo ainda não enviou o total', async () => {
+    const { arm } = await armComDemo();
+    const g = calcularEspelhoGuias(arm, EMPRESA, '2026-08', tab);
+    expect(g.dctfweb).toMatchObject({ disponivel: false, totalInssS5011: null, totalIrrfS5012: null, totalEsperadoDarf: null });
+    expect(g.fgtsDigital).toMatchObject({ disponivel: false, totalS5013: null, baseS5013: null });
+    expect(g.dctfweb.somaS5001).toBeGreaterThan(0);
+    arm.fechar();
+  });
+});
