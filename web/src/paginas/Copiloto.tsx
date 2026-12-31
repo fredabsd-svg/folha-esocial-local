@@ -5,16 +5,17 @@ import { api, qs } from '../api';
 import { SemEmpresa, Tabs } from '../componentes';
 import { useApp, useCarregar } from '../contexto';
 import { documentoEmpresa } from '../formato';
-import { IconeAjustes, IconeRadar, IconeSparkles } from '../icones';
+import { IconeAjustes, IconeCodigo, IconeRadar, IconeSparkles } from '../icones';
 import { Chat } from './copiloto/Chat';
 import { ConfigIa } from './copiloto/ConfigIa';
+import { OutraIa } from './copiloto/OutraIa';
 import { RaioX } from './copiloto/RaioX';
 import type { RespConfigCopiloto } from './copiloto/tipos';
 import { focarCampo, useConversa } from './copiloto/useConversa';
 
-type Aba = 'chat' | 'raio-x' | 'config';
+type Aba = 'chat' | 'raio-x' | 'config' | 'outra-ia';
 
-const normalizarAba = (raw?: string): Aba => (raw === 'config' || raw === 'raio-x' ? raw : 'chat');
+const normalizarAba = (raw?: string): Aba => (raw === 'config' || raw === 'raio-x' || raw === 'outra-ia' ? raw : 'chat');
 const CHAVE_PERGUNTA = 'folha.copiloto.pergunta';
 const PLANO_DE_ACAO = 'Recebi esta empresa agora: faça o Raio-X completo e monte um plano de ação';
 
@@ -87,11 +88,12 @@ function SessaoCopiloto({ abaInicial }: { abaInicial?: string }) {
             { id: 'chat', rotulo: 'Conversa', icone: <IconeSparkles size={15} /> },
             { id: 'raio-x', rotulo: 'Raio-X', icone: <IconeRadar size={15} /> },
             { id: 'config', rotulo: 'Configurar IA', icone: <IconeAjustes size={15} /> },
+            { id: 'outra-ia', rotulo: 'Outra IA', icone: <IconeCodigo size={15} /> },
           ]}
         />
       </div>
 
-      {aba !== 'config' && !empresa && <SemEmpresa />}
+      {aba !== 'config' && aba !== 'outra-ia' && !empresa && <SemEmpresa />}
       {aba === 'chat' && empresa && (
         <Chat
           conversa={conversa}
@@ -113,6 +115,7 @@ function SessaoCopiloto({ abaInicial }: { abaInicial?: string }) {
           iaConfigurada={!!cfg?.configurado}
         />
       )}
+      {aba === 'outra-ia' && <OutraIa />}
       {aba === 'config' && (
         <ConfigIa
           presets={configReq.dados?.presets ?? []}

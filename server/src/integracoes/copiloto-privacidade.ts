@@ -213,11 +213,18 @@ const identidade: Privacidade = {
   resolverArgumentos: (a) => a,
 };
 
+/** Quem já recebeu apelido, na ordem. Mantém "Trabalhador #3" sendo a mesma pessoa quando a base muda. */
+export interface OrdemApelidos {
+  cpfs: string[];
+  matriculas: string[];
+}
+
 export function criarPrivacidade(
   arm: Armazenamento,
   tab: Tabelas,
   empresa: string,
   ativa: boolean,
+  ordem?: OrdemApelidos,
 ): Privacidade {
   if (!ativa) return identidade;
 
@@ -229,6 +236,12 @@ export function criarPrivacidade(
   const nomesPorCpf = new Map<string, string[]>();
 
   const pessoas = listarTrabalhadores(arm.db, tab, empresa);
+  // Matrícula que saiu da base continua ocupando o número dela.
+  for (const m of ordem?.matriculas ?? []) {
+    const apelido = `Matrícula #${matriculas.size + 1}`;
+    matriculas.set(m, apelido);
+    reais.set(apelido, m);
+  }
   const registrarNome = (cpf: string, nome: string) => {
     const lista = nomesPorCpf.get(cpf) ?? [];
     if (!lista.some((n) => chaveNome(n) === chaveNome(nome))) lista.push(nome);
@@ -256,7 +269,15 @@ export function criarPrivacidade(
   }
 
   const parciais = new Map<string, Set<string>>(); // trecho do nome -> apelidos possíveis
-  for (const [, nomes] of nomesPorCpf) {
+  const conhecidos = ordem?.cpfs ?? [];
+  const emOrdem = [...conhecidos, ...[...nomesPorCpf.keys()].filter((c) => !conhecidos.includes(c))];
+  for (const cpf of emOrdem) {
+    const nomes = nomesPorCpf.get(cpf);
+    if (!nomes) {
+      // Pessoa excluída da base: o número fica reservado para não passar a outra.
+      mapaNomes.set(`\u0000${cpf}`, `Trabalhador #${new Set(mapaNomes.values()).size + 1}`);
+      continue;
+    }
     const apelido = apelidoParaNome(nomes[0]!, mapaNomes);
     reais.set(apelido, nomes[0]!);
     for (const nome of nomes) {
@@ -274,6 +295,11 @@ export function criarPrivacidade(
         parciais.set(t, donos);
       }
     }
+  }
+
+  if (ordem) {
+    ordem.cpfs = emOrdem;
+    ordem.matriculas = [...matriculas.keys()];
   }
 
   const infoEmp = empregador(d, d.competencias()[0] ?? new Date().toISOString().slice(0, 7));
@@ -318,7 +344,7 @@ export function criarPrivacidade(
   };
 
   const trocarMatriculas = (texto: string): string =>
-    texto.replace(
+    texto.replace(/(v[ií]nculo \()([^)]+)(\))/gi, (tudo, a: string, m: string, b: string) => (matriculas.has(m) ? a + matriculas.get(m) + b : tudo)).replace(
       /(matr[ií]culas?|matr\.)(\s*(?:n[º°.]|:|#)?\s*)([A-Za-z0-9._/-]*[A-Za-z0-9])/gi,
       (tudo, rotulo: string, meio: string, valor: string) => {
         const apelido = matriculas.get(valor);
@@ -328,6 +354,8 @@ export function criarPrivacidade(
 
   const texto = (t: string, dePergunta: boolean): string => {
     let s = t;
+    // O Id do evento carrega a raiz do CNPJ do empregador.
+    s = s.replace(/\bID[12][0-9A-Z]{14}\d{19}\b/g, '[id do evento]');
     for (const [padrao, apelido] of termosEmpresa) s = s.replace(padrao, apelido);
     s = mascararCpfEmTexto(s);
     s = substituirNomesConhecidos(trocarMatriculas(s), mapaNomes);
@@ -338,7 +366,7 @@ export function criarPrivacidade(
     const base = mascararPii(valor, mapaNomes);
     const caminhar = (v: unknown, chave?: string): unknown => {
       if (typeof v === 'string') {
-        if (chave === 'matricula' || chave === 'matriculaVal') return matriculas.get(v) ?? (v ? 'Matrícula não listada' : v);
+        if (chave === 'matricula' || chave === 'matriculaVal' || chave === 'mat') return matriculas.get(v) ?? (v ? 'Matrícula não listada' : v);
         if (chave === 'nascimento') return '[omitido]';
         return texto(v, false);
       }
@@ -346,7 +374,10 @@ export function criarPrivacidade(
       if (v && typeof v === 'object') {
         const o = v as Record<string, unknown>;
         if (ehObjetoVal(o) && typeof o.v === 'string') return { ...o, v: caminhar(o.v, chave) };
-        return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, caminhar(x, k)]));
+        // Campo de relatório ({ rotulo, val }): o assunto está no rótulo, não na chave.
+        const rotulo = typeof o.rotulo === 'string' ? semAcento(o.rotulo).toLowerCase() : '';
+        const assunto = /^matricula/.test(rotulo) ? 'matricula' : /nascimento/.test(rotulo) ? 'nascimento' : undefined;
+        return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, caminhar(x, k === 'val' && assunto ? assunto : k)]));
       }
       return v;
     };

@@ -78,6 +78,7 @@ A importação, a conferência e os relatórios rodam no seu computador. Integra
 - [Cálculos e limites da conferência](docs/AUDITORIA-CALCULOS.md)
 - [Roteiro de fechamento e testes dos relatórios](docs/AUDITORIA-RELATORIOS.md)
 - [Configuração, privacidade e testes da IA](docs/AUDITORIA-IA.md)
+- [Consultar a folha pelo Claude ou por outra IA (MCP), somente leitura](docs/CONECTAR-OUTRA-IA.md)
 
 Em **Copiloto IA → Conversa**, pergunte com suas palavras: "por que a folha não fecha?", "quem foi desligado?", "o que mudou em relação ao mês anterior?", "o que é o S-1298?". O modo **Consulta local** responde sem API e sem enviar nada: usa os XMLs importados, as regras do sistema e uma base de conhecimento do eSocial com fontes. Para perguntas abertas, ligue um modelo em **Configurar IA**, use **Testar conexão** e salve. O modelo consulta as mesmas ferramentas, e o sistema confere se cada valor citado existe nos dados. A **Revisão de código opcional** permite que o modelo consulte trechos do módulo escolhido na próxima mensagem e sugira mudanças para análise.
 
@@ -362,6 +363,8 @@ flowchart TB
 ```
 folha-esocial-local/
 ├─ iniciar.bat              inicialização com dois cliques (Windows)
+├─ conectar-claude.bat      liga o Claude para computador à consulta somente leitura
+├─ mcp/                     ponte MCP para outros programas de IA
 ├─ server/                  serviço local (Node.js + TypeScript + Fastify)
 │  ├─ src/xml/              leitura segura de XML e ZIP
 │  ├─ src/esocial/          catálogo, extração de eventos, retificações e exclusões

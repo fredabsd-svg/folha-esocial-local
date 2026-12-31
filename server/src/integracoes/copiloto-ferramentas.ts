@@ -518,13 +518,21 @@ export function normalizarArgumentos(args: Record<string, unknown>, disponiveis:
   return saida;
 }
 
-const INTERNOS = new Set(['eventoPk', 'eventoId', 'evento_id', 'importacaoId', 'arquivo']);
+const INTERNOS = new Set(['eventoPk', 'eventoId', 'evento_id', 'eventoAnteriorId', 'importacaoId', 'importacao_id', 'arquivo']);
 
 /**
  * Tira a procedência interna (arquivo, ID do evento, que traz a raiz do CNPJ): não ajuda
  * o modelo, ocupa boa parte do resultado e é dado que não precisa sair da máquina.
  */
 export function enxugar(dados: unknown): unknown {
+  // Detalhe guardado como texto JSON (radar): abre para que os campos internos também saiam.
+  if (typeof dados === 'string' && /^\s*[{[]/.test(dados)) {
+    try {
+      return enxugar(JSON.parse(dados));
+    } catch {
+      return dados;
+    }
+  }
   if (Array.isArray(dados)) return dados.map(enxugar);
   if (!dados || typeof dados !== 'object') return dados;
   return Object.fromEntries(

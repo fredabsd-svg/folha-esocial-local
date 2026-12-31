@@ -1,9 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import { ImportacaoPortal, lerDiagnosticos, recuperarConsultaEncerrada } from './automacao/importacao-portal.js';
 import { FilaPortal, TIPO_TODOS } from './automacao/fila-portal.js';
 import { dividirPeriodo, erroPeriodoLongo, MAX_BLOCOS } from './compartilhado/periodo-portal.js';
 import { validarDatas } from './automacao/portal-web.js';
 import { listarConversas, abrirConversa, excluirConversa, gravarTurno, renomearConversa, sugerirPerguntas } from './integracoes/conversas.js';
 import type { EventoChat, OpcoesChat } from './integracoes/ferramentas-base.js';
+import { definicoesMcp, executarMcp, INSTRUCOES_MCP, lerConfigMcp, lerUsoMcp, salvarConfigMcp } from './integracoes/mcp.js';
 import { consultaLocal } from './integracoes/consulta-local.js';
 import type { MultipartFile } from '@fastify/multipart';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -1338,6 +1340,35 @@ export async function registrarRotas(app: FastifyInstance, estado: Estado) {
       return { modelos: [...new Set(modelos)].sort().slice(0, 500) };
     } catch (e) {
       throw new ErroHttp(400, (e as Error).message || 'Não foi possível listar os modelos.');
+    }
+  });
+
+  // ---------------------------------------------------------------- consulta por outra IA (MCP), somente leitura
+  const situacaoMcp = () => ({
+    ...lerConfigMcp(arm()),
+    uso: lerUsoMcp(arm()),
+    node: process.execPath,
+    ponte: fileURLToPath(new URL('../../mcp/folha-mcp.mjs', import.meta.url)),
+    porta: cfg.porta,
+  });
+  app.get('/api/mcp/config', async () => situacaoMcp());
+  app.put('/api/mcp/config', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof b.ativo !== 'boolean' || typeof b.mascararPii !== 'boolean') throw new ErroHttp(400, 'Informe se a consulta fica ligada e se os nomes ficam ocultos.');
+    const nova = salvarConfigMcp(arm(), { ativo: b.ativo, mascararPii: b.mascararPii });
+    arm().auditar('mcp_configurado', `ativo=${nova.ativo} mascarado=${nova.mascararPii}`);
+    return situacaoMcp();
+  });
+  app.get('/api/mcp/ferramentas', async () => ({ ativo: lerConfigMcp(arm()).ativo, instrucoes: INSTRUCOES_MCP, ferramentas: definicoesMcp() }));
+  app.post('/api/mcp/consultar', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const nome = texto(b.nome, 80);
+    if (!nome) throw new ErroHttp(400, 'Informe a consulta.');
+    const argumentos = b.argumentos && typeof b.argumentos === 'object' && !Array.isArray(b.argumentos) ? (b.argumentos as Record<string, unknown>) : {};
+    try {
+      return { dados: await executarMcp(arm(), tabelasEfetivas(arm()), { nome, argumentos, cliente: texto(b.cliente, 80) }) };
+    } catch (e) {
+      throw new ErroHttp(400, (e as Error).message || 'Não foi possível consultar.');
     }
   });
 
